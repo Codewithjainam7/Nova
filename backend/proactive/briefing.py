@@ -1,3 +1,4 @@
+import asyncio
 import os
 import json
 from datetime import datetime
@@ -75,7 +76,7 @@ class BriefingEngine:
                         temperature=0.65,
                         max_tokens=160,
                     )
-                    resp = await self.provider_manager.generate(req)
+                    resp = await asyncio.wait_for(self.provider_manager.generate(req), timeout=5.0)
                     text = (resp.content or "").strip().strip('"').strip("'")
                     if text and len(text) > 10:
                         return text
@@ -128,17 +129,29 @@ class BriefingEngine:
                 temperature=0.7,
                 max_tokens=200
             )
-            resp = await self.provider_manager.generate(req)
+            resp = await asyncio.wait_for(self.provider_manager.generate(req), timeout=5.0)
             briefing = resp.content.strip().strip('"').strip("'")
             if briefing and len(briefing) > 10:
                 return briefing
         except Exception as e:
             app_logger.warning(f"Dynamic briefing generation fallback: {e}")
 
-        # Fallback based on time
+        return self.get_time_fallback_greeting(now=now)
+
+    @staticmethod
+    def get_time_fallback_greeting(now: Optional[datetime] = None) -> str:
+        """Returns an immediate local-time boot greeting when cloud providers are slow or offline."""
+        current = now or datetime.now()
+        hour = current.hour
         if 0 <= hour < 5:
             return "Burning the midnight oil tonight, Boss? ADA is online and all subsystems are green. What are we working on?"
-        return f"System online. Good {time_slot}, Boss. All local subsystems are nominal. What are we working on today?"
+        if 5 <= hour < 12:
+            slot = "morning"
+        elif 12 <= hour < 17:
+            slot = "afternoon"
+        else:
+            slot = "evening"
+        return f"System online. Good {slot}, Boss. All local subsystems are nominal. What are we working on today?"
 
     async def generate_comprehensive_briefing(self) -> str:
         """

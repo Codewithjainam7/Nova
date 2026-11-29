@@ -168,6 +168,9 @@ async def lifespan(app: FastAPI):
             asyncio.create_task(asyncio.to_thread(tunnel_manager.start_tunnel, 8000))
         except Exception as te:
             app_logger.warning(f"Failed to auto-start Cloudflare tunnel: {te}")
+
+        # Pre-probe fastest IPv6/IPv4 EdgeTTS route so Sonia neural voice connects on first spoken phrase
+        asyncio.create_task(_probe_edgetts_families())
     else:
         app_logger.info("ADA running in 24/7 CLOUD mode (local hardware listeners skipped; awaiting Windows worker via /ws/worker).")
 
@@ -428,35 +431,43 @@ async def get_system_telemetry():
     except Exception:
         pass
 
-    # 7. Real Phone Bridge Metrics (Non-blocking background cache)
-    phone_data = getattr(app.state, "_cached_phone_data", {"connected": True, "battery": 80, "device_id": "192.168.0.103:5555"})
+    # 7. Real Phone Bridge Metrics (Non-blocking background cache with auto-discovery)
+    phone_data = getattr(app.state, "_cached_phone_data", None)
     last_phone_check = getattr(app.state, "_last_phone_check", 0)
     now_ts = time.time()
 
-    if now_ts - last_phone_check > 15.0:
+    def _fetch_phone_quick():
+        try:
+            from backend.devices.core import DeviceManager
+            dm = DeviceManager()
+            devs = dm.get_connected_devices(auto_discover=True)
+            if devs:
+                dev_id = devs[0]
+                b_str = dm.get_battery_level(dev_id)
+                b_num = None
+                if b_str:
+                    m = re.search(r'(\d+)%', str(b_str)) or re.search(r'\b(\d+)\b', str(b_str))
+                    if m:
+                        b_num = int(m.group(1))
+                return {"connected": True, "battery": b_num, "device_id": dev_id}
+        except Exception:
+            pass
+        return {"connected": False, "battery": None, "device_id": None}
+
+    async def _update_phone_bg():
+        res = await asyncio.to_thread(_fetch_phone_quick)
+        app.state._cached_phone_data = res
+
+    if phone_data is None:
         app.state._last_phone_check = now_ts
-        def _fetch_phone_quick():
-            try:
-                from backend.devices.core import DeviceManager
-                dm = DeviceManager()
-                devs = dm.get_connected_devices(auto_discover=False)
-                if devs:
-                    dev_id = devs[0]
-                    b_str = dm.get_battery_level(dev_id)
-                    b_num = 80
-                    if b_str:
-                        m = re.search(r'(\d+)%', str(b_str)) or re.search(r'\b(\d+)\b', str(b_str))
-                        if m:
-                            b_num = int(m.group(1))
-                    return {"connected": True, "battery": b_num, "device_id": dev_id}
-            except Exception:
-                pass
-            return {"connected": False, "battery": None, "device_id": None}
-
-        async def _update_phone_bg():
-            res = await asyncio.to_thread(_fetch_phone_quick)
-            app.state._cached_phone_data = res
-
+        try:
+            phone_data = await asyncio.wait_for(_update_phone_bg(), timeout=2.0)
+            phone_data = getattr(app.state, "_cached_phone_data", {"connected": False, "battery": None, "device_id": None})
+        except Exception:
+            phone_data = {"connected": False, "battery": None, "device_id": None}
+            asyncio.create_task(_update_phone_bg())
+    elif now_ts - last_phone_check > 15.0:
+        app.state._last_phone_check = now_ts
         asyncio.create_task(_update_phone_bg())
 
     # 8. Active AI Provider & Model
@@ -747,14 +758,61 @@ async def post_chat(payload: ChatPayload):
 _TTS_CACHE: "OrderedDict[Tuple[str, str], Tuple[bytes, str]]" = OrderedDict()
 _TTS_INFLIGHT: Dict[Tuple[str, str], asyncio.Task] = {}
 _TTS_CACHE_MAX = 128
+_EDGE_TTS_FAMILY: Optional[int] = None
 
 
 def _clean_tts_text(raw: str) -> str:
     return (raw or "").replace("*", "").replace("#", "").replace("`", "").strip()
 
 
+def _cache_tts_payload(cache_key: Tuple[str, str], payload: Tuple[bytes, str]) -> Tuple[bytes, str]:
+    """Stores genuine neural TTS audio in the LRU cache without caching emergency robot fallbacks."""
+    _TTS_CACHE[cache_key] = payload
+    while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+        _TTS_CACHE.popitem(last=False)
+    return payload
+
+
+async def _probe_edgetts_families(timeout: float = 0.7) -> List[int]:
+    """Races IPv6 vs IPv4 to speech.platform.bing.com:443 so EdgeTTS works fast on mobile hotspots & Wi-Fi."""
+    global _EDGE_TTS_FAMILY
+    if _EDGE_TTS_FAMILY is not None:
+        other = socket.AF_INET if _EDGE_TTS_FAMILY == socket.AF_INET6 else socket.AF_INET6
+        return [_EDGE_TTS_FAMILY, other]
+
+    loop = asyncio.get_running_loop()
+
+    async def _try_fam(fam: int) -> Optional[int]:
+        try:
+            transport, _ = await asyncio.wait_for(
+                loop.create_connection(asyncio.Protocol, "speech.platform.bing.com", 443, family=fam),
+                timeout=timeout,
+            )
+            transport.close()
+            return fam
+        except Exception:
+            return None
+
+    tasks = [
+        asyncio.create_task(_try_fam(socket.AF_INET6)),
+        asyncio.create_task(_try_fam(socket.AF_INET)),
+    ]
+    try:
+        for done in asyncio.as_completed(tasks):
+            res = await done
+            if res is not None:
+                _EDGE_TTS_FAMILY = res
+                other = socket.AF_INET if res == socket.AF_INET6 else socket.AF_INET6
+                return [res, other]
+    finally:
+        for t in tasks:
+            if not t.done():
+                t.cancel()
+    return [socket.AF_INET6, socket.AF_INET]
+
+
 async def _synthesize_winsdk_wav(clean_text: str) -> bytes:
-    """Fast local Windows OneCore fallback (~80ms) if cloud EdgeTTS is offline/unreachable."""
+    """Fast local Windows OneCore emergency fallback if cloud EdgeTTS is offline/unreachable."""
     try:
         from winsdk.windows.media.speechsynthesis import SpeechSynthesizer
         from winsdk.windows.storage.streams import DataReader
@@ -777,25 +835,21 @@ async def _synthesize_winsdk_wav(clean_text: str) -> bytes:
         return b""
 
 
-async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[bytes, str]:
-    """Synthesizes EdgeTTS audio (IPv4-pinned, crisp rate) and stores in LRU cache."""
-    cache_key = (clean_text, target_voice)
-    if cache_key in _TTS_CACHE:
-        _TTS_CACHE.move_to_end(cache_key)
-        return _TTS_CACHE[cache_key]
+async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, timeout_s: float = 9.5) -> Optional[bytes]:
+    """Runs one EdgeTTS synthesis attempt over a specific IP address family (IPv6 or IPv4)."""
+    global _EDGE_TTS_FAMILY
+    import aiohttp
+    import edge_tts
 
+    conn = aiohttp.TCPConnector(family=fam, ttl_dns_cache=300)
     try:
-        import aiohttp
-        import edge_tts
-
-        conn = aiohttp.TCPConnector(family=socket.AF_INET)
         communicate = edge_tts.Communicate(
             clean_text,
             target_voice,
-            rate="+10%",
+            rate="+12%",
             connector=conn,
-            connect_timeout=4,
-            receive_timeout=10,
+            connect_timeout=6,
+            receive_timeout=12,
         )
         audio_chunks: List[bytes] = []
 
@@ -804,27 +858,68 @@ async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[byt
                 if chunk["type"] == "audio":
                     audio_chunks.append(chunk["data"])
 
-        try:
-            await asyncio.wait_for(_collect_audio(), timeout=6.5)
-        finally:
-            if not conn.closed:
-                await conn.close()
+        await asyncio.wait_for(_collect_audio(), timeout=timeout_s)
         if audio_chunks:
-            payload = (b"".join(audio_chunks), "audio/mpeg")
-            _TTS_CACHE[cache_key] = payload
-            while len(_TTS_CACHE) > _TTS_CACHE_MAX:
-                _TTS_CACHE.popitem(last=False)
-            return payload
+            _EDGE_TTS_FAMILY = fam
+            return b"".join(audio_chunks)
     except Exception as e:
-        app_logger.warning(f"[API TTS] EdgeTTS fallback notice: {type(e).__name__}: {e}")
+        if _EDGE_TTS_FAMILY == fam:
+            _EDGE_TTS_FAMILY = None
+        app_logger.warning(f"[API TTS] EdgeTTS fam={fam} attempt notice: {type(e).__name__}: {e}")
+    finally:
+        if not getattr(conn, "closed", True):
+            await conn.close()
+    return None
+
+
+async def _synthesize_edgetts_hedged(clean_text: str, target_voice: str) -> Optional[bytes]:
+    """Fetches EdgeTTS audio reliably across Wi-Fi & 5G hotspots, hedging slow cellular bursts cleanly."""
+    families = await _probe_edgetts_families()
+    primary = asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=10.0))
+    done, _ = await asyncio.wait({primary}, timeout=3.5)
+    if primary in done:
+        res = primary.result()
+        if res:
+            return res
+
+    # Primary socket is still waiting (>3.5s): hedge fresh socket + alternate family concurrently (up to 10s)
+    hedged = [
+        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=8.5)),
+        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[1], timeout_s=8.5)),
+    ]
+    if not primary.done():
+        hedged.append(primary)
+    try:
+        for fut in asyncio.as_completed(hedged, timeout=9.5):
+            try:
+                res = await fut
+                if res:
+                    return res
+            except Exception:
+                continue
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        for t in hedged:
+            if not t.done():
+                t.cancel()
+    return None
+
+
+async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[bytes, str]:
+    """Synthesizes EdgeTTS Sonia neural audio reliably across Wi-Fi and mobile hotspots."""
+    cache_key = (clean_text, target_voice)
+    if cache_key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(cache_key)
+        return _TTS_CACHE[cache_key]
+
+    mp3_bytes = await _synthesize_edgetts_hedged(clean_text, target_voice)
+    if mp3_bytes:
+        return _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
 
     wav_bytes = await _synthesize_winsdk_wav(clean_text)
     if wav_bytes:
-        payload = (wav_bytes, "audio/wav")
-        _TTS_CACHE[cache_key] = payload
-        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
-            _TTS_CACHE.popitem(last=False)
-        return payload
+        return (wav_bytes, "audio/wav")
     return (b"", "audio/mpeg")
 
 
@@ -929,6 +1024,7 @@ async def api_tts(
         try:
             audio_bytes, media_type = await inflight
             if audio_bytes:
+                is_neural = (media_type == "audio/mpeg")
                 _schedule_unmute()
                 return Response(
                     content=audio_bytes,
@@ -936,29 +1032,33 @@ async def api_tts(
                     headers={
                         "Content-Length": str(len(audio_bytes)),
                         "Accept-Ranges": "bytes",
-                        "Cache-Control": "public, max-age=3600",
-                        "X-ADA-Voice": target_voice,
+                        "Cache-Control": "public, max-age=3600" if is_neural else "no-store",
+                        "X-ADA-Voice": target_voice if is_neural else "fallback",
                     },
                 )
         except Exception:
             pass
 
-    # 2. Direct uncached request: stream chunks progressively as they arrive & cache result
-    try:
-        import aiohttp
-        import edge_tts
+    # 2. Direct uncached request: fast stream on primary IP family (7.5s), then hedged EdgeTTS retry before ever falling back
+    global _EDGE_TTS_FAMILY
+    import aiohttp
+    import edge_tts
 
-        conn = aiohttp.TCPConnector(family=socket.AF_INET)
+    families = await _probe_edgetts_families()
+    primary_fam = families[0]
+    conn = aiohttp.TCPConnector(family=primary_fam, ttl_dns_cache=300)
+    stream_iter = None
+    handed_off = False
+    try:
         communicate = edge_tts.Communicate(
             content_text,
             target_voice,
-            rate="+10%",
+            rate="+12%",
             connector=conn,
-            connect_timeout=3,
-            receive_timeout=6,
+            connect_timeout=6,
+            receive_timeout=12,
         )
         stream_iter = communicate.stream().__aiter__()
-        first_chunk = None
 
         async def _pull_first_chunk():
             while True:
@@ -966,40 +1066,29 @@ async def api_tts(
                 if item.get("type") == "audio" and item.get("data"):
                     return item["data"]
 
-        try:
-            first_chunk = await asyncio.wait_for(_pull_first_chunk(), timeout=2.8)
-        except StopAsyncIteration:
-            first_chunk = None
-        except Exception:
-            try:
-                await stream_iter.aclose()
-            except Exception:
-                pass
-            if not conn.closed:
-                await conn.close()
-            raise
-
+        first_chunk = await asyncio.wait_for(_pull_first_chunk(), timeout=7.5)
         if first_chunk:
-            async def _mp3_stream():
-                buf = [first_chunk]
-                yield first_chunk
+            _EDGE_TTS_FAMILY = primary_fam
+            handed_off = True
+
+            async def _mp3_stream(first=first_chunk, it=stream_iter, active_conn=conn):
+                buf = [first]
+                yield first
                 try:
-                    async for item in stream_iter:
+                    async for item in it:
                         if item.get("type") == "audio" and item.get("data"):
                             d = item["data"]
                             buf.append(d)
                             yield d
                 finally:
                     try:
-                        await stream_iter.aclose()
+                        await it.aclose()
                     except Exception:
                         pass
-                    if not conn.closed:
-                        await conn.close()
+                    if not getattr(active_conn, "closed", True):
+                        await active_conn.close()
                     if buf:
-                        _TTS_CACHE[cache_key] = (b"".join(buf), "audio/mpeg")
-                        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
-                            _TTS_CACHE.popitem(last=False)
+                        _cache_tts_payload(cache_key, (b"".join(buf), "audio/mpeg"))
 
             _schedule_unmute()
             return StreamingResponse(
@@ -1008,16 +1097,46 @@ async def api_tts(
                 headers={"X-ADA-Voice": target_voice},
             )
     except Exception as e:
-        app_logger.warning(f"[API TTS] Streaming EdgeTTS fallback: {e}")
+        if _EDGE_TTS_FAMILY == primary_fam:
+            _EDGE_TTS_FAMILY = None
+        app_logger.warning(f"[API TTS] Streaming EdgeTTS fam={primary_fam} hedged fallback: {e}")
+    finally:
+        if not handed_off:
+            if stream_iter is not None:
+                try:
+                    await stream_iter.aclose()
+                except Exception:
+                    pass
+            if not getattr(conn, "closed", True):
+                await conn.close()
+
+    mp3_bytes = await _synthesize_edgetts_hedged(content_text, target_voice)
+    if mp3_bytes:
+        _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
+        _schedule_unmute()
+        return Response(
+            content=mp3_bytes,
+            media_type="audio/mpeg",
+            headers={
+                "Content-Length": str(len(mp3_bytes)),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "public, max-age=3600",
+                "X-ADA-Voice": target_voice,
+            },
+        )
 
     wav_bytes = await _synthesize_winsdk_wav(content_text)
     if wav_bytes:
-        _TTS_CACHE[cache_key] = (wav_bytes, "audio/wav")
         _schedule_unmute()
         return Response(
             content=wav_bytes,
             media_type="audio/wav",
-            headers={"Content-Length": str(len(wav_bytes)), "Accept-Ranges": "bytes"},
+            headers={
+                "Content-Length": str(len(wav_bytes)),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-store",
+                "X-ADA-Voice": "fallback",
+            },
         )
 
     return Response(status_code=500, content="TTS synthesis failed")
@@ -1094,40 +1213,58 @@ events_ws_manager = ConnectionManager()
 @app.websocket("/ws/chat")
 async def websocket_chat(websocket: WebSocket):
     await chat_ws_manager.connect(websocket)
+    send_lock = asyncio.Lock()
 
-    # Generate dynamic Friday/Jarvis boot briefing (personalized if camera detects enrolled faces)
-    try:
-        from backend.proactive.briefing import BriefingEngine
-        from backend.vision.face_identity import face_identity
-        observed_people = None
-        unknown_count = 0
-        if face_identity.list_enrolled():
+    async def _send_safe(payload: dict):
+        async with send_lock:
+            await websocket.send_json(payload)
+
+    async def _send_boot_greeting():
+        # Run greeting asynchronously so incoming user messages never block behind camera/LLM/TTS warmup
+        try:
+            from backend.proactive.briefing import BriefingEngine
+            from backend.vision.face_identity import face_identity
+
+            observed_people = None
+            unknown_count = 0
+            if face_identity.list_enrolled():
+                try:
+                    vis_res = await asyncio.wait_for(asyncio.to_thread(face_identity.identify_faces), timeout=2.5)
+                    if vis_res.get("status") == "ok":
+                        observed_people = vis_res.get("recognized") or []
+                        unknown_count = vis_res.get("unknown_count", 0)
+                except Exception:
+                    pass
+
+            briefing_engine = BriefingEngine(provider_manager)
             try:
-                vis_res = await asyncio.wait_for(asyncio.to_thread(face_identity.identify_faces), timeout=2.5)
-                if vis_res.get("status") == "ok":
-                    observed_people = vis_res.get("recognized") or []
-                    unknown_count = vis_res.get("unknown_count", 0)
-            except Exception:
-                pass
+                greeting = await asyncio.wait_for(
+                    briefing_engine.generate_boot_briefing(
+                        observed_people=observed_people,
+                        unknown_count=unknown_count,
+                    ),
+                    timeout=5.5,
+                )
+            except asyncio.TimeoutError:
+                greeting = briefing_engine.get_time_fallback_greeting()
 
-        briefing_engine = BriefingEngine(provider_manager)
-        greeting = await briefing_engine.generate_boot_briefing(
-            observed_people=observed_people,
-            unknown_count=unknown_count,
-        )
-        await _prewarm_tts(greeting, max_wait=2.2)
+            await _prewarm_tts(greeting, max_wait=3.5)
+            await _send_safe({
+                "type": "message_complete",
+                "is_greeting": True,
+                "message": {
+                    "role": "assistant",
+                    "content": greeting
+                }
+            })
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            app_logger.error(f"Failed to send boot greeting: {e}")
 
-        # Send initial message to frontend
-        await websocket.send_json({
-            "type": "message_complete",
-            "is_greeting": True,
-            "message": {
-                "role": "assistant",
-                "content": greeting
-            }
-        })
-    except Exception as e:
-        app_logger.error(f"Failed to send boot greeting: {e}")
+    greeting_task = None
+    if websocket.query_params.get("greeting", "1") != "0":
+        greeting_task = asyncio.create_task(_send_boot_greeting())
 
     try:
         while True:
@@ -1155,7 +1292,7 @@ async def websocket_chat(websocket: WebSocket):
                 await chat.add_message(conv_id, ast_msg)
 
                 # Simulate a "thinking" chunk
-                await websocket.send_json({
+                await _send_safe({
                     "type": "message_chunk",
                     "message": {
                         "id": ast_msg.message_id,
@@ -1169,9 +1306,9 @@ async def websocket_chat(websocket: WebSocket):
 
                 ast_msg.content = response.content if response.content else "Processing complete."
                 await chat.update_message(conv_id, ast_msg.message_id, ast_msg.content)
-                await _prewarm_tts(ast_msg.content)
+                await _prewarm_tts(ast_msg.content, max_wait=4.5)
 
-                await websocket.send_json({
+                await _send_safe({
                     "type": "message_complete",
                     "message": {
                         "id": ast_msg.message_id,
@@ -1184,7 +1321,7 @@ async def websocket_chat(websocket: WebSocket):
             except Exception as e:
                 app_logger.error(f"Error processing chat message: {e}", exc_info=True)
                 try:
-                    await websocket.send_json({
+                    await _send_safe({
                         "type": "message_complete",
                         "message": {
                             "role": "assistant",
@@ -1194,9 +1331,16 @@ async def websocket_chat(websocket: WebSocket):
                 except Exception:
                     break
     except WebSocketDisconnect:
-        chat_ws_manager.disconnect(websocket)
+        pass
     except Exception as e:
         app_logger.error(f"WebSocket unhandled error: {e}")
+    finally:
+        if greeting_task and not greeting_task.done():
+            greeting_task.cancel()
+            try:
+                await greeting_task
+            except BaseException:
+                pass
         chat_ws_manager.disconnect(websocket)
 
 @app.websocket("/ws/events")

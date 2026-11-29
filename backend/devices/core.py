@@ -1,5 +1,8 @@
+import ipaddress
 import json
 import os
+import re
+import socket
 import sys
 import time
 import subprocess
@@ -66,6 +69,28 @@ class DeviceManager:
             app_logger.error(f"ADB pair exception: {e}")
             return False
 
+    @staticmethod
+    def _is_private_host_ip(ip: str) -> bool:
+        """Returns True for valid private LAN/hotspot host IPv4 addresses (including .1 gateways)."""
+        try:
+            addr = ipaddress.IPv4Address(ip.strip())
+        except Exception:
+            return False
+        if not addr.is_private or addr.is_loopback or addr.is_link_local or addr.is_multicast:
+            return False
+        last_octet = addr.packed[-1]
+        return last_octet not in (0, 255)
+
+    @staticmethod
+    def _probe_tcp_port(host: str, port: int = 5555, timeout: float = 0.35) -> bool:
+        """Fast TCP reachability check so offline stale IPs never stall ADB discovery."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(timeout)
+                return sock.connect_ex((host, int(port))) == 0
+        except Exception:
+            return False
+
     def connect(self, ip_port: str) -> bool:
         """Connect to an Android device over Wi-Fi."""
         try:
@@ -73,9 +98,10 @@ class DeviceManager:
             result = subprocess.run([self.adb_path, "connect", ip_port], capture_output=True, text=True, timeout=6)
             if "connected to" in result.stdout.lower() or "already connected" in result.stdout.lower():
                 app_logger.info(f"Successfully connected to {ip_port}")
-                if ip_port not in self.connected_devices:
-                    self.connected_devices.append(ip_port)
-                    self._save_devices()
+                if ip_port in self.connected_devices:
+                    self.connected_devices.remove(ip_port)
+                self.connected_devices.insert(0, ip_port)
+                self._save_devices()
                 return True
             else:
                 app_logger.error(f"Failed to connect to {ip_port}: {result.stdout}")
@@ -85,41 +111,81 @@ class DeviceManager:
             return False
 
     def discover_and_reconnect(self) -> list:
-        """Attempts to reconnect to known devices, or scans local subnet/ARP table for Android devices on port 5555."""
-        # 1. Try known devices first
+        """Reconnects to reachable known devices or discovers Android devices on Wi-Fi / Mobile Hotspot."""
+        # 1. Try reachable known devices first (skipping unreachable stale IPs in <350ms)
         for dev in list(self.connected_devices):
             if ":" in dev:
+                host, _, port_str = dev.rpartition(":")
+                port = int(port_str) if port_str.isdigit() else 5555
+                if not self._probe_tcp_port(host, port):
+                    continue
                 if self.connect(dev):
                     active = self.get_connected_devices(auto_discover=False)
                     if active:
                         return active
 
-        # 2. Dynamic local subnet discovery via ARP table
-        try:
-            import socket
-            res = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=2)
-            candidates = []
-            for line in res.stdout.splitlines():
-                parts = line.split()
-                if len(parts) >= 2 and ("dynamic" in line.lower() or "192.168." in line):
-                    ip = parts[0].strip()
-                    if ip.startswith("192.168.") and not ip.endswith(".1") and not ip.endswith(".255"):
-                        candidates.append(ip)
+        # 2. Collect Windows IPv4 Default Gateways + dynamic private ARP entries (covers 10.x, 172.16-31.x, 192.168.x hotspots)
+        candidates: List[str] = []
+        gateway_candidates: List[str] = []
+        arp_candidates: List[str] = []
+        local_ifaces = set()
 
-            for ip in candidates:
-                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                s.settimeout(0.3)
-                is_open = (s.connect_ex((ip, 5555)) == 0)
-                s.close()
-                if is_open:
-                    target = f"{ip}:5555"
-                    if self.connect(target):
-                        app_logger.info(f"[Auto-Discovery] Re-discovered Android phone at {target}")
-                        active = self.get_connected_devices(auto_discover=False)
-                        if active:
-                            return active
+        def _collect_candidate(target_list: List[str], ip: str):
+            ip_clean = (ip or "").strip()
+            if (
+                ip_clean
+                and ip_clean not in local_ifaces
+                and ip_clean not in target_list
+                and self._is_private_host_ip(ip_clean)
+            ):
+                target_list.append(ip_clean)
+
+        try:
+            res = subprocess.run(["arp", "-a"], capture_output=True, text=True, errors="replace", timeout=2)
+            for line in res.stdout.splitlines():
+                m_iface = re.search(r"Interface:\s*(\d+\.\d+\.\d+\.\d+)", line)
+                if m_iface:
+                    local_ifaces.add(m_iface.group(1))
+                    continue
+                parts = line.split()
+                if len(parts) >= 3 and "dynamic" in line.lower():
+                    _collect_candidate(arp_candidates, parts[0])
         except Exception as e:
             app_logger.debug(f"Auto-discovery scan exception: {e}")
+
+        try:
+            ip_res = subprocess.run(["ipconfig"], capture_output=True, text=True, errors="replace", timeout=2)
+            in_gateway_block = False
+            for line in ip_res.stdout.splitlines():
+                if "Default Gateway" in line:
+                    in_gateway_block = True
+                    m_gw = re.search(r"Default Gateway.*?:\s*(\d+\.\d+\.\d+\.\d+)", line)
+                    if m_gw:
+                        _collect_candidate(gateway_candidates, m_gw.group(1))
+                    continue
+                if in_gateway_block:
+                    # Windows prints IPv6 link-local gateway first and indents the IPv4 gateway on the next line
+                    if ":" in line or not line.strip():
+                        in_gateway_block = False
+                    else:
+                        m_cont = re.match(r"^\s+(\d+\.\d+\.\d+\.\d+)\s*$", line)
+                        if m_cont:
+                            _collect_candidate(gateway_candidates, m_cont.group(1))
+        except Exception as e:
+            app_logger.debug(f"Gateway lookup exception: {e}")
+
+        for ip in gateway_candidates + arp_candidates:
+            if ip not in local_ifaces and ip not in candidates:
+                candidates.append(ip)
+
+        for ip in candidates:
+            if self._probe_tcp_port(ip, 5555):
+                target = f"{ip}:5555"
+                if self.connect(target):
+                    app_logger.info(f"[Auto-Discovery] Re-discovered Android phone at {target}")
+                    active = self.get_connected_devices(auto_discover=False)
+                    if active:
+                        return active
 
         return []
 

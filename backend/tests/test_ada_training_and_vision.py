@@ -1,9 +1,10 @@
+import asyncio
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import numpy as np
 from fastapi.testclient import TestClient
@@ -602,7 +603,12 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
 
         class _FakeCommunicate:
             def __init__(self, *args, **kwargs):
-                pass
+                ct = kwargs.get("connect_timeout")
+                rt = kwargs.get("receive_timeout")
+                if ct is not None and not isinstance(ct, int):
+                    raise TypeError("connect_timeout must be int")
+                if rt is not None and not isinstance(rt, int):
+                    raise TypeError("receive_timeout must be int")
 
             async def stream(self):
                 nonlocal stream_calls
@@ -702,6 +708,176 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Boss", g_trio)
         self.assertIn("Devisri", g_trio)
         self.assertIn("Nandini", g_trio)
+
+    def test_device_manager_discovers_hotspot_and_skips_unreachable_known_ip(self):
+        from backend.devices.core import DeviceManager
+
+        dm = DeviceManager.__new__(DeviceManager)
+        dm.adb_path = "adb.exe"
+        dm.devices_file = str(Path(tempfile.gettempdir()) / "test_known_devices_unused.json")
+        dm.connected_devices = ["192.168.0.103:5555"]
+        dm._save_devices = lambda: None
+
+        fake_ipconfig = (
+            "Wireless LAN adapter Wi-Fi:\n"
+            "   IPv4 Address. . . . . . . . . . . : 10.126.58.158\n"
+            "   Default Gateway . . . . . . . . . : fe80::f8e3:bff:fea3:76c4%8\n"
+        )
+        fake_arp = (
+            "Interface: 10.126.58.158 --- 0x8\n"
+            "  10.126.58.31          fa-e3-0b-a3-76-c4     dynamic\n"
+            "  192.168.43.1          aa-bb-cc-dd-ee-ff     dynamic\n"
+            "  224.0.0.22            01-00-5e-00-00-16     static\n"
+        )
+
+        class _FakeProc:
+            def __init__(self, stdout=""):
+                self.stdout = stdout
+                self.returncode = 0
+
+        connect_calls = []
+
+        def _fake_probe(host, port=5555, timeout=0.35):
+            return host == "10.126.58.31" and int(port) == 5555
+
+        def _fake_connect(target):
+            connect_calls.append(target)
+            if target == "10.126.58.31:5555":
+                if target in dm.connected_devices:
+                    dm.connected_devices.remove(target)
+                dm.connected_devices.insert(0, target)
+                return True
+            return False
+
+        def _fake_run(cmd, *args, **kwargs):
+            if cmd[0] == "ipconfig":
+                return _FakeProc(fake_ipconfig)
+            if cmd[0] == "arp":
+                return _FakeProc(fake_arp)
+            return _FakeProc("")
+
+        self.assertTrue(DeviceManager._is_private_host_ip("10.126.58.31"))
+        self.assertTrue(DeviceManager._is_private_host_ip("192.168.43.1"))
+        self.assertFalse(DeviceManager._is_private_host_ip("224.0.0.22"))
+        self.assertFalse(DeviceManager._is_private_host_ip("192.168.43.255"))
+
+        with patch.object(dm, "_probe_tcp_port", side_effect=_fake_probe), \
+             patch.object(dm, "connect", side_effect=_fake_connect), \
+             patch.object(dm, "get_connected_devices", return_value=["10.126.58.31:5555"]), \
+             patch("backend.devices.core.subprocess.run", side_effect=_fake_run):
+            found = dm.discover_and_reconnect()
+
+        self.assertEqual(found, ["10.126.58.31:5555"])
+        # Dead home IP was skipped cleanly without invoking slow adb connect
+        self.assertEqual(connect_calls, ["10.126.58.31:5555"])
+        self.assertEqual(dm.connected_devices[0], "10.126.58.31:5555")
+
+    def test_device_manager_parses_multiline_ipv6_then_ipv4_gateway(self):
+        dm = DeviceManager.__new__(DeviceManager)
+        dm.adb_path = "adb.exe"
+        dm.devices_file = str(Path(tempfile.gettempdir()) / "test_known_devices_multiline.json")
+        dm.connected_devices = []
+        dm._save_devices = lambda: None
+
+        # IPv4 hotspot gateway sits on the indented line below IPv6 gateway and is absent from arp -a
+        fake_ipconfig = (
+            "Wireless LAN adapter Wi-Fi:\n"
+            "   IPv4 Address. . . . . . . . . . . : 172.20.10.4\n"
+            "   Default Gateway . . . . . . . . . : fe80::1234:56ff:fe78:9abc%8\n"
+            "                                       172.20.10.1\n\n"
+            "Ethernet adapter Ethernet:\n"
+        )
+        fake_arp = (
+            "Interface: 172.20.10.4 --- 0x8\n"
+            "  172.20.10.9           aa-bb-cc-dd-ee-01     dynamic\n"
+        )
+
+        class _FakeProc:
+            def __init__(self, stdout=""):
+                self.stdout = stdout
+                self.returncode = 0
+
+        probed_hosts = []
+
+        def _fake_probe(host, port=5555, timeout=0.35):
+            probed_hosts.append(host)
+            return host == "172.20.10.1" and int(port) == 5555
+
+        def _fake_connect(target):
+            return target == "172.20.10.1:5555"
+
+        def _fake_run(cmd, *args, **kwargs):
+            if cmd[0] == "ipconfig":
+                return _FakeProc(fake_ipconfig)
+            if cmd[0] == "arp":
+                return _FakeProc(fake_arp)
+            return _FakeProc("")
+
+        with patch.object(dm, "_probe_tcp_port", side_effect=_fake_probe), \
+             patch.object(dm, "connect", side_effect=_fake_connect), \
+             patch.object(dm, "get_connected_devices", return_value=["172.20.10.1:5555"]), \
+             patch("backend.devices.core.subprocess.run", side_effect=_fake_run):
+            found = dm.discover_and_reconnect()
+
+        self.assertEqual(found, ["172.20.10.1:5555"])
+        # Default gateway must be probed before arbitrary ARP neighbors
+        self.assertEqual(probed_hosts[0], "172.20.10.1")
+
+    async def test_briefing_timeout_fallback_and_nonblocking_ws_chat(self):
+        from fastapi import WebSocketDisconnect
+        from backend.proactive.briefing import BriefingEngine
+
+        slow_pm = MagicMock()
+        slow_pm.generate = AsyncMock(side_effect=asyncio.TimeoutError())
+        engine = BriefingEngine(slow_pm)
+        greeting = await engine.generate_boot_briefing()
+        self.assertTrue(len(greeting) > 10)
+        self.assertIn("Boss", greeting)
+
+        class _FakeWS:
+            def __init__(self, query_params, incoming):
+                self.query_params = query_params
+                self._incoming = list(incoming)
+                self.sent = []
+
+            async def accept(self):
+                return None
+
+            async def send_json(self, data):
+                self.sent.append(data)
+
+            async def receive_text(self):
+                if self._incoming:
+                    item = self._incoming.pop(0)
+                    await asyncio.sleep(item[0])
+                    return item[1]
+                await asyncio.sleep(0.15)
+                raise WebSocketDisconnect()
+
+        async def _slow_greeting(*args, **kwargs):
+            await asyncio.sleep(0.08)
+            return "Slow hotspot greeting, Boss."
+
+        fake_kernel_resp = MagicMock()
+        fake_kernel_resp.content = "Battery is 64%."
+
+        with patch("backend.proactive.briefing.BriefingEngine.generate_boot_briefing", side_effect=_slow_greeting), \
+             patch("backend.vision.face_identity.face_identity.list_enrolled", return_value=[]), \
+             patch.object(ada_main, "_prewarm_tts", new=AsyncMock(return_value=None)), \
+             patch.object(ada_main.chat, "add_message", new=AsyncMock(return_value=None)), \
+             patch.object(ada_main.chat, "update_message", new=AsyncMock(return_value=None)), \
+             patch.object(ada_main.kernel, "dispatch", new=AsyncMock(return_value=fake_kernel_resp)):
+            # 1) greeting=1 must not block immediate chat replies while greeting is still warming up
+            ws_main = _FakeWS({"greeting": "1"}, [(0.01, '{"content": "battery"}')])
+            await ada_main.websocket_chat(ws_main)
+            complete_msgs = [m for m in ws_main.sent if m.get("type") == "message_complete"]
+            self.assertEqual(complete_msgs[0]["message"]["content"], "Battery is 64%.")
+            self.assertTrue(any(m.get("is_greeting") and m["message"]["content"] == "Slow hotspot greeting, Boss." for m in complete_msgs))
+
+            # 2) greeting=0 skips startup greeting entirely (for dynamic island window)
+            ws_island = _FakeWS({"greeting": "0"}, [(0.0, '{"content": "battery"}')])
+            await ada_main.websocket_chat(ws_island)
+            self.assertFalse(any(m.get("is_greeting") for m in ws_island.sent))
 
 
 if __name__ == "__main__":
