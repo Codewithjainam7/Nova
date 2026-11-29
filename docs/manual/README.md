@@ -6,6 +6,7 @@ Welcome to the comprehensive technical documentation for **ADA (Mark VII)**, the
 
 ### Mark VII Advanced Systems
 - [Dynamic Island & Hotkey Morphing Engine](../architecture/DYNAMIC_ISLAND.md)
+- [Offline Biometric Face Identity & Headless Live Vision](16_VISION_AND_OCR_SUBSYSTEM.md)
 - [Autonomous 'Hey ADA' Verbal Wake Word Engine](12_VOICE_PIPELINE_ORCHESTRATION.md)
 - [100% Genuine Hardware & Wi-Fi ADB Telemetry](28_BENCHMARKS_AND_PERFORMANCE.md)
 - [Studio Neural Voice (Sonia HD Persona)](11_TEXT_TO_SPEECH_TTS.md)

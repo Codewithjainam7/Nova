@@ -12,7 +12,7 @@
 ```
 
 **The Next-Generation Desktop-Native Autonomous AI Operating Layer**  
-*Cognitive Architecture • Liquid Dynamic Island • Verbal "Hey ADA" Wake Engine • 3D Holographic Neural Interface • Genuine Real-Time Hardware & ADB Telemetry*
+*Cognitive Architecture • Offline Biometric Face Identity & Headless Live Vision • Ultra-Low-Latency Sonia TTS • Liquid Dynamic Island • Verbal "Hey ADA" Wake Engine • 3D Holographic Neural Interface • Genuine Real-Time Hardware & ADB Telemetry*
 
 ---
 
@@ -22,9 +22,10 @@
 [![React 19](https://img.shields.io/badge/React-19.0%2B-61DAFB.svg?style=for-the-badge&logo=react&logoColor=black)](https://react.dev)
 [![Electron](https://img.shields.io/badge/Electron-30.0%2B-47848F.svg?style=for-the-badge&logo=electron&logoColor=white)](https://www.electronjs.org)
 [![Three.js](https://img.shields.io/badge/Three.js-0.160%2B-black.svg?style=for-the-badge&logo=threedotjs&logoColor=white)](https://threejs.org)
+[![OpenCV ONNX](https://img.shields.io/badge/OpenCV_ONNX-YuNet_%2B_SFace-5C3EE8.svg?style=for-the-badge&logo=opencv&logoColor=white)](https://opencv.org)
 [![License MIT](https://img.shields.io/badge/License-MIT-green.svg?style=for-the-badge)](LICENSE)
 
-[Architecture](#system-architecture) • [Dynamic Island](#liquid-dynamic-island) • [Wake Word Engine](#autonomous-hey-ada-verbal-wake-engine) • [Acoustic Safety Shield](#acoustic-safety--anti-hallucination-shield) • [Live Telemetry](#100-genuine-real-time-telemetry) • [Desktop & Phone Automation](#cross-platform-automation-matrix) • [Quick Start](#installation--setup) • [Documentation Hub](#master-documentation-index)
+[Architecture](#system-architecture) • [Dynamic Island](#1-liquid-dynamic-island) • [Wake Word Engine](#2-autonomous-hey-ada-verbal-wake-engine) • [Live Vision & Face ID](#7-offline-biometric-face-identity--headless-live-vision) • [Acoustic Safety Shield](#3-acoustic-safety--anti-hallucination-shield) • [Live Telemetry](#4-100-genuine-real-time-telemetry) • [Desktop & Phone Automation](#6-cross-platform-automation-matrix) • [Quick Start](#installation--setup) • [Documentation Hub](#master-documentation-index)
 
 </div>
 
@@ -32,15 +33,16 @@
 
 ## Executive Overview
 
-**ADA Mark VII** (Autonomous Digital Assistant) is an intelligent, privacy-first, desktop-native Operating Layer designed to bridge the chasm between human thought and digital execution. 
+**ADA Mark VII** (Autonomous Digital Assistant) is an intelligent, privacy-first, desktop-native Operating Layer designed to bridge human intent and multi-device execution.
 
-Unlike traditional chatbots that remain trapped inside browser tabs, ADA integrates directly with your host operating system and mobile environment:
+Unlike browser-bound chatbots, ADA integrates directly with Windows, your webcam/microphone hardware, and your Android smartphone:
 - **Always-Available Dynamic Island**: A floating, screen-saver level liquid capsule centered at the top of your workspace that expands on hotkeys (<kbd>Alt+Space</kbd> / <kbd>F2</kbd>) or verbal cues.
-- **Autonomous Verbal Wake-Word Engine**: Ambient background listener that detects **"Hey ADA"** at the OS level, responds orally with **"Yes, Boss?"** in her signature British Sonia HD studio voice, and captures your spoken directive with **Groq Whisper-large-v3-turbo (~150ms)**.
-- **Acoustic Safety & Anti-Hallucination Shield**: Hardware RMS energy gating, zero-verb Whisper prompt priming, and silence hallucination filtering that eliminate accidental triggers or spontaneous executions.
-- **Genuine Hardware & ADB Telemetry**: Zero mocked or randomized metrics. Live monitoring of 16 host CPU threads, physical RAM consumption, and real-time battery status from connected Android devices over Wi-Fi ADB (`dumpsys battery`).
-- **Full Automation Matrix**: Native Windows UI controllers (Notepad, Calculator, File Explorer), Playwright headless/headed browser automations, and wireless Android phone control (screen wake, unlock, gesture dispatch, WhatsApp/Instagram messaging with safety interlocks).
-- **3D Holographic Neural Interface**: Interactive Three.js synaptic neural network with customizable HUD matrix, directive execution streams, and orbital particle physics.
+- **Offline Biometric Face Identity & Headless Live Vision**: powered by local OpenCV **YuNet + SFace ONNX** models (`backend/vision/face_identity.py`). Automatically syncs named reference photos from `known_faces/`, handles multi-person group greetings, preserves mentor honorifics (*Sir* / *Ma'am*), recovers bright/low-light webcam captures, and runs headless **Live Vision** recognition directly from the HUD pill with zero obstructing camera popups.
+- **Pre-Warmed Studio Sonia HD Voice**: Parallel Edge-TTS audio synthesis (`_TTS_CACHE` + `_ensure_tts_task`) pre-generates speech before UI delivery so spoken responses trigger nearly instantaneously without waiting 5–6 seconds after text renders.
+- **Autonomous Verbal Wake-Word Engine**: Ambient background listener that detects **"Hey ADA"** at the OS level, responds orally with **"Yes, Boss?"**, and captures directives via **Groq Whisper-large-v3-turbo (~150ms)**.
+- **Acoustic Safety & Anti-Hallucination Shield**: Pure-Python hardware RMS energy gating, zero-verb Whisper prompt priming, and silence hallucination filtering prevent accidental triggers.
+- **Genuine Hardware & ADB Telemetry**: Live `psutil` per-thread CPU & RAM telemetry plus wireless Android ADB monitoring (`dumpsys battery`), contact/app/file context scanning (`phone_scanner.py`), and headless Windows File Explorer automation.
+- **3D Holographic Neural Interface**: Interactive Three.js synaptic neural network with customizable HUD matrix, directive execution streams, MediaPipe hand-gesture manipulation, and orbital particle physics.
 
 ---
 
@@ -52,6 +54,7 @@ ADA follows a decoupled, high-performance client-server topology combining a **P
 flowchart TB
     subgraph Host_Environment ["Host OS & Peripherals"]
         MIC["Microphone Array<br/>(Realtek Audio)"]
+        CAM["Webcam Optics<br/>(WebRTC + OpenCV)"]
         SPEAKER["System Audio Output<br/>(Sonia HD Studio TTS)"]
         HARDWARE["Hardware Sensors<br/>(psutil / 16 Threads / RAM)"]
         ANDROID["Android Smartphone<br/>(Wi-Fi ADB / 192.168.0.x:5555)"]
@@ -59,18 +62,20 @@ flowchart TB
 
     subgraph Frontend_Electron ["Frontend Layer (Electron + React 19 + Three.js)"]
         ISLAND["Dynamic Island Window<br/>(Liquid Morphing Capsule)"]
-        DASHBOARD["Main Holographic Dashboard<br/>(3D Neural Synapse + HUD)"]
+        DASHBOARD["Main Holographic Dashboard<br/>(3D Neural Synapse + Live Pill)"]
+        LIVE_HUD["Headless LiveVisionHUD<br/>(Zero-Popup Frame Sampler)"]
         WS_CLIENT["Dual WebSocket Client<br/>(/ws/chat & /ws/events)"]
         STORE["Zustand Store<br/>(Telemetry, Chat, Widgets)"]
     end
 
     subgraph Backend_Kernel ["Backend Layer (Python 3.11 + FastAPI + AsyncIO)"]
-        API["FastAPI REST & WS Engine<br/>(Port 8000)"]
+        API["FastAPI REST & WS Engine<br/>(Port 8000 + Pre-Warmed TTS Cache)"]
         WAKE["WakeWordService Daemon<br/>(speech_recognition + RMS Gate)"]
         ROUTER["Capability Router & Planner<br/>(Intent Resolution)"]
         KERNEL["Nova Autonomous Kernel<br/>(Pipeline Execution)"]
+        VISION["FaceIdentityRegistry<br/>(YuNet + SFace ONNX + known_faces/)"]
         MEMORY["Hybrid Memory Engine<br/>(ChromaDB Vector + SQLite)"]
-        DEVICES["DeviceManager (ADB)<br/>(Safety Interlocks)"]
+        DEVICES["DeviceManager & PhoneScanner<br/>(ADB + Safety Interlocks)"]
     end
 
     subgraph External_Cognition ["AI Intelligence Providers"]
@@ -80,6 +85,8 @@ flowchart TB
     end
 
     MIC --> WAKE
+    CAM --> LIVE_HUD
+    LIVE_HUD -->|"/api/vision/faces/identify"| VISION
     WAKE -->|"WAKE_WORD_DETECTED<br/>'Yes, Boss?'"| API
     WAKE -->|"Groq Whisper<br/>~150ms Transcribe"| GROQ
     API <-->|Full Duplex WS| WS_CLIENT
@@ -91,11 +98,12 @@ flowchart TB
     ANDROID <-->|Wireless ADB| DEVICES
     DEVICES <--> API
     KERNEL --> ROUTER
+    ROUTER --> VISION
     ROUTER --> MEMORY
     ROUTER --> GROQ
     ROUTER --> GEMINI
     ROUTER --> DEVICES
-    API -->|Synthesized MP3/WAV| SPEAKER
+    API -->|Pre-warmed MP3/WAV| SPEAKER
     EDGE_TTS --> API
 ```
 
@@ -255,6 +263,17 @@ Rendered using **Three.js** and **React Three Fiber (@react-three/fiber)**:
   - Automated zeroconf / mDNS detection of connected Android devices on local subnet.
   - Automated screen wake, PIN unlock swipe, app launcher (`monkey -p com.whatsapp`), contact search, and message dispatch.
   - State-aware self-healing UI Automator navigation (`uiautomator dump`) that checks active screens, clears search overlays, and dismisses soft keyboards automatically.
+  - `phone_scanner.py`: Non-root ADB scanner indexing third-party apps, phone contacts, storage files, and visible WhatsApp groups with emoji-safe search queries (`ProfileStore.upsert_group`).
+
+---
+
+### 7. Offline Biometric Face Identity & Headless Live Vision
+
+ADA runs local, offline multi-face recognition powered by OpenCV **YuNet** (`FaceDetectorYN`) and **SFace** (`FaceRecognizerSF`) ONNX models with zero cloud biometric uploads:
+- **Zero-Config `known_faces/` Sync**: Drop named photos (e.g., `Devisri.jpeg`, `Poonam Ma'am.jpg`, `Mithilesh Sir.jpeg`) into `known_faces/` and ADA automatically builds embeddings, preserves mentor titles (*Sir* / *Ma'am*), and merges filename variants cleanly.
+- **Headless Live Vision Pill**: Clicking **Live Vision** activates continuous webcam recognition via `LiveVisionHUD.tsx` (Electron WebRTC + OpenCV fallback) with **zero camera preview window obstructing your screen** and automatic hardware release on stop (`POST /api/vision/live/stop`).
+- **Group Photo & Challenging Lighting Recovery**: Simultaneous multi-face ranking greets every recognized person in a group frame, while HDR exposure bracketing and bright phone-screen ROI normalization handle dark rooms and smartphone screens held up to the webcam.
+- **Synchronized Voice Output**: Recognized greetings are pre-warmed server-side into `_TTS_CACHE` (`_ensure_tts_task`) so spoken audio fires right alongside the HUD response.
 
 ---
 
@@ -287,12 +306,15 @@ The backend daemon listens on `http://127.0.0.1:8000` (and `0.0.0.0:8000` for LA
 | `GET` | `/api/voice/wake/status` | Returns active status of the "Hey ADA" background wake word listener (`running`, `speaking`, `energy_threshold`). |
 | `POST` | `/api/voice/wake/toggle` | Programmatically start or stop the background wake word listener. |
 | `GET` | `/api/briefing` | Generates oral and written executive briefing with weather and schedule. |
-| `GET` | `/api/devices` | Lists connected wireless ADB Android devices and battery levels. |
+| `GET` | `/api/vision/faces` | Lists enrolled biometric identities synced from `known_faces/`. |
+| `POST` | `/api/vision/faces/identify` | Identifies all faces in a frame; supports headless `live` mode with pre-warmed greetings. |
+| `POST` | `/api/vision/live/stop` | Cleanly releases backend webcam optics when Live Vision turns off. |
+| `POST` | `/api/devices/scan-phone` | Scans connected Android device over ADB for apps, contacts, files, and chats. |
 
 ### WebSocket Channels
 
 - **`/ws/chat`**: Bidirectional real-time conversational channel. Streams partial assistant tokens, user message confirmations, and completion signals.
-- **`/ws/events`**: System-wide telemetry event bus. Broadcasts `WAKE_WORD_DETECTED`, `WAKE_WORD_LISTENING`, `KERNEL_STARTED`, `PLANNING_STARTED`, `STREAM_CHUNK`, and `WORKSPACE_RENDER`.
+- **`/ws/events`**: System-wide telemetry event bus. Broadcasts `WAKE_WORD_DETECTED`, `WAKE_WORD_LISTENING`, `KERNEL_STARTED`, `PLANNING_STARTED`, `STREAM_CHUNK`, `CAPTURE_CAMERA_FRAME`, and `WORKSPACE_RENDER`.
 
 ---
 
@@ -375,6 +397,8 @@ launch_ada.bat
 | **ADA does not wake on "Hey ADA"** | Microphone muted or ambient noise calibrated too high | Check `GET /api/voice/wake/status`. Verify microphone input level in Windows Settings. Speak closer to the microphone. |
 | **Spontaneous task execution** | Whisper prompt hallucination (historical bug) | Ensure you are on latest commit [`6219f4d`](https://github.com/Codewithjainam7/Nova/commit/6219f4d) with zero-verb prompt priming and RMS gating active. |
 | **Dynamic Island is blank** | React hook ordering or Electron preload error | Re-run `npm run build` in `frontend/`. Check DevTools (<kbd>Ctrl+Shift+I</kbd>). |
+| **Live Vision cannot read webcam** | Windows Camera privacy disabled or camera locked by another app | Allow camera access for desktop apps in Windows Settings, or toggle **Live Vision** off to invoke `/api/vision/live/stop` cleanly before retrying. |
+| **Face not recognized accurately** | Missing/blurry reference in `known_faces/` | Add clear frontal photo(s) named `<Person Name>.jpeg` or `<Name Sir/Ma'am>.jpg` inside `known_faces/`. |
 | **Phone Bridge shows "UNLINKED"** | Android Wi-Fi ADB port closed or IP changed | Run `adb devices` in terminal. Re-connect phone with `adb connect <IP>:5555`. |
 | **Backend port 8000 in use** | Orphaned uvicorn background process | Run `netstat -ano \| findstr :8000` and terminate with `taskkill /F /PID <PID>`. |
 
@@ -391,11 +415,13 @@ For in-depth architectural deep-dives, developer manuals, and API specifications
 - **[Chapter 10: Speech Recognition (STT) Subsystem](docs/manual/10_SPEECH_RECOGNITION_STT.md)**
 - **[Chapter 11: Text-to-Speech (TTS) Subsystem](docs/manual/11_TEXT_TO_SPEECH_TTS.md)**
 - **[Chapter 12: Full-Duplex Voice Pipeline Orchestration](docs/manual/12_VOICE_PIPELINE_ORCHESTRATION.md)**
+- **[Chapter 16: Vision, Biometric Face Identity & OCR](docs/manual/16_VISION_AND_OCR_SUBSYSTEM.md)**
 - **[Chapter 17: Wireless Android ADB Subsystem](docs/manual/17_ANDROID_ADB_INTEGRATION.md)**
 - **[Chapter 20: 3D Neural Brain Canvas (Three.js)](docs/manual/20_3D_NEURAL_BRAIN_CANVAS.md)**
 - **[Chapter 21: Holographic HUD & Dynamic Island](docs/manual/21_HOLOGRAPHIC_HUD_AND_UI_COMPONENTS.md)**
 - **[Chapter 24: REST & WebSocket API Reference](docs/manual/24_REST_API_REFERENCE.md)**
 - **[Chapter 26: Troubleshooting & Diagnostic Matrix](docs/manual/26_TROUBLESHOOTING_AND_FAQ.md)**
+- **[Chapter 33: Release Notes & System Changelog](docs/manual/33_RELEASE_NOTES_AND_CHANGELOG.md)**
 - **[Chapter 35: Master Navigation Hub](docs/manual/README.md)**
 
 ---
