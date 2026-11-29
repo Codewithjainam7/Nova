@@ -9,9 +9,11 @@ import { VoiceController } from '../Voice/VoiceController';
 import { GestureController } from './GestureController';
 import { SystemHUD } from './SystemHUD';
 import { WidgetCustomizerModal } from '../HUD/WidgetCustomizerModal';
+import { LiveVisionHUD } from '../Vision/LiveVisionHUD';
 import { useVoiceRecognition, speakResponse } from '../../hooks/useVoiceRecognition';
 import { useNovaWebSocket } from '../../contexts/NovaWebSocket';
 import { useNovaStore } from '../../store/useNovaStore';
+import { useWidgetStore } from '../../store/useWidgetStore';
 
 // Ambient Floating Holographic Synaptic Dust
 const HoloDust: React.FC = () => {
@@ -61,23 +63,22 @@ const HoloDust: React.FC = () => {
 export const BrainScene: React.FC = () => {
   const [response, setResponse] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  const { isLiveVisionOpen, setLiveVisionOpen, toggleLiveVision } = useWidgetStore();
   const { sendChat } = useNovaWebSocket();
   const { messages, isStreaming } = useNovaStore();
 
   // Watch for new assistant messages
   const lastAssistantMsg = messages.filter(m => m.role === 'assistant').slice(-1)[0];
-  
+  const lastAssistantContent = lastAssistantMsg?.content;
+
   // Update response when streaming completes
   React.useEffect(() => {
-    if (lastAssistantMsg && !isStreaming && lastAssistantMsg.content) {
-      const content = lastAssistantMsg.content;
-      if (content && content !== 'Thinking...' && content !== '') {
-        setResponse(content);
-        setIsProcessing(false);
-        speakResponse(content);
-      }
+    if (lastAssistantContent && !isStreaming && lastAssistantContent !== 'Thinking...') {
+      setResponse(lastAssistantContent);
+      setIsProcessing(false);
+      speakResponse(lastAssistantContent);
     }
-  }, [lastAssistantMsg?.content, isStreaming]);
+  }, [lastAssistantContent, isStreaming]);
 
   const handleVoiceResult = useCallback((result: { transcript: string; isFinal: boolean }) => {
     if (result.isFinal) {
@@ -105,13 +106,13 @@ export const BrainScene: React.FC = () => {
   return (
     <div className="w-full h-full relative overflow-hidden select-none bg-[#020409]">
       {/* Sci-Fi Atmospheric Ambient Vignette & Backlight */}
-      <div 
+      <div
         className="absolute inset-0 pointer-events-none z-0"
         style={{
           background: 'radial-gradient(circle at 50% 40%, rgba(10, 28, 56, 0.45) 0%, rgba(3, 8, 20, 0.8) 55%, #020409 100%)'
         }}
       />
-      
+
       {/* Subtle Holographic Grid Pattern */}
       <div className="absolute inset-0 pointer-events-none z-0 cyber-grid-bg opacity-30" />
 
@@ -128,17 +129,17 @@ export const BrainScene: React.FC = () => {
         <fog attach="fog" args={['#020409', 7, 24]} />
 
         {/* Primary Cyber Floor Grid */}
-        <gridHelper 
-          args={[36, 36, '#00f0ff', '#003852']} 
-          position={[0, -2.8, 0]} 
-          rotation={[0, 0, 0]} 
+        <gridHelper
+          args={[36, 36, '#00f0ff', '#003852']}
+          position={[0, -2.8, 0]}
+          rotation={[0, 0, 0]}
         />
-        
+
         {/* Secondary Expansive Horizon Grid */}
-        <gridHelper 
-          args={[60, 15, '#38bdf8', '#001a2b']} 
-          position={[0, -2.81, 0]} 
-          rotation={[0, 0, 0]} 
+        <gridHelper
+          args={[60, 15, '#38bdf8', '#001a2b']}
+          position={[0, -2.81, 0]}
+          rotation={[0, 0, 0]}
         />
 
         {/* Cinematic Dual Cyber Lighting */}
@@ -148,27 +149,27 @@ export const BrainScene: React.FC = () => {
         <pointLight position={[0, -4, 2]} intensity={0.3} color="#06b6d4" />
 
         {/* Neural Network */}
-        <NeuralNetwork 
-          isListening={isListening} 
-          isProcessing={isProcessing} 
-          amplitude={amplitude} 
+        <NeuralNetwork
+          isListening={isListening}
+          isProcessing={isProcessing}
+          amplitude={amplitude}
         />
 
         {/* Central Voice Orb */}
-        <VoiceOrb 
-          isListening={isListening} 
-          isProcessing={isProcessing} 
-          amplitude={amplitude} 
+        <VoiceOrb
+          isListening={isListening}
+          isProcessing={isProcessing}
+          amplitude={amplitude}
         />
 
         {/* Ambient Synaptic Dust */}
         <HoloDust />
-        
+
         {/* Hand Gesture Camera Controller */}
         <GestureController />
 
         {/* User Orbit Controls */}
-        <OrbitControls 
+        <OrbitControls
           enableZoom={true}
           enablePan={false}
           minDistance={4}
@@ -182,6 +183,17 @@ export const BrainScene: React.FC = () => {
 
       {/* Advanced HUD */}
       <SystemHUD />
+
+      {/* Headless Live Real-Time Face Recognition Controller */}
+      <LiveVisionHUD
+        isOpen={isLiveVisionOpen}
+        onClose={() => setLiveVisionOpen(false)}
+        onRecognizedGreeting={(greeting) => {
+          if (!isListening && !isProcessing) {
+            setResponse(greeting);
+          }
+        }}
+      />
 
       {/* Response & Transcript Overlay */}
       <ResponseOverlay
@@ -197,6 +209,8 @@ export const BrainScene: React.FC = () => {
         onToggleListening={toggleListening}
         onSendText={handleSendText}
         isProcessing={isProcessing}
+        isLiveVisionOpen={isLiveVisionOpen}
+        onToggleLiveVision={toggleLiveVision}
       />
 
       {/* Top-Level HUD Customizer Modal (z-[100]) */}

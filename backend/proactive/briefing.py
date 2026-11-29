@@ -2,6 +2,7 @@ import os
 import json
 from datetime import datetime
 from pathlib import Path
+from typing import Optional
 from backend.core.logger import app_logger
 from backend.providers.core import AIProviderManager
 from backend.providers.schema import GenerationRequest, Message, Role, CognitiveDomain
@@ -24,7 +25,7 @@ class BriefingEngine:
             try:
                 with open(summary_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                
+
                 # Check if already briefed
                 if data.get("briefed", False):
                     return ""
@@ -39,13 +40,49 @@ class BriefingEngine:
                 pass
         return ""
 
-    async def generate_boot_briefing(self) -> str:
+    async def generate_boot_briefing(
+        self,
+        observed_people: Optional[list] = None,
+        unknown_count: int = 0,
+    ) -> str:
         """
-        Dynamically synthesizes a natural, human-nuanced Jarvis greeting using Groq/Gemini.
+        Dynamically synthesizes a natural, human-nuanced Jarvis greeting using Groq/Gemini,
+        personalizing for any recognized faces (Jainam, Sir/mentors, friends) at boot.
         """
         now = datetime.now()
         hour = now.hour
-        
+
+        if observed_people:
+            try:
+                from backend.vision.face_identity import build_person_greeting
+                fallback_visual = build_person_greeting(observed_people, unknown_count=0, now=now)
+                people_summary = ", ".join(
+                    f"{p.get('honorific') or p.get('name')} (role={p.get('role')})"
+                    for p in observed_people
+                )
+                if self.provider_manager:
+                    visual_prompt = (
+                        f"You are ADA, Jainam's Jarvis-style AI assistant.\n"
+                        f"Camera currently sees: {people_summary}.\n"
+                        f"Local time: {now.strftime('%I:%M %p')}.\n"
+                        "Write a crisp 1 to 2 sentence spoken greeting naming ONLY the recognized people present above. "
+                        "Never say 'welcome to your guest'. Be respectful and formal if 'sir'/'mentor' is present, "
+                        "warm and casual with friends, and confident with Jainam/Boss. Output ONLY the greeting."
+                    )
+                    req = GenerationRequest(
+                        messages=[Message(role=Role.USER, content=visual_prompt)],
+                        cognitive_domain=CognitiveDomain.SOCIAL_SYNTHESIS,
+                        temperature=0.65,
+                        max_tokens=160,
+                    )
+                    resp = await self.provider_manager.generate(req)
+                    text = (resp.content or "").strip().strip('"').strip("'")
+                    if text and len(text) > 10:
+                        return text
+                return fallback_visual
+            except Exception as ve:
+                app_logger.warning(f"Visual boot greeting fallback: {ve}")
+
         # Proper human time perception
         if 0 <= hour < 5:
             time_slot = "late night"
@@ -62,7 +99,7 @@ class BriefingEngine:
 
         day_str = now.strftime("%A, %B %d")
         time_str = now.strftime("%I:%M %p")
-        
+
         overnight_context = self.get_latest_overnight_summary()
 
         if overnight_context:

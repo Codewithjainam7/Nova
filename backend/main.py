@@ -1,12 +1,15 @@
 import asyncio
+import socket
 import time
 import json
 import sys
 import subprocess
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Response, Request
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from pydantic import BaseModel
 
 # Globally guarantee that any subprocess invoked on Windows runs with CREATE_NO_WINDOW
@@ -44,17 +47,17 @@ boot_time = time.time()
 async def lifespan(app: FastAPI):
     # Startup Sequence
     app_logger.info("Initializing ADA Runtime Bootstrap...")
-    
+
     # Load Settings
     await settings.initialize()
     app_logger.info(f"Loaded Settings Profile: {settings.active_profile.profile_id if settings.active_profile else 'None'}")
-    
+
     # Initialize Kernel
     await kernel.startup()
-    
+
     # Initialize Provider Manager
     provider_manager.bootstrap()
-    
+
     from backend.core.environment import is_cloud_mode
     cloud_mode = is_cloud_mode()
 
@@ -171,9 +174,9 @@ async def lifespan(app: FastAPI):
     app_logger.info(f"ADA Runtime Successfully Booted in {(time.time() - boot_time) * 1000:.2f}ms")
     app_logger.info(f"Loaded Modules: SettingsSystem, NovaKernel, EventBus, ChatSystem, ProviderManager (cloud={cloud_mode})")
     app_logger.info(f"Version: 1.0.0, Environment: Production")
-    
+
     yield
-    
+
     # Shutdown Sequence
     app_logger.info("Initiating ADA Runtime Shutdown...")
     try:
@@ -289,10 +292,10 @@ async def oauth_callback(service_id: str, code: str):
     from backend.services.api_manager import APIManager
     from fastapi.responses import HTMLResponse
     api_manager = APIManager()
-    
+
     # Store token securely
     api_manager._save_credentials(service_id, "oauth2", access_token=code, refresh_token="mock_refresh", expires_at=time.time() + 3600)
-    
+
     # Return HTML that simulates a quick OAuth flow with premium styling
     return HTMLResponse(f'''
         <html>
@@ -365,16 +368,16 @@ async def get_system_telemetry():
     import os
     import re
     import subprocess
-    
+
     # 1. Real CPU Metrics
     per_cpu = psutil.cpu_percent(percpu=True)
     total_cpu = round(sum(per_cpu) / len(per_cpu), 1) if per_cpu else psutil.cpu_percent()
     logical_cores = psutil.cpu_count(logical=True) or 16
     physical_cores = psutil.cpu_count(logical=False) or 10
-    
+
     cpu_freq = psutil.cpu_freq()
     freq_ghz = round(cpu_freq.current / 1000.0, 2) if cpu_freq else 2.40
-    
+
     # 2. Real RAM Metrics
     vm = psutil.virtual_memory()
     ram_total_gb = round(vm.total / (1024**3), 1)
@@ -429,7 +432,7 @@ async def get_system_telemetry():
     phone_data = getattr(app.state, "_cached_phone_data", {"connected": True, "battery": 80, "device_id": "192.168.0.103:5555"})
     last_phone_check = getattr(app.state, "_last_phone_check", 0)
     now_ts = time.time()
-    
+
     if now_ts - last_phone_check > 15.0:
         app.state._last_phone_check = now_ts
         def _fetch_phone_quick():
@@ -517,6 +520,111 @@ async def upsert_contact_endpoint(payload: ContactUpsertPayload):
     profile_store.upsert_contact(payload.name, payload.alias, payload.platform, payload.notes)
     return {"status": "ok", "message": f"Contact '{payload.name}' updated successfully."}
 
+class GroupUpsertPayload(BaseModel):
+    key: str
+    display_name: str
+    members: Optional[List[str]] = None
+    aliases: Optional[List[str]] = None
+    search_query: Optional[str] = None
+    notes: Optional[str] = None
+
+@app.post("/api/memory/profile/group")
+async def upsert_group_endpoint(payload: GroupUpsertPayload):
+    from backend.memory.profile_store import profile_store
+    profile_store.upsert_group(
+        key=payload.key,
+        display_name=payload.display_name,
+        members=payload.members,
+        aliases=payload.aliases,
+        search_query=payload.search_query,
+        notes=payload.notes,
+    )
+    return {"status": "ok", "message": f"Group '{payload.display_name}' saved."}
+
+@app.post("/api/devices/scan-phone")
+async def scan_phone_endpoint():
+    """Scans connected Android phone via ADB to import contacts, apps, files, and WhatsApp chats."""
+    from backend.devices.core import DeviceManager
+    dm = DeviceManager()
+    summary = dm.execute_action("scan_phone", "")
+    return {"status": "ok", "summary": summary}
+
+@app.get("/api/vision/faces")
+async def list_faces_endpoint():
+    from backend.vision.face_identity import face_identity
+    people = await asyncio.to_thread(face_identity.list_enrolled)
+    return {"status": "ok", "people": people}
+
+class FaceEnrollPayload(BaseModel):
+    name: str
+    role: str = "friend"
+    honorific: str = ""
+    notes: str = ""
+    image_paths: Optional[List[str]] = None
+    images_base64: Optional[List[str]] = None
+
+
+def _enroll_face_from_payload(payload: FaceEnrollPayload):
+    from backend.vision.face_identity import face_identity
+    imgs = list(payload.image_paths or []) + list(payload.images_base64 or [])
+    return face_identity.enroll_person(
+        name=payload.name,
+        images=imgs,
+        role=payload.role,
+        honorific=payload.honorific,
+        notes=payload.notes,
+    )
+
+
+@app.post("/api/vision/faces/enroll")
+async def enroll_face_endpoint(payload: FaceEnrollPayload):
+    return _enroll_face_from_payload(payload)
+
+
+@app.post("/api/vision/faces/enroll-json")
+async def enroll_face_json_endpoint(payload: FaceEnrollPayload):
+    return _enroll_face_from_payload(payload)
+
+@app.delete("/api/vision/faces/{name}")
+async def delete_face_endpoint(name: str):
+    from backend.vision.face_identity import face_identity
+    removed = face_identity.remove_person(name)
+    return {"status": "ok" if removed else "not_found", "removed": removed}
+
+class CameraFramePayload(BaseModel):
+    image_base64: Optional[str] = None
+    live: bool = False
+
+@app.post("/api/vision/camera-frame")
+async def cache_camera_frame_endpoint(payload: CameraFramePayload):
+    import base64
+    from backend.vision.face_identity import face_identity
+    if payload.image_base64:
+        b64 = payload.image_base64.split(",", 1)[1] if "," in payload.image_base64 else payload.image_base64
+        face_identity.update_live_camera_frame(base64.b64decode(b64))
+    return {"status": "ok"}
+
+@app.post("/api/vision/faces/identify")
+async def identify_faces_endpoint(payload: Optional[CameraFramePayload] = None):
+    from backend.vision.face_identity import face_identity
+    img_in = payload.image_base64 if payload else None
+    is_live = bool(payload.live) if payload else False
+    res = await asyncio.to_thread(
+        face_identity.identify_faces,
+        image_input=img_in,
+        allow_rotation=not is_live,
+    )
+    if is_live and res.get("recognized") and res.get("greeting"):
+        _ensure_tts_task(res["greeting"])
+    return res
+
+
+@app.post("/api/vision/live/stop")
+async def stop_live_vision_endpoint():
+    from backend.vision.face_identity import face_identity
+    released = await asyncio.to_thread(face_identity.stop_live_webcam)
+    return {"status": "ok", "released": released}
+
 @app.get("/api/missions")
 async def get_missions():
     """Returns list of all autonomous background and overnight missions."""
@@ -532,7 +640,7 @@ async def get_mission_detail(mission_id: str):
     m = runner.get_mission_by_id(mission_id)
     if not m:
         return {"status": "error", "message": "Mission not found."}
-    
+
     report_file = m.get("report_file")
     content = ""
     if report_file and os.path.exists(report_file):
@@ -541,7 +649,7 @@ async def get_mission_detail(mission_id: str):
                 content = f.read()
         except Exception:
             content = "Failed to read report file."
-            
+
     return {"status": "ok", "mission": m, "content": content}
 
 @app.get("/api/briefing")
@@ -582,11 +690,11 @@ async def post_chat(payload: ChatPayload):
     if not text:
         return {"status": "error", "response": "Empty message"}
     conv_id = payload.conversation_id or "default"
-    
+
     # Save user message to persistent SQLite
     user_msg = ChatMessage(type=ChatMessageType.USER, content=text)
     await chat.add_message(conv_id, user_msg)
-    
+
     # Broadcast to desktop app WebSocket in real time
     try:
         await chat_ws_manager.broadcast(json.dumps({
@@ -612,10 +720,13 @@ async def post_chat(payload: ChatPayload):
     req = KernelRequest(user_input=text, conversation_id=conv_id)
     response = await kernel.dispatch(req)
     res_content = response.content if response.content else "I've processed your request."
-    
+
     # Save assistant message to persistent SQLite
     ast_msg = ChatMessage(type=ChatMessageType.ASSISTANT, content=res_content)
     await chat.add_message(conv_id, ast_msg)
+
+    # Pre-warm Sonia voice into RAM cache so text and speech arrive together
+    await _prewarm_tts(res_content)
 
     # Broadcast completed response to desktop app
     try:
@@ -632,6 +743,127 @@ async def post_chat(payload: ChatPayload):
 
     return {"status": "success", "response": res_content}
 
+
+_TTS_CACHE: "OrderedDict[Tuple[str, str], Tuple[bytes, str]]" = OrderedDict()
+_TTS_INFLIGHT: Dict[Tuple[str, str], asyncio.Task] = {}
+_TTS_CACHE_MAX = 128
+
+
+def _clean_tts_text(raw: str) -> str:
+    return (raw or "").replace("*", "").replace("#", "").replace("`", "").strip()
+
+
+async def _synthesize_winsdk_wav(clean_text: str) -> bytes:
+    """Fast local Windows OneCore fallback (~80ms) if cloud EdgeTTS is offline/unreachable."""
+    try:
+        from winsdk.windows.media.speechsynthesis import SpeechSynthesizer
+        from winsdk.windows.storage.streams import DataReader
+
+        synth = SpeechSynthesizer()
+        voices = list(SpeechSynthesizer.all_voices)
+        for pref in ("Microsoft Heera", "Microsoft Zira"):
+            match = next((v for v in voices if pref.lower() in v.display_name.lower()), None)
+            if match is not None:
+                synth.voice = match
+                break
+        stream = await synth.synthesize_text_to_stream_async(clean_text)
+        size = int(stream.size)
+        reader = DataReader(stream.get_input_stream_at(0))
+        await reader.load_async(size)
+        buf = bytearray(size)
+        reader.read_bytes(buf)
+        return bytes(buf)
+    except Exception:
+        return b""
+
+
+async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[bytes, str]:
+    """Synthesizes EdgeTTS audio (IPv4-pinned, crisp rate) and stores in LRU cache."""
+    cache_key = (clean_text, target_voice)
+    if cache_key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(cache_key)
+        return _TTS_CACHE[cache_key]
+
+    try:
+        import aiohttp
+        import edge_tts
+
+        conn = aiohttp.TCPConnector(family=socket.AF_INET)
+        communicate = edge_tts.Communicate(
+            clean_text,
+            target_voice,
+            rate="+10%",
+            connector=conn,
+            connect_timeout=4,
+            receive_timeout=10,
+        )
+        audio_chunks: List[bytes] = []
+
+        async def _collect_audio():
+            async for chunk in communicate.stream():
+                if chunk["type"] == "audio":
+                    audio_chunks.append(chunk["data"])
+
+        try:
+            await asyncio.wait_for(_collect_audio(), timeout=6.5)
+        finally:
+            if not conn.closed:
+                await conn.close()
+        if audio_chunks:
+            payload = (b"".join(audio_chunks), "audio/mpeg")
+            _TTS_CACHE[cache_key] = payload
+            while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+                _TTS_CACHE.popitem(last=False)
+            return payload
+    except Exception as e:
+        app_logger.warning(f"[API TTS] EdgeTTS fallback notice: {type(e).__name__}: {e}")
+
+    wav_bytes = await _synthesize_winsdk_wav(clean_text)
+    if wav_bytes:
+        payload = (wav_bytes, "audio/wav")
+        _TTS_CACHE[cache_key] = payload
+        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+            _TTS_CACHE.popitem(last=False)
+        return payload
+    return (b"", "audio/mpeg")
+
+
+def _ensure_tts_task(text: str, voice: Optional[str] = None) -> Optional[asyncio.Task]:
+    clean_text = _clean_tts_text(text)
+    if not clean_text:
+        return None
+    target_voice = voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural")
+    cache_key = (clean_text, target_voice)
+    if cache_key in _TTS_CACHE:
+        _TTS_CACHE.move_to_end(cache_key)
+        return None
+    existing = _TTS_INFLIGHT.get(cache_key)
+    if existing and not existing.done():
+        return existing
+
+    async def _runner() -> Tuple[bytes, str]:
+        try:
+            return await _synthesize_tts_bytes(clean_text, target_voice)
+        finally:
+            _TTS_INFLIGHT.pop(cache_key, None)
+
+    task = asyncio.create_task(_runner())
+    _TTS_INFLIGHT[cache_key] = task
+    return task
+
+
+async def _prewarm_tts(text: str, max_wait: float = 2.8):
+    task = _ensure_tts_task(text)
+    if task is None:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=max_wait)
+    except asyncio.TimeoutError:
+        pass
+    except Exception:
+        pass
+
+
 @app.get("/api/tts")
 @app.post("/api/tts")
 async def api_tts(
@@ -641,7 +873,7 @@ async def api_tts(
 ):
     """
     ADA V2 Studio Neural Voice Synthesizer
-    Generates and streams studio-grade natural speech matching the Ada V2 voice pack (nazirlouis/ada_v2).
+    Serves pre-warmed/cached audio instantaneously (<2ms) or streams EdgeTTS chunks progressively.
     Default: 'en-GB-SoniaNeural' (ADA's signature witty British studio persona).
     """
     content_text = text or ""
@@ -656,43 +888,138 @@ async def api_tts(
                 content_text = raw_bytes.decode('utf-8')
             except Exception:
                 pass
-                
-    content_text = content_text.replace("*", "").replace("#", "").replace("`", "").strip()
+
+    content_text = _clean_tts_text(content_text)
     if not content_text:
         return Response(status_code=400, content="Missing text")
-        
+
     target_voice = voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural")
-    
+    cache_key = (content_text, target_voice)
+
     wake_service = getattr(request.app.state, "wake_service", None)
     if wake_service:
         wake_service.set_speaking(True)
 
-    try:
-        import edge_tts
-        communicate = edge_tts.Communicate(content_text, target_voice)
-        audio_chunks = []
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                audio_chunks.append(chunk["data"])
-        
-        if audio_chunks:
-            if wake_service:
-                async def _unmute():
-                    await asyncio.sleep(1.5)
-                    wake_service.set_speaking(False)
-                asyncio.create_task(_unmute())
+    def _schedule_unmute():
+        if wake_service:
+            async def _unmute():
+                await asyncio.sleep(1.5)
+                wake_service.set_speaking(False)
+            asyncio.create_task(_unmute())
 
-            return Response(
-                content=b"".join(audio_chunks),
+    # 1. Instant RAM Cache Hit or In-Flight Prewarm Task
+    cached = _TTS_CACHE.get(cache_key)
+    if cached:
+        _TTS_CACHE.move_to_end(cache_key)
+        _schedule_unmute()
+        audio_bytes, media_type = cached
+        return Response(
+            content=audio_bytes,
+            media_type=media_type,
+            headers={
+                "Content-Length": str(len(audio_bytes)),
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "public, max-age=3600",
+                "X-ADA-Voice": target_voice,
+            },
+        )
+
+    inflight = _TTS_INFLIGHT.get(cache_key)
+    if inflight:
+        try:
+            audio_bytes, media_type = await inflight
+            if audio_bytes:
+                _schedule_unmute()
+                return Response(
+                    content=audio_bytes,
+                    media_type=media_type,
+                    headers={
+                        "Content-Length": str(len(audio_bytes)),
+                        "Accept-Ranges": "bytes",
+                        "Cache-Control": "public, max-age=3600",
+                        "X-ADA-Voice": target_voice,
+                    },
+                )
+        except Exception:
+            pass
+
+    # 2. Direct uncached request: stream chunks progressively as they arrive & cache result
+    try:
+        import aiohttp
+        import edge_tts
+
+        conn = aiohttp.TCPConnector(family=socket.AF_INET)
+        communicate = edge_tts.Communicate(
+            content_text,
+            target_voice,
+            rate="+10%",
+            connector=conn,
+            connect_timeout=3,
+            receive_timeout=6,
+        )
+        stream_iter = communicate.stream().__aiter__()
+        first_chunk = None
+
+        async def _pull_first_chunk():
+            while True:
+                item = await stream_iter.__anext__()
+                if item.get("type") == "audio" and item.get("data"):
+                    return item["data"]
+
+        try:
+            first_chunk = await asyncio.wait_for(_pull_first_chunk(), timeout=2.8)
+        except StopAsyncIteration:
+            first_chunk = None
+        except Exception:
+            try:
+                await stream_iter.aclose()
+            except Exception:
+                pass
+            if not conn.closed:
+                await conn.close()
+            raise
+
+        if first_chunk:
+            async def _mp3_stream():
+                buf = [first_chunk]
+                yield first_chunk
+                try:
+                    async for item in stream_iter:
+                        if item.get("type") == "audio" and item.get("data"):
+                            d = item["data"]
+                            buf.append(d)
+                            yield d
+                finally:
+                    try:
+                        await stream_iter.aclose()
+                    except Exception:
+                        pass
+                    if not conn.closed:
+                        await conn.close()
+                    if buf:
+                        _TTS_CACHE[cache_key] = (b"".join(buf), "audio/mpeg")
+                        while len(_TTS_CACHE) > _TTS_CACHE_MAX:
+                            _TTS_CACHE.popitem(last=False)
+
+            _schedule_unmute()
+            return StreamingResponse(
+                _mp3_stream(),
                 media_type="audio/mpeg",
-                headers={
-                    "Cache-Control": "public, max-age=3600",
-                    "X-ADA-Voice": target_voice
-                }
+                headers={"X-ADA-Voice": target_voice},
             )
     except Exception as e:
-        app_logger.error(f"[API TTS] Error generating speech: {e}")
-        
+        app_logger.warning(f"[API TTS] Streaming EdgeTTS fallback: {e}")
+
+    wav_bytes = await _synthesize_winsdk_wav(content_text)
+    if wav_bytes:
+        _TTS_CACHE[cache_key] = (wav_bytes, "audio/wav")
+        _schedule_unmute()
+        return Response(
+            content=wav_bytes,
+            media_type="audio/wav",
+            headers={"Content-Length": str(len(wav_bytes)), "Accept-Ranges": "bytes"},
+        )
+
     return Response(status_code=500, content="TTS synthesis failed")
 
 import io
@@ -702,9 +1029,9 @@ async def voice_transcribe(request: Request):
     audio_bytes = await request.body()
     if not audio_bytes:
         return {"transcript": ""}
-        
+
     app_logger.info(f"Received audio blob: {len(audio_bytes)} bytes for transcription")
-    
+
     # 1. Primary: Groq Whisper-large-v3-turbo (Ultra-fast ~150ms transcription)
     groq_api_key = os.getenv("GROQ_API_KEY", "")
     if groq_api_key:
@@ -767,13 +1094,29 @@ events_ws_manager = ConnectionManager()
 @app.websocket("/ws/chat")
 async def websocket_chat(websocket: WebSocket):
     await chat_ws_manager.connect(websocket)
-    
-    # Generate dynamic Friday/Jarvis boot briefing
+
+    # Generate dynamic Friday/Jarvis boot briefing (personalized if camera detects enrolled faces)
     try:
         from backend.proactive.briefing import BriefingEngine
+        from backend.vision.face_identity import face_identity
+        observed_people = None
+        unknown_count = 0
+        if face_identity.list_enrolled():
+            try:
+                vis_res = await asyncio.wait_for(asyncio.to_thread(face_identity.identify_faces), timeout=2.5)
+                if vis_res.get("status") == "ok":
+                    observed_people = vis_res.get("recognized") or []
+                    unknown_count = vis_res.get("unknown_count", 0)
+            except Exception:
+                pass
+
         briefing_engine = BriefingEngine(provider_manager)
-        greeting = await briefing_engine.generate_boot_briefing()
-        
+        greeting = await briefing_engine.generate_boot_briefing(
+            observed_people=observed_people,
+            unknown_count=unknown_count,
+        )
+        await _prewarm_tts(greeting, max_wait=2.2)
+
         # Send initial message to frontend
         await websocket.send_json({
             "type": "message_complete",
@@ -797,20 +1140,20 @@ async def websocket_chat(websocket: WebSocket):
                 except Exception:
                     content = data
                     conv_id = "default"
-                    
+
                 if not content or not str(content).strip():
                     continue
-                    
+
                 # Log User Message
                 user_msg = ChatMessage(type=ChatMessageType.USER, content=str(content))
                 await chat.add_message(conv_id, user_msg)
-                
+
                 # Dispatch to Kernel for full pipeline processing
                 req = KernelRequest(user_input=str(content), conversation_id=conv_id)
-                
+
                 ast_msg = ChatMessage(type=ChatMessageType.ASSISTANT, content="")
                 await chat.add_message(conv_id, ast_msg)
-                
+
                 # Simulate a "thinking" chunk
                 await websocket.send_json({
                     "type": "message_chunk",
@@ -820,13 +1163,14 @@ async def websocket_chat(websocket: WebSocket):
                         "content": "Thinking..."
                     }
                 })
-                
+
                 # Wait for kernel response
                 response = await kernel.dispatch(req)
-                
+
                 ast_msg.content = response.content if response.content else "Processing complete."
                 await chat.update_message(conv_id, ast_msg.message_id, ast_msg.content)
-                
+                await _prewarm_tts(ast_msg.content)
+
                 await websocket.send_json({
                     "type": "message_complete",
                     "message": {
@@ -858,7 +1202,7 @@ async def websocket_chat(websocket: WebSocket):
 @app.websocket("/ws/events")
 async def websocket_events(websocket: WebSocket):
     await events_ws_manager.connect(websocket)
-    
+
     async def event_listener(payload, event_type=None):
         try:
             if hasattr(payload, "model_dump"):
@@ -869,7 +1213,7 @@ async def websocket_events(websocket: WebSocket):
                 safe_payload = payload if isinstance(payload, dict) else str(payload)
 
             content = str(safe_payload.get("message", safe_payload.get("content", ""))) if isinstance(safe_payload, dict) else str(safe_payload)
-            
+
             await websocket.send_json({
                 "type": event_type.value if event_type else "UNKNOWN",
                 "content": content,
@@ -881,7 +1225,7 @@ async def websocket_events(websocket: WebSocket):
 
     # Subscribe to all kernel events by wrapping the callback to include the event_type
     from backend.kernel.events import KernelEventType
-    
+
     # Store listeners to unsubscribe later
     listeners = []
     for et in KernelEventType:
@@ -1052,4 +1396,3 @@ async def set_system_volume(payload: VolumePayload):
     from backend.island.media_controller import system_media_controller
     res = system_media_controller.set_system_volume(payload.volume)
     return {"success": res, "volume": payload.volume}
-

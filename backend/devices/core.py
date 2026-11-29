@@ -3,7 +3,7 @@ import os
 import sys
 import time
 import subprocess
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List
 from backend.core.logger import app_logger
 
 # Ensure all ADB and device commands run completely silent without flashing a console window on Windows
@@ -16,12 +16,12 @@ subprocess.run = _silent_subprocess_run
 
 class DeviceManager:
     """Manages connections and commands to external devices (like Android phones via ADB)."""
-    
+
     def __init__(self):
         self.connected_devices = []
         self.devices_file = os.path.join(os.path.dirname(__file__), "known_devices.json")
         self._load_devices()
-        
+
         # Use absolute path to the downloaded platform-tools
         self.adb_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "platform-tools", "adb.exe")
         self._check_adb()
@@ -144,24 +144,24 @@ class DeviceManager:
     def get_battery_level(self, device_ip: Optional[str] = None) -> str:
         """Gets the battery level of the connected device."""
         active_devices = self.get_connected_devices()
-        
+
         if not active_devices and not self.connected_devices:
             return "No device connected. Please pair or connect your phone first."
-            
+
         target = device_ip
         if not target:
             if active_devices:
                 target = active_devices[0]
             else:
                 target = self.connected_devices[0]
-        
+
         # Ensure it's connected just in case the ADB daemon dropped it, only if it's an IP
         if ":" in target:
             self.connect(target)
-        
+
         try:
             result = subprocess.run(
-                [self.adb_path, "-s", target, "shell", "dumpsys", "battery"], 
+                [self.adb_path, "-s", target, "shell", "dumpsys", "battery"],
                 capture_output=True, text=True
             )
             for line in result.stdout.split('\n'):
@@ -204,12 +204,12 @@ class DeviceManager:
                 subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "26"], timeout=5)
                 import time
                 time.sleep(1.0)
-                
+
             # Swipe up to show PIN pad
             subprocess.run([self.adb_path, "-s", target, "shell", "input", "swipe", "500", "1800", "500", "500", "200"], timeout=5)
             import time
             time.sleep(1.0)
-            
+
             pin = os.getenv("ANDROID_PIN", "860000")
             if pin:
                 subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", pin], timeout=5)
@@ -231,7 +231,7 @@ class DeviceManager:
                 return ET.fromstring(xml_bytes)
         except Exception as e:
             app_logger.warning(f"Fast dump_ui failed: {e}. Trying fallback...")
-            
+
         try:
             subprocess.run([self.adb_path, "-s", target, "shell", "uiautomator", "dump", "/sdcard/ui_dump.xml"], capture_output=True, timeout=8)
             res2 = subprocess.run([self.adb_path, "-s", target, "shell", "cat", "/sdcard/ui_dump.xml"], capture_output=True, timeout=5)
@@ -242,15 +242,23 @@ class DeviceManager:
             app_logger.warning(f"Fallback dump_ui failed: {e}")
         return None
 
-    def get_node_center(self, node) -> Optional[tuple]:
-        """Calculates center (x, y) coordinates from a node's bounds='[x1,y1][x2,y2]'."""
+    def _parse_bounds(self, bounds: str) -> Optional[tuple]:
+        """Parses Android UI bounds '[x1,y1][x2,y2]' into (x1, y1, x2, y2)."""
         import re
-        if node is None:
+        if not bounds:
             return None
-        bounds = node.get("bounds", "")
         m = re.match(r'\[(\d+),(\d+)\]\[(\d+),(\d+)\]', bounds)
         if m:
-            x1, y1, x2, y2 = map(int, m.groups())
+            return tuple(map(int, m.groups()))
+        return None
+
+    def get_node_center(self, node) -> Optional[tuple]:
+        """Calculates center (x, y) coordinates from a node's bounds='[x1,y1][x2,y2]'."""
+        if node is None:
+            return None
+        coords = self._parse_bounds(node.get("bounds", ""))
+        if coords:
+            x1, y1, x2, y2 = coords
             return (x1 + x2) // 2, (y1 + y2) // 2
         return None
 
@@ -263,34 +271,55 @@ class DeviceManager:
                 return n
         return None
 
-    def resolve_contact(self, contact: str, app: str = "whatsapp") -> str:
-        """Resolves saved aliases for contacts (e.g. Manav -> Vedya on WhatsApp, Nandini -> Heera on Instagram)."""
-        if not contact:
-            return contact
+    def _find_first_node_by_ids(self, root, resource_ids: List[str]):
+        """Returns the first XML node matching any resource-id using explicit None checks (leaf ET Elements are falsy)."""
+        if root is None:
+            return None
+        for rid in resource_ids:
+            node = self.find_node_by_id(root, rid)
+            if node is not None:
+                return node
+        return None
+
+    def resolve_contact_details(self, contact: str, app: str = "whatsapp") -> Dict[str, Any]:
+        """Resolves saved aliases and ASCII search prefixes via ProfileStore with known_contacts.json fallback."""
+        raw = (contact or "").strip()
+        if not raw:
+            return {"search_query": "", "display_name": "", "type": "person"}
+
+        try:
+            from backend.memory.profile_store import profile_store
+            resolved = profile_store.resolve_entity(raw, platform=app)
+            if resolved.get("matched"):
+                app_logger.info(f"Resolved contact/group '{raw}' -> display='{resolved['display_name']}', search='{resolved['search_query']}' ({app})")
+                return resolved
+        except Exception as e:
+            app_logger.debug(f"ProfileStore resolve fallback: {e}")
+
         contacts_file = os.path.join(os.path.dirname(__file__), "known_contacts.json")
         if os.path.exists(contacts_file):
             try:
                 with open(contacts_file, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    c_lower = contact.strip().lower()
-                    if c_lower in data:
-                        mapping = data[c_lower]
-                        if isinstance(mapping, dict):
-                            app_clean = app.lower().strip()
-                            if app_clean in ["instagram", "insta"]:
-                                resolved = mapping.get("instagram", contact)
-                            elif app_clean in ["whatsapp"]:
-                                resolved = mapping.get("whatsapp", mapping.get("default", contact))
-                            else:
-                                resolved = mapping.get(app_clean, mapping.get("default", contact))
-                            app_logger.info(f"Resolved contact alias: '{contact}' -> '{resolved}' for {app}")
-                            return resolved
-                        elif isinstance(mapping, str):
-                            app_logger.info(f"Resolved contact alias: '{contact}' -> '{mapping}'")
-                            return mapping
+                c_lower = raw.lower()
+                if c_lower in data:
+                    mapping = data[c_lower]
+                    if isinstance(mapping, dict):
+                        app_clean = app.lower().strip()
+                        display = mapping.get("instagram" if app_clean in ["instagram", "insta"] else app_clean, mapping.get("default", raw))
+                        search_q = mapping.get(f"{app_clean}_search") or mapping.get("search_query") or display
+                        return {"search_query": search_q, "display_name": display, "type": mapping.get("type", "person")}
+                    if isinstance(mapping, str):
+                        return {"search_query": mapping, "display_name": mapping, "type": "person"}
             except Exception as e:
                 app_logger.warning(f"Error reading known_contacts.json: {e}")
-        return contact
+
+        ascii_q = "".join(ch for ch in raw if 32 <= ord(ch) < 127).strip() or raw
+        return {"search_query": ascii_q, "display_name": raw, "type": "person"}
+
+    def resolve_contact(self, contact: str, app: str = "whatsapp") -> str:
+        """Resolves saved aliases for contacts and returns an ADB-safe search string."""
+        return self.resolve_contact_details(contact, app=app).get("search_query", contact)
 
     def _sanitize_adb_text(self, text: str) -> str:
         """Sanitizes text for ADB shell input command, preserving capitalization, commas, and punctuation."""
@@ -300,7 +329,7 @@ class DeviceManager:
         }
         for orig, rep in replacements.items():
             text = text.replace(orig, rep)
-        
+
         clean = "".join([c for c in text if 32 <= ord(c) < 127])
         escaped = ""
         for ch in clean:
@@ -327,7 +356,7 @@ class DeviceManager:
                         return m.group(1)
                     if any(k in line for k in ["NotificationShade", "Keyguard", "StatusBar"]):
                         return "com.android.systemui"
-            
+
             res_top = subprocess.run(
                 [self.adb_path, "-s", target, "shell", "dumpsys", "activity", "top"],
                 capture_output=True, text=True, timeout=5
@@ -380,11 +409,89 @@ class DeviceManager:
         except Exception as e:
             app_logger.warning(f"Failed to hide soft keyboard: {e}")
 
-    def _open_whatsapp_chat(self, target: str, contact: str, max_attempts: int = 4) -> bool:
+    def _match_whatsapp_result_node(self, ui_root, search_query: str, display_name: Optional[str] = None, min_y: int = 0):
+        """
+        Locates the best WhatsApp search result node STRICTLY below the search input box
+        so ADA never accidentally matches or re-taps com.whatsapp:id/search_input itself.
+        """
+        if ui_root is None:
+            return None
+
+        ignored_ids = {
+            "com.whatsapp:id/search_input",
+            "com.whatsapp:id/search_src_text",
+            "com.whatsapp:id/search_toolbar",
+            "com.whatsapp:id/search_back_btn",
+            "com.whatsapp:id/search_clear_btn",
+        }
+        q_low = (search_query or "").strip().lower()
+        d_low = (display_name or search_query or "").strip().lower()
+        preferred_ids = {
+            "com.whatsapp:id/conversations_row_contact_name",
+            "com.whatsapp:id/contact_row_container",
+            "com.whatsapp:id/result_list_row_title",
+        }
+
+        exact_match = None
+        prefix_match = None
+        fallback_row = None
+
+        for node in ui_root.iter("node"):
+            rid = node.get("resource-id", "")
+            if rid in ignored_ids:
+                continue
+            center = self.get_node_center(node)
+            if center and min_y > 0 and center[1] <= min_y:
+                continue
+
+            txt = (node.get("text") or "").strip()
+            desc = (node.get("content-desc") or "").strip()
+            combined_low = f"{txt} {desc}".strip().lower()
+            if "ask meta ai" in combined_low or "meta ai" == txt.lower():
+                continue
+
+            if rid == "com.whatsapp:id/contact_row_container" and fallback_row is None:
+                fallback_row = node
+
+            if not combined_low:
+                continue
+
+            matches_display = bool(d_low and (d_low == txt.lower() or d_low in combined_low))
+            matches_query = bool(q_low and (txt.lower() == q_low or txt.lower().startswith(q_low) or q_low in combined_low))
+
+            if matches_display and (rid in preferred_ids or node.get("clickable") == "true" or txt):
+                exact_match = node
+                break
+            if matches_query and (rid in preferred_ids or prefix_match is None):
+                prefix_match = node
+
+        if exact_match is not None:
+            return exact_match
+        if prefix_match is not None:
+            return prefix_match
+        return fallback_row
+
+    def _clear_whatsapp_search_text(self, target: str, ui_state, current_text: str):
+        """Clears stale search text before typing once so WhatsApp search never concatenates names."""
+        clear_btn = self.find_node_by_id(ui_state, "com.whatsapp:id/search_clear_btn")
+        if clear_btn is not None:
+            coords = self.get_node_center(clear_btn)
+            if coords:
+                subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
+                time.sleep(0.4)
+                return
+
+        # Select-all fallback / backspaces
+        subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "123"])  # MOVE_END
+        del_count = min(len(current_text) + 2, 40)
+        for _ in range(del_count):
+            subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "67"])  # DEL
+
+    def _open_whatsapp_chat(self, target: str, contact: str, display_name: Optional[str] = None, max_attempts: int = 4) -> bool:
         """
         State-Aware Self-Healing Navigator:
         Ensures WhatsApp is in the foreground and reliably navigates into the chat thread
-        with the specified contact. Recovers gracefully if interrupted or minimized.
+        with the specified contact/group without double-typing into search_input.
         """
         import time
         contact_clean = (contact or "").strip()
@@ -392,84 +499,101 @@ class DeviceManager:
             app_logger.warning("[WhatsApp] Refusing navigation: Contact name is empty.")
             return False
 
+        target_display = (display_name or contact_clean).strip()
         package = "com.whatsapp"
-        
+        typed_once = False
+
         for attempt in range(max_attempts):
             if not self.ensure_foreground_app(target, package):
                 app_logger.warning(f"Attempt {attempt+1}: WhatsApp not in foreground.")
                 time.sleep(1.0)
                 continue
-                
+
             ui_state = self.dump_ui(target)
             if ui_state is None:
                 time.sleep(1.0)
                 continue
-                
+
             # State 1: Are we ALREADY in the correct chat thread?
             chat_name_node = self.find_node_by_id(ui_state, "com.whatsapp:id/conversation_contact_name")
             if chat_name_node is not None:
-                chat_name = chat_name_node.get("text", "")
-                if contact.lower() in chat_name.lower():
+                chat_name = (chat_name_node.get("text") or "").strip()
+                if contact_clean.lower() in chat_name.lower() or target_display.lower() in chat_name.lower():
                     app_logger.info(f"Confirmed in chat thread with '{chat_name}'.")
                     return True
-                else:
-                    # In someone else's chat thread! Safely back out to chat list
-                    app_logger.info(f"Currently in chat with '{chat_name}', expected '{contact}'. Pressing BACK...")
-                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "4"])
-                    time.sleep(1.0)
-                    continue
+                app_logger.info(f"Currently in chat with '{chat_name}', expected '{target_display}'. Pressing BACK...")
+                subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "4"])
+                time.sleep(1.0)
+                continue
 
             # State 2: Are we in the Search Screen?
-            search_input = self.find_node_by_id(ui_state, "com.whatsapp:id/search_input")
+            search_input = self._find_first_node_by_ids(
+                ui_state, ["com.whatsapp:id/search_input", "com.whatsapp:id/search_src_text"]
+            )
             if search_input is not None:
-                app_logger.info(f"In WhatsApp Search screen. Typing contact '{contact}'...")
-                contact_safe = self._sanitize_adb_text(contact)
-                subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", contact_safe])
-                time.sleep(1.5)
-                
-                # Check search results
+                search_bounds = self._parse_bounds(search_input.get("bounds", ""))
+                search_bottom = search_bounds[3] if search_bounds else 320
+                existing_text = (search_input.get("text") or "").strip()
+                placeholder_values = {"search", "search...", "search…", "ask meta ai or search"}
+                has_real_text = bool(existing_text) and existing_text.lower() not in placeholder_values
+
+                if not typed_once:
+                    if has_real_text and existing_text.lower() != contact_clean.lower():
+                        self._clear_whatsapp_search_text(target, ui_state, existing_text)
+                        has_real_text = False
+
+                    if has_real_text and existing_text.lower() == contact_clean.lower():
+                        app_logger.info(f"[WhatsApp] Search box already contains '{existing_text}'. Skipping duplicate typing.")
+                        typed_once = True
+                    else:
+                        s_coords = self.get_node_center(search_input)
+                        if s_coords:
+                            subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(s_coords[0]), str(s_coords[1])])
+                            time.sleep(0.3)
+                        app_logger.info(f"In WhatsApp Search screen. Typing contact '{contact_clean}'...")
+                        contact_safe = self._sanitize_adb_text(contact_clean)
+                        subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", contact_safe])
+                        typed_once = True
+                        time.sleep(1.4)
+                else:
+                    time.sleep(0.6)
+
+                # Hide keyboard before scanning & tapping so results below aren't obscured
+                self.hide_keyboard_if_shown(target)
+                time.sleep(0.4)
+
                 ui_results = self.dump_ui(target)
-                contact_target_node = None
-                if ui_results is not None:
-                    for node in ui_results.iter("node"):
-                        txt = node.get("text", "")
-                        desc = node.get("content-desc", "")
-                        if contact.lower() in txt.lower() or contact.lower() in desc.lower():
-                            contact_target_node = node
-                            break
-                    if contact_target_node is None:
-                        contact_target_node = self.find_node_by_id(ui_results, "com.whatsapp:id/contact_row_container")
-                
+                contact_target_node = self._match_whatsapp_result_node(
+                    ui_results, search_query=contact_clean, display_name=target_display, min_y=search_bottom + 10
+                )
+
                 if contact_target_node is not None:
                     coords = self.get_node_center(contact_target_node)
                     if coords:
+                        app_logger.info(f"[WhatsApp] Tapping search result at {coords} (min_y={search_bottom})...")
                         subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
-                    else:
-                        subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "500", "610"])
-                else:
-                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "500", "610"])
-                time.sleep(1.5)
-                
-                # Verify we entered the chat thread
-                ui_verify = self.dump_ui(target)
-                if ui_verify is not None and self.find_node_by_id(ui_verify, "com.whatsapp:id/conversation_contact_name") is not None:
-                    return True
+                        time.sleep(1.5)
+                        ui_verify = self.dump_ui(target)
+                        conv = self.find_node_by_id(ui_verify, "com.whatsapp:id/conversation_contact_name")
+                        if conv is not None:
+                            conv_txt = (conv.get("text") or "").lower()
+                            if contact_clean.lower() in conv_txt or target_display.lower() in conv_txt:
+                                return True
                 continue
 
             # State 3: Are we on WhatsApp Main Home / Chat List?
-            # 3a: Check if contact is ALREADY visible in the active chat list!
             found_contact_node = None
             for node in ui_state.iter("node"):
                 if node.get("resource-id") == "com.whatsapp:id/conversations_row_contact_name":
                     node_text = (node.get("text") or "").strip().lower()
-                    if contact_clean.lower() in node_text:
+                    if target_display.lower() in node_text or contact_clean.lower() in node_text:
                         found_contact_node = node
                         break
-            
+
             if found_contact_node is not None:
                 coords = self.get_node_center(found_contact_node)
                 if coords:
-                    app_logger.info(f"Contact '{contact_clean}' found directly on chat list at {coords}. Tapping...")
+                    app_logger.info(f"Contact '{target_display}' found directly on chat list at {coords}. Tapping...")
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
                     time.sleep(1.5)
                     ui_verify = self.dump_ui(target)
@@ -477,10 +601,13 @@ class DeviceManager:
                         return True
                     continue
 
-            # 3b: Tap search bar
-            search_bar = self.find_node_by_id(ui_state, "com.whatsapp:id/search_bar_inner_layout")
+            # 3b: Tap search bar (Reset typed_once when entering fresh search screen)
+            search_bar = self._find_first_node_by_ids(
+                ui_state, ["com.whatsapp:id/search_bar_inner_layout", "com.whatsapp:id/my_search_bar"]
+            )
             if search_bar is not None:
                 coords = self.get_node_center(search_bar)
+                typed_once = False
                 if coords:
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
                 else:
@@ -492,7 +619,7 @@ class DeviceManager:
             app_logger.info("WhatsApp in non-home state. Navigating back to home...")
             subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "4"])
             time.sleep(1.0)
-            
+
         return False
 
     def _open_instagram_chat(self, target: str, contact: str, max_attempts: int = 4) -> bool:
@@ -508,13 +635,13 @@ class DeviceManager:
             return False
 
         package = "com.instagram.android"
-        
+
         for attempt in range(max_attempts):
             if not self.ensure_foreground_app(target, package):
                 app_logger.warning(f"Attempt {attempt+1}: Instagram not in foreground.")
                 time.sleep(1.0)
                 continue
-                
+
             ui_state = self.dump_ui(target)
             if ui_state is None:
                 time.sleep(1.0)
@@ -528,7 +655,9 @@ class DeviceManager:
                     if contact.lower() in txt.lower():
                         app_logger.info(f"Confirmed in Instagram chat thread with '{contact}'.")
                         return True
-                title_node = self.find_node_by_id(ui_state, "com.instagram.android:id/action_bar_title") or self.find_node_by_id(ui_state, "com.instagram.android:id/thread_title")
+                title_node = self._find_first_node_by_ids(
+                    ui_state, ["com.instagram.android:id/action_bar_title", "com.instagram.android:id/thread_title"]
+                )
                 if title_node is not None:
                     t_txt = title_node.get("text", "")
                     if contact.lower() in t_txt.lower():
@@ -552,7 +681,7 @@ class DeviceManager:
                 contact_safe = self._sanitize_adb_text(contact)
                 subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", contact_safe])
                 time.sleep(2.0)
-                
+
                 ui_results = self.dump_ui(target)
                 if ui_results is not None:
                     target_row = None
@@ -578,7 +707,7 @@ class DeviceManager:
                 if node.get("content-desc") == "New Message":
                     new_msg_btn = node
                     break
-                    
+
             if inbox_bar is not None or new_msg_btn is not None:
                 # 3a: Check if contact is ALREADY in the active DM inbox list!
                 for node in ui_state.iter("node"):
@@ -590,7 +719,7 @@ class DeviceManager:
                             subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
                             time.sleep(1.5)
                             return True
-                            
+
                 # 3b: Tap 'New Message' button
                 if new_msg_btn is not None:
                     coords = self.get_node_center(new_msg_btn)
@@ -614,21 +743,21 @@ class DeviceManager:
             app_logger.info("Launching instagram://direct-inbox intent...")
             subprocess.run([self.adb_path, "-s", target, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", "instagram://direct-inbox"])
             time.sleep(2.0)
-            
+
         return False
 
     def execute_action(self, intent: str, entity: str, **kwargs) -> str:
         """Executes a semantic action on the primary connected device."""
         active_devices = self.get_connected_devices()
-        
+
         if not active_devices:
             active_devices = self.discover_and_reconnect()
 
         if not active_devices:
             return "Cannot execute action. No phone is currently connected. Please ensure Wireless Debugging is active or connect via USB."
-            
+
         target = active_devices[0]
-        
+
         # Ensure connected
         if ":" in target:
             success = self.connect(target)
@@ -638,15 +767,15 @@ class DeviceManager:
                     target = active_devices[0]
                 else:
                     return "Cannot execute action. Failed to connect to device."
-            
+
         if intent == "get_battery":
             level = self.get_battery_level(target)
             return f"Your phone battery is currently at {level}."
-            
+
         if intent == "open_app":
             if not entity:
                 return "Cannot open app. No application or file name specified."
-                
+
             # Redirect to play_media if a search/play query is specified
             media_query = kwargs.get("entity_2") or kwargs.get("query")
             if media_query and entity.lower() in ("youtube", "spotify"):
@@ -669,7 +798,7 @@ class DeviceManager:
                             mime_type = "text/plain"
                         else:
                             mime_type = "*/*"
-                            
+
                     file_uri = f"file:///sdcard/Download/{entity}"
                     cmd = [self.adb_path, "-s", target, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-d", file_uri, "-t", mime_type]
                     app_logger.info(f"[{target}] Opening file {entity} with command: {' '.join(cmd)}")
@@ -706,14 +835,14 @@ class DeviceManager:
                 return f"Successfully opened {entity} on your phone."
             except Exception as e:
                 return f"Failed to open {entity} on phone: {e}"
-                
+
         if intent == "play_media":
             try:
                 # Use Android's built-in media search intent to play songs
                 query = entity.lower()
                 target_app = kwargs.get("app", "").lower()
                 package = None
-                
+
                 if "youtube" in target_app or "youtube" in query:
                     package = "com.google.android.youtube"
                     query = query.replace("on youtube", "").replace("in youtube", "").replace("youtube", "").strip()
@@ -723,19 +852,19 @@ class DeviceManager:
                 else:
                     # Default to Spotify for generic play commands
                     package = "com.spotify.music"
-                
+
                 if not query:
                     query = entity
-                    
+
                 self.unlock_device(target)
-                    
+
                 cmd = [self.adb_path, "-s", target, "shell", "am", "start", "-a", "android.media.action.MEDIA_PLAY_FROM_SEARCH"]
                 if package:
                     cmd.extend(["-p", package])
                 cmd.extend(["-e", "query", query])
-                
+
                 subprocess.run(cmd, capture_output=True, text=True)
-                
+
                 # If YouTube, we need to inject a DPAD_DOWN and ENTER to actually click the first video
                 if package == "com.google.android.youtube":
                     import time
@@ -750,7 +879,7 @@ class DeviceManager:
                     time.sleep(3.0)
                     # For Spotify, tapping the first result (Y=460) is much more reliable than DPAD since the keyboard traps it
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "500", "460"])
-                
+
                 return f"Playing {query} on your phone."
             except Exception as e:
                 return f"Failed to play media: {e}"
@@ -762,16 +891,16 @@ class DeviceManager:
                     if not query:
                         query = entity
                     subprocess.run([
-                        self.adb_path, "-s", target, "shell", "am", "start", 
-                        "-a", "android.intent.action.SEARCH", 
-                        "-p", "com.google.android.youtube", 
+                        self.adb_path, "-s", target, "shell", "am", "start",
+                        "-a", "android.intent.action.SEARCH",
+                        "-p", "com.google.android.youtube",
                         "-e", "query", query
                     ])
                     return f"Searching for {query} on YouTube."
                 else:
                     subprocess.run([
-                        self.adb_path, "-s", target, "shell", "am", "start", 
-                        "-a", "android.intent.action.WEB_SEARCH", 
+                        self.adb_path, "-s", target, "shell", "am", "start",
+                        "-a", "android.intent.action.WEB_SEARCH",
                         "-e", "query", entity
                     ])
                     return f"Searching for {entity} on your phone."
@@ -791,47 +920,47 @@ class DeviceManager:
                 app = raw_app.lower() if raw_app else "whatsapp"
                 if not app or app in ["messaging", "phone", "default", "none"]:
                     app = "whatsapp"
-                
+
                 pkg_map = {
                     "whatsapp": "com.whatsapp",
                     "telegram": "org.telegram.messenger",
                     "instagram": "com.instagram.android"
                 }
                 package = pkg_map.get(app, "com.whatsapp")
-                
+
                 app_logger.info(f"[{target}] State-Aware {app} message to '{contact}': {message}")
                 import time
-                
+
                 # Step 1: Ensure target app is launched and focused
                 if not self.ensure_foreground_app(target, package):
                     return f"Failed to bring {app.capitalize()} to foreground on phone."
                 time.sleep(1.0)
-                
+
                 if app == "telegram":
                     # Tap Search Icon (Top Right)
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "950", "150"])
                     time.sleep(1.0)
-                    
+
                     self.ensure_foreground_app(target, package)
                     contact_safe = self._sanitize_adb_text(contact)
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", contact_safe])
                     time.sleep(2.0)
-                    
+
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "4"])
                     time.sleep(1.0)
-                    
+
                     self.ensure_foreground_app(target, package)
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "500", "350"])
                     time.sleep(1.5)
-                    
+
                     self.ensure_foreground_app(target, package)
                     message_safe = self._sanitize_adb_text(message)
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", message_safe], timeout=15)
                     time.sleep(1.5)
-                    
+
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "4"])
                     time.sleep(1.0)
-                    
+
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "980", "2250"])
                     time.sleep(1.0)
                     return f"Successfully sent Telegram message to {contact}."
@@ -839,7 +968,7 @@ class DeviceManager:
                 elif app == "instagram":
                     resolved_contact = self.resolve_contact(contact, "instagram")
                     app_logger.info(f"[{target}] Navigating to Instagram chat with '{resolved_contact}'...")
-                    
+
                     chat_ready = self._open_instagram_chat(target, resolved_contact)
                     if not chat_ready:
                         return f"Failed to locate or open Instagram chat for {resolved_contact}."
@@ -894,21 +1023,25 @@ class DeviceManager:
 
                 else:
                     # Default to WhatsApp
-                    # Resolve contact alias (e.g. Manav -> Vedya)
-                    resolved_contact = self.resolve_contact(contact, "whatsapp")
-                    app_logger.info(f"[{target}] Navigating to WhatsApp chat with '{resolved_contact}'...")
-                    
+                    details = self.resolve_contact_details(contact, "whatsapp")
+                    resolved_contact = details.get("search_query", contact)
+                    display_name = details.get("display_name", resolved_contact)
+                    app_logger.info(f"[{target}] Navigating to WhatsApp chat with '{display_name}' (search='{resolved_contact}')...")
+
                     # State-Aware Self-Healing Navigation into Chat
-                    chat_ready = self._open_whatsapp_chat(target, resolved_contact)
+                    chat_ready = self._open_whatsapp_chat(target, resolved_contact, display_name=display_name)
                     if not chat_ready:
-                        return f"Failed to locate or open WhatsApp chat for {resolved_contact}."
+                        return f"Failed to locate or open WhatsApp chat for {display_name}."
 
                     # Verify still in foreground
                     if not self.ensure_foreground_app(target, package):
                         return "Interrupted: WhatsApp lost focus."
 
-                    # Tap message entry composer (center: 329, 2321) - verified node com.whatsapp:id/entry
-                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "329", "2321"])
+                    # Tap message entry composer (prefer live node bounds, fallback coordinates)
+                    ui_chat = self.dump_ui(target)
+                    entry_node = self.find_node_by_id(ui_chat, "com.whatsapp:id/entry") if ui_chat is not None else None
+                    entry_coords = self.get_node_center(entry_node) or (329, 2321)
+                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(entry_coords[0]), str(entry_coords[1])])
                     time.sleep(0.5)
 
                     # Guard: verify STILL focused before typing
@@ -928,27 +1061,149 @@ class DeviceManager:
                     if not self.ensure_foreground_app(target, package):
                         return "Interrupted: WhatsApp lost focus."
 
-                    # Tap Send Button (center: 988, 2319) - verified node com.whatsapp:id/send_container
-                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", "988", "2319"])
+                    # Tap Send Button (prefer live node bounds, fallback coordinates)
+                    ui_send = self.dump_ui(target)
+                    send_node = self.find_node_by_id(ui_send, "com.whatsapp:id/send_container") if ui_send is not None else None
+                    if send_node is None and ui_send is not None:
+                        send_node = self.find_node_by_id(ui_send, "com.whatsapp:id/send")
+                    send_coords = self.get_node_center(send_node) or (988, 2319)
+                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(send_coords[0]), str(send_coords[1])])
                     time.sleep(1.0)
 
-                    return f"Successfully sent WhatsApp message to {resolved_contact}."
+                    return f"Successfully sent WhatsApp message to {display_name}."
             except Exception as e:
                 app_logger.error(f"Failed to send message: {e}")
                 return f"Failed to send message: {e}"
-                
+
+        if intent == "send_file":
+            try:
+                contact = (entity or "").strip()
+                file_path = kwargs.get("file_path") or ""
+                file_query = kwargs.get("file_name") or kwargs.get("file_query") or ""
+                if (not file_path or not os.path.isfile(file_path)) and file_query:
+                    from backend.services.file_resolver import find_latest_user_file
+                    found = find_latest_user_file(file_query)
+                    if found:
+                        file_path = found["path"]
+
+                if not file_path or not os.path.isfile(file_path):
+                    return f"Could not locate requested file '{file_query or file_path}' on this PC."
+
+                fname = os.path.basename(file_path)
+                remote_path = f"/sdcard/Download/{fname}"
+                push_res = subprocess.run([self.adb_path, "-s", target, "push", file_path, remote_path], capture_output=True, text=True, timeout=20)
+                if push_res.returncode != 0:
+                    return f"Failed pushing '{fname}' to phone: {push_res.stderr or push_res.stdout}"
+
+                subprocess.run([
+                    self.adb_path, "-s", target, "shell", "am", "broadcast",
+                    "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+                    "-d", f"file://{remote_path}"
+                ], capture_output=True, text=True, timeout=8)
+
+                if not contact:
+                    return f"Pushed '{fname}' to your phone Download folder (no contact specified)."
+
+                details = self.resolve_contact_details(contact, "whatsapp")
+                search_q = details.get("search_query", contact)
+                display_name = details.get("display_name", search_q)
+
+                self.unlock_device(target)
+                if not self._open_whatsapp_chat(target, search_q, display_name=display_name):
+                    return f"Pushed '{fname}' to your phone, but could not open WhatsApp chat '{display_name}'."
+
+                import time
+                time.sleep(0.8)
+                ui_chat = self.dump_ui(target)
+                attach_btn = self.find_node_by_id(ui_chat, "com.whatsapp:id/input_attach_button") if ui_chat is not None else None
+                if attach_btn is None and ui_chat is not None:
+                    for n in ui_chat.iter("node"):
+                        if (n.get("content-desc") or "").strip().lower() == "attach":
+                            attach_btn = n
+                            break
+                if attach_btn is None:
+                    return f"Opened WhatsApp chat '{display_name}' and pushed '{fname}' to /sdcard/Download, please tap Attach -> Document -> {fname}."
+
+                a_coords = self.get_node_center(attach_btn)
+                if a_coords:
+                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(a_coords[0]), str(a_coords[1])])
+                    time.sleep(1.2)
+
+                # Tap Document icon in attachment sheet
+                ui_sheet = self.dump_ui(target)
+                doc_node = None
+                if ui_sheet is not None:
+                    for n in ui_sheet.iter("node"):
+                        txt = (n.get("text") or "").strip().lower()
+                        desc = (n.get("content-desc") or "").strip().lower()
+                        if txt == "document" or desc == "document":
+                            doc_node = n
+                            break
+                if doc_node is not None:
+                    dc = self.get_node_center(doc_node)
+                    if dc:
+                        subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(dc[0]), str(dc[1])])
+                        time.sleep(1.6)
+
+                # Look for pushed filename inside document picker (or tap Browse documents / Search)
+                ui_picker = self.dump_ui(target)
+                picked = False
+                if ui_picker is not None:
+                    for n in ui_picker.iter("node"):
+                        nt = (n.get("text") or "").strip()
+                        nd = (n.get("content-desc") or "").strip()
+                        if fname.lower() in nt.lower() or fname.lower() in nd.lower():
+                            pc = self.get_node_center(n)
+                            if pc:
+                                subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(pc[0]), str(pc[1])])
+                                picked = True
+                                time.sleep(1.5)
+                                break
+
+                if picked:
+                    ui_confirm = self.dump_ui(target)
+                    send_btn = self.find_node_by_id(ui_confirm, "com.whatsapp:id/send") if ui_confirm is not None else None
+                    if send_btn is None and ui_confirm is not None:
+                        for n in ui_confirm.iter("node"):
+                            if (n.get("content-desc") or "").strip().lower() == "send":
+                                send_btn = n
+                                break
+                    if send_btn is not None:
+                        sc = self.get_node_center(send_btn)
+                        if sc:
+                            subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(sc[0]), str(sc[1])])
+                            time.sleep(1.0)
+                            return f"Successfully sent '{fname}' to {display_name} on WhatsApp."
+
+                return f"Opened WhatsApp chat '{display_name}' and pushed '{fname}' to /sdcard/Download/. Ready to pick & confirm send on phone."
+            except Exception as e:
+                app_logger.error(f"Failed to send file on WhatsApp: {e}")
+                return f"Failed to send file on WhatsApp: {e}"
+
+        if intent == "scan_phone":
+            from backend.devices.phone_scanner import scan_phone_context
+            snapshot = scan_phone_context(self.adb_path, target, dump_ui_fn=self.dump_ui)
+            merged = snapshot.get("profile_merge", {})
+            return (
+                f"Phone scan complete for {target}: found {snapshot.get('contacts_count', 0)} contacts, "
+                f"{snapshot.get('packages_count', 0)} apps, {snapshot.get('files_count', 0)} files, "
+                f"and {len(snapshot.get('whatsapp_chats_visible', []))} visible WhatsApp chats "
+                f"(+{merged.get('added_contacts', 0)} new contacts, +{merged.get('added_chats', 0)} new chats learned)."
+            )
+
         if intent == "transfer_file":
             try:
                 filename = entity
                 import os
                 import glob
-                user_profile = os.environ.get("USERPROFILE", "C:\\Users\\Jainam Jain")
+                user_profile = os.environ.get("USERPROFILE", "C:\\Users\\Jainam")
                 search_dirs = [
+                    r"D:\ANTIGRAVITY PROJECTS",
                     os.path.join(user_profile, "Desktop"),
                     os.path.join(user_profile, "Downloads"),
                     os.path.join(user_profile, "Documents")
                 ]
-                
+
                 found_path = None
                 for d in search_dirs:
                     pattern = os.path.join(d, "**", filename)
@@ -956,11 +1211,16 @@ class DeviceManager:
                     if matches:
                         found_path = matches[0]
                         break
-                        
+
                 if not found_path:
-                    # Try a broader search if not found
-                    return f"Could not find file '{filename}' in Desktop, Downloads, or Documents."
-                    
+                    from backend.services.file_resolver import find_latest_user_file
+                    resolved = find_latest_user_file(filename)
+                    if resolved:
+                        found_path = resolved["path"]
+
+                if not found_path:
+                    return f"Could not find file '{filename}' in Antigravity Projects, Desktop, Downloads, or Documents."
+
                 app_logger.info(f"[{target}] Pushing file {found_path} to device")
                 result = subprocess.run([self.adb_path, "-s", target, "push", found_path, "/sdcard/Download/"], capture_output=True, text=True)
                 if result.returncode == 0:
@@ -970,7 +1230,7 @@ class DeviceManager:
             except Exception as e:
                 app_logger.error(f"Failed to transfer file: {e}")
                 return f"Failed to transfer file: {e}"
-                
+
         if intent in ["lock_phone", "lock", "lock_mobile", "screen_off"]:
             try:
                 subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "26"])
@@ -984,5 +1244,5 @@ class DeviceManager:
                 return "I have unlocked your phone."
             except Exception as e:
                 return f"Failed to unlock phone: {e}"
-        
+
         return f"Unknown intent: {intent}"

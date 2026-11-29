@@ -13,13 +13,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
     const handler = (_event, value) => {
       try {
         callback(value);
-      } catch (e) {}
+      } catch {}
     };
     ipcRenderer.on('shortcut-triggered', handler);
     return () => {
       try {
         ipcRenderer.removeListener('shortcut-triggered', handler);
-      } catch (e) {}
+      } catch {}
     };
   }
 });

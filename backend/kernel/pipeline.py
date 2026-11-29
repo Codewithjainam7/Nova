@@ -35,7 +35,7 @@ class KernelPipeline:
             from backend.voice.core import VoiceEngine
             from backend.verification.core import VerificationManager
             from backend.providers.schema import GenerationRequest, Message, Role, ProviderType
-            
+
             if not di_container.resolve(PlannerCore):
                 from backend.core.di import bootstrap_di
                 bootstrap_di()
@@ -49,22 +49,22 @@ class KernelPipeline:
             voice = di_container.resolve(VoiceEngine)
             verification = di_container.resolve(VerificationManager)
             user_intent = request.user_input
-            
+
             # Get connected services for context (only if query mentions external services)
             from backend.services.api_manager import APIManager
             from backend.services.api_registry import API_REGISTRY
             from backend.chat.core import ChatSystem
-            
+
             api_manager = APIManager()
             chat_sys = di_container.resolve(ChatSystem)
-            
+
             connected_services = []
             service_keywords = ["email", "gmail", "spotify", "music", "calendar", "inbox", "mail"]
             if any(k in user_intent.lower() for k in service_keywords):
                 for key, meta in API_REGISTRY.items():
                     if api_manager.authenticate(key):
                         connected_services.append(meta.service_name)
-                    
+
             execution_context = f"Currently Authenticated Services: {', '.join(connected_services)}\n" if connected_services else ""
 
             # Inject Recent Conversation History
@@ -144,7 +144,7 @@ class KernelPipeline:
             session.update_state(KernelState.PLANNING)
             await self.event_bus.publish(KernelEventType.PLANNING_STARTED, session)
             await self._stream_progress(session, "Retrieving memory context...")
-            
+
             # Tier 1: Core User Profile, Social Graph, and Daily Routine Perception
             try:
                 from backend.memory.profile_store import profile_store
@@ -178,7 +178,7 @@ class KernelPipeline:
                 tiered_prompt = tiered_memory.get_system_prompt_tier()
                 if tiered_prompt:
                     execution_context += f"\n[Hermes Memory Tier]:\n{tiered_prompt}\n"
-                    
+
                 fts_results = tiered_memory.search_episodic_memory(user_intent, limit=3)
                 if fts_results:
                     fts_bullets = "\n".join([f"- [{time.strftime('%Y-%m-%d', time.localtime(r['timestamp']))}] ({r['role']}): {r['content'][:200]}" for r in fts_results if r.get('content')])
@@ -307,7 +307,7 @@ class KernelPipeline:
                     await self._stream_progress(session, "Synthesizing procedural skill code...")
                     import re
                     target_topic = re.sub(r'^(?:please\s+)?(?:synthesize|create|make|generate|write)\s+skill\s+(?:named\s+|for\s+|to\s+)?', '', user_intent, flags=re.IGNORECASE).strip()
-                    
+
                     synth_prompt = (
                         f"You are the Hermes Skill Synthesizer for ADA.\n"
                         f"The user wants a procedural Python skill for: '{target_topic}'.\n\n"
@@ -318,7 +318,7 @@ class KernelPipeline:
                         f"4. Output ONLY raw Python code. Do not wrap in markdown quotes if possible, or use standard ```python block.\n"
                         f"5. First line of code should be a docstring explaining the skill name and purpose."
                     )
-                    
+
                     groq_key = os.getenv("GROQ_API_KEY", "").strip()
                     generated_code = ""
                     if groq_key:
@@ -353,7 +353,7 @@ class KernelPipeline:
 
                     clean_code = re.sub(r'^```python\s*', '', generated_code, flags=re.MULTILINE)
                     clean_code = re.sub(r'^```\s*', '', clean_code, flags=re.MULTILINE).strip()
-                    
+
                     name_match = re.search(r'Skill:\s*([a-zA-Z0-9_]+)', clean_code, re.IGNORECASE)
                     if name_match:
                         skill_name = name_match.group(1).lower().strip()
@@ -414,20 +414,47 @@ class KernelPipeline:
                 "high quality photo", "highquality photo", "photos of", "pictures of", "images of",
                 "collage", "college of", "make the college"
             ])
+            from backend.vision.face_identity import is_face_greet_query
+            is_camera_face_greet = is_face_greet_query(q_lower)
+            is_screen_vision_query = any(kw in q_lower for kw in [
+                "what's on my screen", "what is on my screen", "look at my screen",
+                "what am i looking at", "describe my screen", "read my screen", "see my screen"
+            ])
+            is_device_or_phone_intent = any(k in q_lower for k in [
+                "scan my phone", "scan phone", "sync my phone", "sync phone", "see all things",
+                "train from phone", "whatsapp", "telegram", "instagram", "insta", "mobile"
+            ])
+            is_known_person_lookup = False
+            try:
+                from backend.memory.profile_store import profile_store
+                contacts = profile_store.get_profile().get("contacts", {})
+                for ck, cv in contacts.items():
+                    tokens = {ck.lower(), str(cv.get("name", "")).lower()}
+                    tokens.update(str(a).lower() for a in cv.get("aliases", []))
+                    if any(tok and tok in q_lower for tok in tokens):
+                        is_known_person_lookup = True
+                        break
+            except Exception:
+                pass
+
             is_search_intent = (
                 (any(marker in q_lower for marker in search_markers) or is_question) and
                 not is_explicit_browser and
                 not is_local_command and
                 not is_identity_or_profile_query and
                 not is_image_or_wallpaper and
+                not is_camera_face_greet and
+                not is_screen_vision_query and
+                not is_device_or_phone_intent and
+                not is_known_person_lookup and
                 len(user_intent.split()) >= 2
             )
-            
+
             if is_search_intent:
                 await self._stream_progress(session, "Searching live web intelligence on backend...")
                 from backend.search.web_research import WebResearchEngine
                 research_engine = WebResearchEngine(provider_manager)
-                
+
                 # Extract clean search query
                 import re
                 clean_search_q = re.sub(
@@ -436,12 +463,12 @@ class KernelPipeline:
                 ).strip()
                 if not clean_search_q:
                     clean_search_q = user_intent
-                    
+
                 final_response_text = await research_engine.research_and_synthesize(
                     clean_search_q,
                     conversation_history=history_str if history_str else None
                 )
-                
+
                 # Output TTS if voice
                 if is_voice and voice:
                     try:
@@ -449,14 +476,14 @@ class KernelPipeline:
                         await voice.manager.player.play(audio_out)
                     except Exception as ve:
                         app_logger.warning(f"Voice TTS notice: {ve}")
-                        
+
                 session.update_state(KernelState.COMPLETED)
                 await self._stream_progress(session, "Research complete.")
                 await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
-                
+
                 if memory and user_intent and final_response_text:
                     asyncio.create_task(self._extract_and_learn(user_intent, final_response_text, memory, provider_manager))
-                    
+
                 return KernelResponse(
                     request_id=request.request_id,
                     session_id=session.session_id,
@@ -467,7 +494,7 @@ class KernelPipeline:
             # Phase 1: Real Planner Integration
             await self._stream_progress(session, "Planning execution...")
             plan = await planner.generate_plan(user_intent, context=execution_context)
-            
+
             # Intercept Vision Queries
             v_lower = user_intent.lower()
             is_call_or_organize = any(ex in v_lower for ex in ["screening", "call", "screenshot", "organize", "lock screen", "lock the screen"])
@@ -476,17 +503,17 @@ class KernelPipeline:
             if is_vision_query:
                 app_logger.info("Vision query detected. Bypassing execution phase.")
                 plan.tasks = []
-                
+
             app_logger.info(f"Generated autonomous plan with {len(plan.tasks)} tasks.")
             app_logger.info(f"Planner JSON: {plan.model_dump_json(indent=2)}")
 
             # Phase 2: Execution Orchestrator & Phase 7: Autonomous Recovery
             session.update_state(KernelState.EXECUTING)
             await self.event_bus.publish(KernelEventType.EXECUTION_STARTED, session)
-            
+
             for task in plan.tasks:
                 tools = [t.lower().strip() for t in task.required_tools]
-                
+
                 # Intercept API Authorization Requirement
                 if "require_auth" in tools:
                     service_name = task.action_metadata.get("app", "the requested service")
@@ -500,10 +527,10 @@ class KernelPipeline:
                     )
 
                 await self._stream_progress(session, f"Executing: {task.description}")
-                
+
                 success = False
                 retries = 3
-                
+
                 while retries > 0 and not success:
                     try:
                         desc = task.description.lower()
@@ -541,7 +568,7 @@ class KernelPipeline:
                             # Route task
                             app_logger.info(f"Routing task {task.task_id} via CapabilityRouter...")
                             execution_result = await capability_router.route_task(task)
-                        
+
                         if execution_result:
                             created_path = task.action_metadata.get("created_file_path")
                             if created_path:
@@ -572,15 +599,15 @@ class KernelPipeline:
             session.update_state(KernelState.STREAMING)
             await self.event_bus.publish(KernelEventType.PROVIDER_INVOKED, session)
             await self._stream_progress(session, "Generating answer...")
-            
+
             final_response_text = ""
             tools_used = []
             if plan and plan.tasks:
                 for t in plan.tasks:
                     tools_used.extend([tl.lower().strip() for tl in t.required_tools])
-            
-            # If the task was purely automation or device, produce a clean confirmation
-            if any(t in tools_used for t in ["desktop", "browser", "device"]):
+
+            # If the task was purely automation, vision greet, or device, produce a clean confirmation
+            if any(t in tools_used for t in ["desktop", "browser", "device", "vision"]):
                 outputs = []
                 if plan and plan.tasks:
                     for t in plan.tasks:
@@ -623,9 +650,9 @@ class KernelPipeline:
                     for m in prior_msgs:
                         role = Role.USER if m.type.name == "USER" else Role.ASSISTANT
                         messages.append(Message(role=role, content=m.content))
-                        
+
                 full_prompt = f"User Request: {user_intent}\nExecution Context: {execution_context}\n\nPlease provide a helpful response."
-                
+
                 # Multimodal Vision Intercept
                 images_to_attach = []
                 if is_vision_query:
@@ -637,7 +664,7 @@ class KernelPipeline:
                         img_byte_arr = io.BytesIO()
                         screenshot.save(img_byte_arr, format='PNG')
                         images_to_attach.append(img_byte_arr.getvalue())
-                        
+
                         full_prompt += "\n\n[Vision System Note]: A screenshot of the user's active screen is attached. Answer their question based on what you see in the image."
                     except Exception as e:
                         app_logger.error(f"Vision capture failed: {e}")
@@ -647,15 +674,15 @@ class KernelPipeline:
                     msg.images = images_to_attach
                 messages.append(msg)
                 gen_req = GenerationRequest(
-                    messages=messages, 
-                    model="nvidia/nemotron-3.5-super-vl:free", 
-                    provider_type=ProviderType.OPENROUTER, 
+                    messages=messages,
+                    model="nvidia/nemotron-3.5-super-vl:free",
+                    provider_type=ProviderType.OPENROUTER,
                     stream=False
                 )
                 try:
                     resp = await provider_manager.generate(gen_req)
                     final_response_text = resp.content
-                    
+
                     # Phase 4: Memory Integration (Store)
                     if memory and user_intent and final_response_text:
                         asyncio.create_task(self._extract_and_learn(user_intent, final_response_text, memory, provider_manager))
@@ -681,7 +708,7 @@ class KernelPipeline:
             session.update_state(KernelState.COMPLETED)
             await self._stream_progress(session, "Completed.")
             await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
-            
+
             # Phase 4.5: Hermes Tiered Memory Turn Indexing (FTS5)
             try:
                 from backend.memory.tiered_memory import tiered_memory
@@ -697,7 +724,7 @@ class KernelPipeline:
                 status=KernelState.COMPLETED,
                 content=final_response_text
             )
-            
+
         except Exception as e:
             err_detail = str(e).strip() or e.__class__.__name__
             app_logger.error(f"Pipeline error for session {session.session_id}: {err_detail}")
@@ -725,12 +752,12 @@ class KernelPipeline:
             from backend.providers.schema import GenerationRequest, Message, Role, CognitiveDomain
             from backend.memory.schema import MemoryItem, MemoryType
             import re
-            
+
             # Skip trivial short phrases
             trivial = ["hello", "hi", "hey", "test", "ping", "who are you", "what is your name"]
             if user_intent.lower().strip() in trivial:
                 return
-                
+
             prompt = (
                 f"You are ADA's Continuous Memory Extractor.\n"
                 f"Analyze this interaction between User (Jainam) and ADA:\n"
@@ -764,7 +791,7 @@ class KernelPipeline:
                 items = json.loads(text)
                 from backend.memory.profile_store import profile_store
                 from backend.memory.routine_tracker import routine_tracker
-                
+
                 for item in items:
                     content = item.get("content", "").strip()
                     m_type = item.get("type", "fact").lower()

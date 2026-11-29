@@ -24,7 +24,7 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const silenceTimerRef = useRef<any>(null);
-  
+
   const clearSilenceTimer = useCallback(() => {
     if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
   }, []);
@@ -48,12 +48,12 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
       analyser.fftSize = 256;
       const source = audioContext.createMediaStreamSource(stream);
       source.connect(analyser);
-      
+
       audioContextRef.current = audioContext;
       analyserRef.current = analyser;
 
       const dataArray = new Uint8Array(analyser.frequencyBinCount);
-      
+
       const updateAmplitude = () => {
         analyser.getByteFrequencyData(dataArray);
         let sum = 0;
@@ -62,11 +62,11 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
         }
         const avg = sum / dataArray.length / 255;
         setAmplitude(avg);
-        
+
         if (avg > 0.05) {
           resetSilenceTimer();
         }
-        
+
         animFrameRef.current = requestAnimationFrame(updateAmplitude);
       };
       updateAmplitude();
@@ -93,13 +93,13 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
-    
+
     try {
       stopAudioAnalysis();
-      
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       streamRef.current = stream;
-      
+
       let mimeType = 'audio/webm';
       if (typeof MediaRecorder !== 'undefined') {
         if (MediaRecorder.isTypeSupported('audio/webm;codecs=opus')) {
@@ -110,7 +110,7 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
           mimeType = 'audio/mp4';
         }
       }
-      
+
       const mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
       mediaRecorderRef.current = mediaRecorder;
       audioChunksRef.current = [];
@@ -141,13 +141,13 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
         }
 
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' });
-        
+
         try {
           const response = await fetch('http://localhost:8000/api/voice/transcribe', {
             method: 'POST',
             body: audioBlob
           });
-          
+
           if (response.ok) {
             const data = await response.json();
             if (data.transcript && data.transcript.trim()) {
@@ -167,7 +167,7 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
           console.error('Error uploading audio:', error);
           setInterimTranscript('');
         }
-        
+
         onEnd?.();
       };
 
@@ -212,8 +212,21 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
 
 // Active studio audio element tracking
 let activeAudio: HTMLAudioElement | null = null;
+let activeAudioStartedAt = 0;
 let lastSpokenText = '';
 let lastSpokenTime = 0;
+
+/**
+ * Returns true while ADA's active studio audio element is actively playing
+ * (bounded by a 10s safety window so a stalled stream never mutes future greetings).
+ */
+export const isAdaSpeaking = (): boolean =>
+  Boolean(
+    activeAudio &&
+    !activeAudio.paused &&
+    !activeAudio.ended &&
+    (Date.now() - activeAudioStartedAt < 10000)
+  );
 
 /**
  * ADA Single-Voice Engine:
@@ -242,8 +255,9 @@ export const speakResponse = (text: string) => {
       activeAudio.currentTime = 0;
     } catch {}
     activeAudio = null;
+    activeAudioStartedAt = 0;
   }
-  
+
   // Make sure native browser speech synthesis is permanently silenced
   if (typeof window !== 'undefined' && window.speechSynthesis) {
     try {
@@ -255,13 +269,29 @@ export const speakResponse = (text: string) => {
   try {
     const ttsUrl = `http://localhost:8000/api/tts?text=${encodeURIComponent(cleanText)}`;
     const audio = new Audio(ttsUrl);
-    audio.playbackRate = 1.04;
+    audio.preload = 'auto';
+    audio.playbackRate = 1.05;
     activeAudio = audio;
+    activeAudioStartedAt = Date.now();
+    console.info('[ADA Voice] Speaking:', cleanText);
+
+    const clearIfCurrent = () => {
+      if (activeAudio === audio) {
+        activeAudio = null;
+        activeAudioStartedAt = 0;
+      }
+    };
+    audio.onended = clearIfCurrent;
+    audio.onerror = clearIfCurrent;
+    audio.onpause = clearIfCurrent;
 
     audio.play().catch((err) => {
       console.warn('[ADA Voice] Audio playback note:', err);
+      clearIfCurrent();
     });
   } catch (e) {
     console.error('[ADA Voice] Playback initialization error:', e);
+    activeAudio = null;
+    activeAudioStartedAt = 0;
   }
 };

@@ -21,30 +21,146 @@
     "nandini": {
       "name": "Nandini",
       "alias": "Nandini",
+      "type": "person",
+      "role": "friend",
       "platforms": {
         "instagram": "Nandini",
         "whatsapp": "Nandini",
         "default": "Nandini"
       },
-      "notes": "Saved as Nandini on both Instagram and WhatsApp."
+      "notes": "Enrolled visual profile from known_faces/Nandini.jpeg.",
+      "display_name": "Nandini"
+    },
+    "devisri": {
+      "name": "Devisri",
+      "alias": "Devisri",
+      "type": "person",
+      "role": "friend",
+      "aliases": [
+        "devisri",
+        "devi",
+        "devii"
+      ],
+      "platforms": {
+        "whatsapp": "Devisri",
+        "instagram": "Devisri",
+        "default": "Devisri"
+      },
+      "notes": "Enrolled visual profile from known_faces/Devisri (3).jpeg.",
+      "display_name": "Devisri"
     },
     "jagrat": {
       "name": "Jagrat",
       "alias": "Jagrat",
+      "type": "person",
+      "role": "friend",
       "platforms": {
         "default": "Jagrat"
       },
-      "notes": "Friend from college."
+      "notes": "Enrolled visual profile from known_faces/Jagrat.jpg.",
+      "display_name": "Jagrat"
+    },
+    "mca": {
+      "name": "MCA Group",
+      "alias": "Mca ❤️🩹🤞🏻🧿",
+      "type": "group",
+      "display_name": "Mca ❤️🩹🤞🏻🧿",
+      "search_query": "Mca",
+      "aliases": [
+        "mca",
+        "mca group",
+        "mca grp",
+        "trio group",
+        "college trio"
+      ],
+      "members": [
+        "Jainam",
+        "Nandini",
+        "Devisri"
+      ],
+      "platforms": {
+        "whatsapp": "Mca ❤️🩹🤞🏻🧿",
+        "whatsapp_search": "Mca",
+        "default": "Mca ❤️🩹🤞🏻🧿"
+      },
+      "notes": "WhatsApp group containing Jainam, Nandini, and Devisri. Search ASCII 'Mca' in WhatsApp."
+    },
+    "rajat": {
+      "name": "Rajat",
+      "alias": "Rajat",
+      "type": "person",
+      "platforms": {
+        "default": "Rajat"
+      },
+      "notes": "Enrolled visual profile from known_faces/Rajat.jpeg.",
+      "role": "friend",
+      "display_name": "Rajat"
+    },
+    "jyotsna ma'am": {
+      "name": "Jyotsna Ma'am",
+      "alias": "Jyotsna Ma'am",
+      "type": "person",
+      "platforms": {
+        "default": "Jyotsna Ma'am"
+      },
+      "notes": "Enrolled visual profile from known_faces/Jyotsna Ma'am.jpg.",
+      "role": "sir",
+      "display_name": "Jyotsna Ma'am"
+    },
+    "mithilesh sir": {
+      "name": "Mithilesh Sir",
+      "alias": "Mithilesh Sir",
+      "type": "person",
+      "platforms": {
+        "default": "Mithilesh Sir"
+      },
+      "notes": "Enrolled visual profile from known_faces/Mithilesh Sir.jpeg.",
+      "role": "sir",
+      "display_name": "Mithilesh Sir"
+    },
+    "poonam ma'am": {
+      "name": "Poonam Ma'am",
+      "alias": "Poonam Ma'am",
+      "type": "person",
+      "platforms": {
+        "default": "Poonam Ma'am"
+      },
+      "notes": "Enrolled visual profile from known_faces/Poonam Ma'am.jpg.",
+      "role": "sir",
+      "display_name": "Poonam Ma'am"
+    },
+    "sherlyn ma'am": {
+      "name": "Sherlyn Ma'am",
+      "alias": "Sherlyn Ma'am",
+      "type": "person",
+      "platforms": {
+        "default": "Sherlyn Ma'am"
+      },
+      "notes": "Enrolled visual profile from known_faces/Sherlyn Ma'am.jpg.",
+      "role": "sir",
+      "display_name": "Sherlyn Ma'am"
     }
+  },
+  "folders": {
+    "antigravity projects": "D:\\ANTIGRAVITY PROJECTS",
+    "antigravity": "D:\\ANTIGRAVITY PROJECTS",
+    "envirolink": "D:\\ANTIGRAVITY PROJECTS\\EnviroLink",
+    "codexa": "D:\\ANTIGRAVITY PROJECTS\\Codexa",
+    "ai ui gen": "D:\\ANTIGRAVITY PROJECTS\\AI UI GEN",
+    "nova": "D:\\ANTIGRAVITY PROJECTS\\Transfer_To_New_Laptop\\NOVA_AI",
+    "resumes": "C:\\Users\\Jainam\\Downloads\\Documents",
+    "documents": "C:\\Users\\Jainam\\Downloads\\Documents",
+    "downloads": "C:\\Users\\Jainam\\Downloads"
   },
   "rules": [
     "Always default to WhatsApp if no platform is mentioned for messaging.",
     "Never attempt to launch mobile apps (Instagram, WhatsApp, Telegram) as Windows desktop processes.",
-    "Maintain a natural, warm, human-nuanced tone with proper capitalization and punctuation."
+    "Maintain a natural, warm, human-nuanced tone with proper capitalization and punctuation.",
+    "Resolve WhatsApp groups by ASCII search prefix (e.g. 'mca group' -> search 'Mca' for 'Mca ❤️🩹🤞🏻🧿')."
   ],
   "preferences": {
-    "browser": "Brave",
+    "browser": "Chrome",
     "communication_tone": "Warm, witty, articulate, human-like.",
-    "phone_connection": "192.168.0.101:5555 (Wireless ADB)"
+    "phone_connection": "192.168.0.103:5555 (Wireless ADB)"
   }
 }

@@ -3,22 +3,86 @@
     "whatsapp": "Vedya",
     "instagram": "Manav",
     "telegram": "Manav",
-    "default": "Manav"
-  },
-  "vedya": {
-    "whatsapp": "Vedya",
-    "instagram": "Manav",
-    "telegram": "Manav",
-    "default": "Vedya"
+    "default": "Manav",
+    "display_name": "Vedya (WhatsApp only)",
+    "search_query": "Vedya",
+    "type": "person"
   },
   "nandini": {
     "instagram": "Nandini",
     "whatsapp": "Nandini",
-    "default": "Nandini"
+    "default": "Nandini",
+    "display_name": "Nandini",
+    "search_query": "Nandini",
+    "type": "person"
+  },
+  "devisri": {
+    "whatsapp": "Devisri",
+    "instagram": "Devisri",
+    "default": "Devisri",
+    "display_name": "Devisri",
+    "search_query": "Devisri",
+    "type": "person",
+    "aliases": [
+      "devisri",
+      "devi",
+      "devii"
+    ]
   },
   "jagrat": {
-    "whatsapp": "Jagrat",
-    "instagram": "Jagrat",
-    "default": "Jagrat"
+    "default": "Jagrat",
+    "display_name": "Jagrat",
+    "search_query": "Jagrat",
+    "type": "person"
+  },
+  "mca": {
+    "whatsapp": "Mca ❤️🩹🤞🏻🧿",
+    "whatsapp_search": "Mca",
+    "default": "Mca ❤️🩹🤞🏻🧿",
+    "display_name": "Mca ❤️🩹🤞🏻🧿",
+    "search_query": "Mca",
+    "type": "group",
+    "aliases": [
+      "mca",
+      "mca group",
+      "mca grp",
+      "trio group",
+      "college trio"
+    ],
+    "members": [
+      "Jainam",
+      "Nandini",
+      "Devisri"
+    ]
+  },
+  "rajat": {
+    "default": "Rajat",
+    "display_name": "Rajat",
+    "search_query": "Rajat",
+    "type": "person"
+  },
+  "jyotsna ma'am": {
+    "default": "Jyotsna Ma'am",
+    "display_name": "Jyotsna Ma'am",
+    "search_query": "Jyotsna Ma'am",
+    "type": "person"
+  },
+  "mithilesh sir": {
+    "default": "Mithilesh Sir",
+    "display_name": "Mithilesh Sir",
+    "search_query": "Mithilesh Sir",
+    "type": "person"
+  },
+  "poonam ma'am": {
+    "default": "Poonam Ma'am",
+    "display_name": "Poonam Ma'am",
+    "search_query": "Poonam Ma'am",
+    "type": "person"
+  },
+  "sherlyn ma'am": {
+    "default": "Sherlyn Ma'am",
+    "display_name": "Sherlyn Ma'am",
+    "search_query": "Sherlyn Ma'am",
+    "type": "person"
   }
 }

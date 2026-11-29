@@ -10,11 +10,11 @@ interface ResponseOverlayProps {
   isProcessing: boolean;
 }
 
-export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({ 
-  response, 
-  interimTranscript, 
-  isListening, 
-  isProcessing 
+export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({
+  response,
+  interimTranscript,
+  isListening,
+  isProcessing
 }) => {
   const { isCustomizerOpen } = useWidgetStore();
   const [dismissed, setDismissed] = React.useState(false);
@@ -59,7 +59,7 @@ export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({
             className="mb-3"
           >
             <div className="relative overflow-hidden flex items-center gap-3 sm:gap-4 px-4 sm:px-6 py-2.5 sm:py-3 rounded-full bg-gradient-to-r from-[#030612]/95 via-[#080e28]/95 to-[#030612]/95 border border-cyan-400/60 shadow-[0_0_40px_rgba(6,182,212,0.4),inset_0_0_20px_rgba(168,85,247,0.2)] backdrop-blur-2xl">
-              
+
               {/* Animated Laser Scanline Sweep */}
               <motion.div
                 animate={{ x: ['-100%', '300%'] }}
@@ -135,12 +135,12 @@ export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -10, scale: 0.98 }}
             transition={{ duration: 0.3 }}
-            className="relative mx-4 px-6 sm:px-9 py-4 sm:py-5 rounded-2xl border border-cyan-400/40 bg-[#030612]/94 backdrop-blur-2xl w-[calc(100%-2rem)] max-w-md sm:max-w-lg md:max-w-xl max-h-[42vh] overflow-y-auto overflow-x-hidden text-center shadow-[0_0_45px_rgba(6,182,212,0.25)] pointer-events-auto cyber-bracket"
+            className="relative mx-4 px-6 sm:px-9 py-4 sm:py-5 rounded-2xl border border-cyan-400/40 bg-[#030612]/94 backdrop-blur-2xl w-[calc(100%-2rem)] max-w-md sm:max-w-lg md:max-w-xl text-center shadow-[0_0_45px_rgba(6,182,212,0.25)] pointer-events-auto cyber-bracket"
           >
             {/* Dismiss Button */}
             <button
               onClick={() => setDismissed(true)}
-              className="absolute top-3 right-3 text-white/50 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+              className="absolute top-3 right-3 text-white/50 hover:text-white p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer z-10"
               title="Dismiss"
             >
               <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -150,7 +150,9 @@ export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({
               <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400 animate-pulse shrink-0" />
               <p className="text-[10px] text-cyan-300 uppercase tracking-widest font-hud font-bold">ADA DIRECTIVE RESPONSE</p>
             </div>
-            <p className="px-2 text-white/95 text-xs sm:text-sm leading-relaxed font-sans font-normal tracking-wide whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{response}</p>
+            <div className="max-h-[34vh] overflow-y-auto overflow-x-hidden no-scrollbar px-2">
+              <p className="text-white/95 text-xs sm:text-sm leading-relaxed font-sans font-normal tracking-wide whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{response}</p>
+            </div>
           </motion.div>
         )}
       </AnimatePresence>

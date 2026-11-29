@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, Tray, Menu, screen, ipcMain } = require('electron');
+const { app, BrowserWindow, globalShortcut, Tray, Menu, screen, ipcMain, session } = require('electron');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
@@ -8,7 +8,7 @@ function diskLog(tag, msg) {
   try {
     const line = `[${new Date().toISOString()}] [${tag}] ${typeof msg === 'object' ? JSON.stringify(msg) : msg}\n`;
     fs.appendFileSync(logFilePath, line);
-  } catch (e) {}
+  } catch {}
 }
 
 // Prevent EPIPE crashes when launched from detached or closed CLI pipes
@@ -34,7 +34,7 @@ process.on('unhandledRejection', (reason) => {
 function safeLog(...args) {
   try {
     console.log(...args);
-  } catch (e) {}
+  } catch {}
 }
 
 let mainWindow = null;
@@ -46,7 +46,6 @@ let lastIslandToggle = 0;
 let islandUserCenterX = null;
 let islandUserY = 10;
 let isIslandPinned = false;
-let isProgrammaticResize = false;
 
 const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
 const BACKEND_URL = 'http://localhost:8000';
@@ -65,31 +64,35 @@ function checkBackendHealth(callback) {
     res.resume();
   });
   req.on('error', () => done(false));
-  req.setTimeout(2500, () => {
+  req.setTimeout(6000, () => {
     req.destroy();
     done(false);
   });
 }
 
 let isSpawningBackend = false;
+let consecutiveHealthMisses = 0;
 
 function ensureBackendRunning() {
   if (isSpawningBackend) return;
   checkBackendHealth((running) => {
     if (!running) {
+      consecutiveHealthMisses += 1;
+      if (consecutiveHealthMisses < 2) return;
       if (isSpawningBackend) return;
+      consecutiveHealthMisses = 0;
       isSpawningBackend = true;
       console.log('[Electron] Backend not detected on :8000. Spawning Python backend daemon (silent)...');
       const projectRoot = path.resolve(__dirname, '../../');
       // Use pythonw.exe to guarantee no terminal or console window is ever spawned on Windows
       const pythonExe = path.join(projectRoot, 'backend', '.venv', 'Scripts', 'pythonw.exe');
-      
+
       try {
         const logPath = path.join(projectRoot, 'backend_daemon.log');
         let outLog = 'ignore';
         try {
           outLog = fs.openSync(logPath, 'a');
-        } catch (e) {
+        } catch {
           console.warn('[Electron] Could not open backend_daemon.log exclusively, proceeding with ignore.');
         }
         backendProcess = spawn(pythonExe, ['-m', 'uvicorn', 'backend.main:app', '--host', '0.0.0.0', '--port', '8000'], {
@@ -103,10 +106,10 @@ function ensureBackendRunning() {
       } catch (err) {
         console.error('[Electron] Failed to auto-spawn backend:', err);
       } finally {
-        setTimeout(() => { isSpawningBackend = false; }, 6000);
+        setTimeout(() => { isSpawningBackend = false; }, 15000);
       }
     } else {
-      // Backend is healthy
+      consecutiveHealthMisses = 0;
     }
   });
 }
@@ -150,7 +153,7 @@ function loadWindowContent(targetWindow, queryParam = '') {
     req.on('error', () => {
       loadFallback();
     });
-  } catch (err) {
+  } catch {
     loadFallback();
   }
 }
@@ -186,10 +189,14 @@ function createMainWindow() {
 
   mainWindow.webContents.on('did-finish-load', () => {
     console.log('[Electron] mainWindow did-finish-load! URL:', mainWindow.webContents.getURL());
+    diskLog('MainLife', `did-finish-load: ${mainWindow.webContents.getURL()}`);
   });
 
   mainWindow.webContents.on('console-message', (_event, level, message, line, sourceId) => {
     console.log(`[MainWindow Console] (${level}) ${message} [${sourceId}:${line}]`);
+    if (level >= 1 || /LiveVision|ADA Voice|Camera|getUserMedia|MediaDevices|Optics/i.test(String(message))) {
+      diskLog('MainConsole', `(${level}) ${message} [${sourceId}:${line}]`);
+    }
   });
 
   mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription) => {
@@ -522,9 +529,7 @@ ipcMain.on('island-reset-position', () => {
     islandUserCenterX = Math.round(screenWidth / 2);
     islandUserY = 10;
     const targetX = Math.round(islandUserCenterX - (currentBounds.width / 2));
-    isProgrammaticResize = true;
     islandWindow.setPosition(targetX, 10);
-    setTimeout(() => { isProgrammaticResize = false; }, 80);
   }
 });
 
@@ -545,18 +550,14 @@ ipcMain.on('island-expand', (_event, expanded, customHeight) => {
     const targetWidth = 560;
     const targetHeight = (customHeight || 510) + 36;
     const targetX = Math.round(centerX - (targetWidth / 2));
-    isProgrammaticResize = true;
     islandWindow.setBounds({ x: targetX, y: currentY, width: targetWidth, height: targetHeight });
-    setTimeout(() => { isProgrammaticResize = false; }, 40);
   } else {
     collapseTimeout = setTimeout(() => {
       if (islandWindow && !islandWindow.isDestroyed()) {
         const targetWidth = 440;
         const targetHeight = 64;
         const targetX = Math.round(centerX - (targetWidth / 2));
-        isProgrammaticResize = true;
         islandWindow.setBounds({ x: targetX, y: currentY, width: targetWidth, height: targetHeight });
-        setTimeout(() => { isProgrammaticResize = false; }, 40);
       }
     }, 220);
   }
@@ -568,9 +569,7 @@ ipcMain.on('island-move', (_event, dx, dy) => {
     const currentBounds = islandWindow.getBounds();
     const newX = Math.round(x + dx);
     const newY = Math.max(0, Math.round(y + dy));
-    isProgrammaticResize = true;
     islandWindow.setPosition(newX, newY);
-    setTimeout(() => { isProgrammaticResize = false; }, 40);
     islandUserCenterX = Math.round(newX + (currentBounds.width / 2));
     islandUserY = newY;
   }
@@ -603,6 +602,21 @@ if (!gotTheLock) {
   });
 
   app.whenReady().then(() => {
+    try {
+      session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
+        if (['media', 'camera', 'microphone', 'mediaKeySystem'].includes(permission)) return true;
+        return true;
+      });
+      session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+        if (['media', 'camera', 'microphone', 'mediaKeySystem'].includes(permission)) {
+          callback(true);
+          return;
+        }
+        callback(true);
+      });
+    } catch (e) {
+      diskLog('PermissionSetupErr', e && e.message ? e.message : String(e));
+    }
     ensureBackendRunning();
     createMainWindow();
     createIslandWindow();

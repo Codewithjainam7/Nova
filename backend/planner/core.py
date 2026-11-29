@@ -21,20 +21,41 @@ class PlannerCore:
     """
     def __init__(self, provider_manager: AIProviderManager):
         self.provider_manager = provider_manager
+        self._last_intent: str = ""
 
     async def generate_plan(self, query: str, context: str = "") -> Plan:
         app_logger.info(f"Generating real plan for query: {query}")
-        
+
+        q_clean = (query or "").lower().strip()
+        if q_clean in ("again", "try again", "one more time", "once more") and (
+            self._last_intent == "identify_and_greet"
+            or any(k in (context or "").lower() for k in ("identify_and_greet", "camera", "face"))
+        ):
+            repeat_plan = self._heuristic_plan("check again")
+            if repeat_plan:
+                self._last_intent = "identify_and_greet"
+                return repeat_plan
+
         # 0. Fast-path local rule-based intent matching for instantaneous latency & resilience
         heuristic = self._heuristic_plan(query)
         if heuristic:
             if heuristic.tasks:
                 await self._refine_communication_tasks(heuristic.tasks, query)
+                self._last_intent = (heuristic.tasks[0].action_metadata.get("intent") or "")
                 app_logger.info(f"Fast-path heuristic planner matched: {heuristic.tasks[0].description}")
             else:
+                self._last_intent = ""
                 app_logger.info(f"Fast-path conversational planner matched (0 automation tasks).")
             return heuristic
         
+        # Inject live ProfileStore context (contacts, groups, folders, permanent rules)
+        profile_block = ""
+        try:
+            from backend.memory.profile_store import profile_store
+            profile_block = profile_store.get_core_profile_prompt()
+        except Exception:
+            pass
+
         system_prompt = f"""You are the central Planning Engine for ADA, an elite Jarvis-style autonomous AI Operating System.
 Your job is to take a user's natural language request and break it down into a structured JSON execution plan.
 You are a backend JSON formatting engine. You are NOT a conversational assistant. 
@@ -98,6 +119,8 @@ IMPORTANT RULES:
    - For sending/transferring a file to the phone, set intent to "transfer_file" and provide the filename in "entity" within action_metadata. For opening/viewing a file or image on the phone (like viewing a transferred file), set intent to "open_app" and provide the filename in "entity" within action_metadata. Do NOT generate browser or desktop tasks for opening files on the phone.
 
 User Request: {query}
+Personal Knowledge Graph (Contacts, Groups & Folders):
+{profile_block}
 Execution Context (World State): 
 {context}
 
@@ -262,42 +285,28 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
         for task in tasks:
             meta = task.action_metadata
             intent = meta.get("intent", "").lower()
-            if intent in ["send_message", "message"] or any(a in meta.get("app", "").lower() for a in ["whatsapp", "telegram", "instagram"]):
+            if intent in ["send_message", "message"]:
                 contact = meta.get("entity", "the recipient")
-                
-                # Resolve contact alias if mapped (e.g. Manav -> Vedya on WhatsApp, Nandini -> Heera on Instagram)
+                app_name = meta.get("app", "whatsapp").lower()
+                display_contact = meta.get("display_name") or contact
+
+                # Resolve via ProfileStore so search_query (ASCII) stays in meta['entity'] and display_name stays separate
                 try:
-                    import os, json
-                    contacts_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "devices", "known_contacts.json")
-                    if os.path.exists(contacts_file):
-                        with open(contacts_file, "r", encoding="utf-8") as cf:
-                            c_data = json.load(cf)
-                            c_low = contact.lower()
-                            if c_low in c_data:
-                                app_name = meta.get("app", "whatsapp").lower()
-                                mapping = c_data[c_low]
-                                if isinstance(mapping, dict):
-                                    app_clean = app_name.lower().strip()
-                                    if app_clean in ["instagram", "insta"]:
-                                        resolved = mapping.get("instagram", contact)
-                                    elif app_clean in ["whatsapp"]:
-                                        resolved = mapping.get("whatsapp", mapping.get("default", contact))
-                                    else:
-                                        resolved = mapping.get(app_clean, mapping.get("default", contact))
-                                elif isinstance(mapping, str):
-                                    resolved = mapping
-                                else:
-                                    resolved = contact
-                                meta["entity"] = resolved
-                                contact = resolved
+                    from backend.memory.profile_store import profile_store
+                    resolved_ent = profile_store.resolve_entity(contact, platform=app_name)
+                    if resolved_ent.get("matched"):
+                        meta["entity"] = resolved_ent.get("search_query") or contact
+                        meta["display_name"] = resolved_ent.get("display_name") or meta["entity"]
+                        contact = meta["entity"]
+                        display_contact = meta["display_name"]
                 except Exception as e:
                     app_logger.warning(f"Error resolving contact alias: {e}")
-                
+
                 raw_msg = meta.get("message") or meta.get("text") or meta.get("content") or ""
                 if not raw_msg or len(raw_msg.strip()) == 0:
                     raw_msg = raw_query
-                
-                contact_cap = contact.capitalize()
+
+                contact_cap = display_contact.capitalize() if display_contact.islower() else display_contact
                 synth_prompt = (
                     f"You are ADA's Social Intelligence & Communication Synthesizer.\n"
                     f"User (Jainam) instruction: \"{raw_query}\"\n"
@@ -358,7 +367,7 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
         tight_single_patterns = [
             "devisri", "upload", "powershell and cmd", "power shell and cmd",
             "open calculator and", "open notepad and", "and keep", "an dkeep",
-            "download and install", "and install"
+            "download and install", "and install", "whatsapp", "greet", "who is here"
         ]
         if any(p in q_low for p in tight_single_patterns):
             return None
@@ -517,6 +526,52 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
                 plan_id=str(uuid.uuid4()),
                 intent=Intent(primary_intent=IntentType.SYSTEM_MANAGEMENT, confidence=0.99, raw_query=query),
                 goal=Goal(primary_goal="Put laptop to sleep"),
+                tasks=[task]
+            )
+
+        # 0.06. Visual Person Identification & Camera Greeting Fast-Path
+        from backend.vision.face_identity import is_face_greet_query
+        if is_face_greet_query(q):
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description="Identify people on camera and speak personalized greeting",
+                required_tools=["vision"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": "vision",
+                    "intent": "identify_and_greet",
+                    "entity": query,
+                }
+            )
+            return Plan(
+                plan_id=str(uuid.uuid4()),
+                intent=Intent(primary_intent=IntentType.SYSTEM_MANAGEMENT, confidence=0.99, raw_query=query),
+                goal=Goal(primary_goal="Identify visible people and greet them"),
+                tasks=[task]
+            )
+
+        # 0.07. ADB Phone Context Scanner Fast-Path (Contacts, Installed Apps, Downloads, WhatsApp Chats)
+        phone_scan_triggers = [
+            "scan my phone", "scan phone", "sync my phone", "sync phone contacts",
+            "learn from my phone", "import phone contacts", "read my phone contacts",
+            "see all things in phone", "train from phone"
+        ]
+        if any(pt in q for pt in phone_scan_triggers):
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description="Scan Android phone contacts, apps, files, and visible WhatsApp chats over ADB",
+                required_tools=["device"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": "phone",
+                    "intent": "scan_phone",
+                    "entity": "",
+                }
+            )
+            return Plan(
+                plan_id=str(uuid.uuid4()),
+                intent=Intent(primary_intent=IntentType.SYSTEM_MANAGEMENT, confidence=0.99, raw_query=query),
+                goal=Goal(primary_goal="Scan phone context for ADA training"),
                 tasks=[task]
             )
 
@@ -789,6 +844,122 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
                 tasks=[task]
             )
 
+        # 0.8. Mobile Messaging File Send (must run before Web Services / Browser / Resume Launch)
+        is_file_send = (
+            any(re.search(r'\b' + v + r'\b', q) for v in ["send", "share", "forward"])
+            and not any(m in q for m in ["send message", "send msg", "send a message", "send a msg"])
+            and any(f in q for f in [".pdf", ".docx", ".doc", ".png", ".jpg", "pdf", "script", "resume", "cv", "document", "file", "report"])
+            and " to " in q
+        )
+        if is_file_send:
+            target_platform = "telegram" if "telegram" in q else "whatsapp"
+            recipient_raw = ""
+            m_rec = re.search(
+                r'\bto\s+(.+?)(?:\s+(?:in|on)\s+(?:whatsapp|instagram|insta|telegram|mobile|phone)|\s+fast|\s+quickly|\s+now|\s+located|\s+its\s+located|\s+it\'s\s+located|$)',
+                q,
+                flags=re.IGNORECASE,
+            )
+            if m_rec:
+                recipient_raw = m_rec.group(1).strip()
+
+            resolved_ent = {"display_name": recipient_raw, "search_query": recipient_raw, "matched": False}
+            try:
+                from backend.memory.profile_store import profile_store
+                resolved_ent = profile_store.resolve_entity(recipient_raw or query, platform=target_platform)
+                if not resolved_ent.get("matched") and recipient_raw != query:
+                    fallback_ent = profile_store.resolve_entity(query, platform=target_platform)
+                    if fallback_ent.get("matched"):
+                        resolved_ent = fallback_ent
+            except Exception:
+                pass
+
+            matched_file = find_latest_user_file(query)
+            file_path = matched_file["path"] if matched_file else ""
+            file_name = matched_file["filename"] if matched_file else ""
+            search_contact = resolved_ent.get("search_query") or recipient_raw
+            display_contact = resolved_ent.get("display_name") or search_contact
+
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description=f"Send file '{file_name or 'document'}' to {display_contact} on {target_platform.capitalize()}",
+                required_tools=["device"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": target_platform,
+                    "intent": "send_file",
+                    "entity": search_contact,
+                    "display_name": display_contact,
+                    "file_path": file_path,
+                    "file_name": file_name,
+                    "file_query": query,
+                }
+            )
+            return Plan(
+                plan_id=str(uuid.uuid4()),
+                intent=Intent(primary_intent=IntentType.COMMUNICATION, confidence=0.99, raw_query=query),
+                goal=Goal(primary_goal=f"Send {file_name or 'file'} to {display_contact} on {target_platform.capitalize()}"),
+                tasks=[task]
+            )
+
+        # 0.9. Instant Messaging & Communication (must run before Web Services so words like "meet"/"docs" in messages don't open Chrome)
+        msg_patterns = [r'^msg\s+', r'^message\s+', r'^text\s+', r'^send\s+message\s+(?:to\s+)?', r'^send\s+msg\s+(?:to\s+)?']
+        is_msg_query = any(re.search(pat, q) for pat in msg_patterns) or ("msg " in q and any(k in q for k in ["whatsapp", "insta", "instagram", "telegram"]))
+        if is_msg_query:
+            if "insta" in q or "instagram" in q:
+                target_platform = "instagram"
+            elif "telegram" in q:
+                target_platform = "telegram"
+            else:
+                target_platform = "whatsapp"
+
+            clean = re.sub(r'^(?:please\s+)?(?:can\s+you\s+)?(?:open\s+(?:instagram|insta|whatsapp|telegram)\s+and\s+)?', '', q).strip()
+            clean = re.sub(r'^(?:msg|message|text|send\s+message\s+to|send\s+msg\s+to|send\s+message|send\s+msg)\s+', '', clean).strip()
+            clean = re.sub(r'\b(?:in|on)\s+(?:whatsapp|insta|instagram|telegram)\b', '', clean, flags=re.IGNORECASE).strip()
+            clean = re.sub(r'\b(?:fast|quickly|now|bro|ada)\b', '', clean, flags=re.IGNORECASE).strip()
+
+            parts = clean.split(" ", 1)
+            raw_contact = parts[0].strip().capitalize() if parts else "Recipient"
+            raw_msg = parts[1].strip() if len(parts) > 1 else query
+            raw_msg = re.sub(r'^(?:that|to|saying)\s+', '', raw_msg, flags=re.IGNORECASE).strip()
+
+            resolved_contact = raw_contact
+            display_contact = raw_contact
+            try:
+                from backend.memory.profile_store import profile_store
+                full_ent = profile_store.resolve_entity(clean, platform=target_platform)
+                if not full_ent.get("matched"):
+                    full_ent = profile_store.resolve_entity(raw_contact, platform=target_platform)
+                if full_ent.get("matched"):
+                    resolved_contact = full_ent.get("search_query") or raw_contact
+                    display_contact = full_ent.get("display_name") or resolved_contact
+                    matched_tok = (full_ent.get("key") or "").lower()
+                    candidates = {matched_tok, *(str(a).lower() for a in (full_ent.get("aliases") or []))}
+                    if matched_tok:
+                        candidates.update([f"{matched_tok} group", f"{matched_tok} grp"])
+                    for cand in sorted([c for c in candidates if c], key=len, reverse=True):
+                        if clean.lower().startswith(cand + " "):
+                            raw_msg = re.sub(r'^(?:that|to|saying)\s+', '', clean[len(cand):].strip(), flags=re.IGNORECASE).strip()
+                            break
+            except Exception:
+                pass
+
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description=f"Send {target_platform.capitalize()} message to {display_contact}",
+                required_tools=["device"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": target_platform,
+                    "intent": "send_message",
+                    "entity": resolved_contact,
+                    "display_name": display_contact,
+                    "message": raw_msg
+                }
+            )
+            intent = Intent(primary_intent=IntentType.COMMUNICATION, confidence=0.98, raw_query=query)
+            goal = Goal(primary_goal=f"Send {target_platform.capitalize()} message to {display_contact}")
+            return Plan(plan_id=str(uuid.uuid4()), intent=intent, goal=goal, tasks=[task])
+
         # 1. Web Services, Productivity Suites, Browser Navigation, Search & YouTube Fast-Path
         clean_text = clean_conversational_noise(query)
         clean_lower = clean_text.lower()
@@ -1037,71 +1208,6 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
                 action_metadata={"app": "notepad", "intent": "write_note", "entity": text, "desktop_action": "APP_INTENT_EXECUTE"}
             )
             return Plan(plan_id=str(uuid.uuid4()), intent=Intent(primary_intent=IntentType.LAUNCH_APPLICATION, confidence=0.95, raw_query=query), goal=Goal(primary_goal="Write note"), tasks=[task])
-
-        # 4. Instant Messaging & Communication (WhatsApp by default, or Instagram / Telegram)
-        msg_patterns = [r'^msg\s+', r'^message\s+', r'^text\s+', r'^send\s+message\s+(?:to\s+)?', r'^send\s+msg\s+(?:to\s+)?']
-        is_msg_query = any(re.search(pat, q) for pat in msg_patterns) or ("msg " in q and any(k in q for k in ["whatsapp", "insta", "instagram", "telegram"]))
-        
-        if is_msg_query:
-            # Determine platform (DEFAULT: WhatsApp)
-            if "insta" in q or "instagram" in q:
-                target_platform = "instagram"
-            elif "telegram" in q:
-                target_platform = "telegram"
-            else:
-                target_platform = "whatsapp"
-
-            # Clean command prefix
-            clean = re.sub(r'^(?:please\s+)?(?:can\s+you\s+)?(?:open\s+(?:instagram|insta|whatsapp|telegram)\s+and\s+)?', '', q).strip()
-            clean = re.sub(r'^(?:msg|message|text|send\s+message\s+to|send\s+msg\s+to|send\s+message|send\s+msg)\s+', '', clean).strip()
-            
-            # Remove platform mentions from clean
-            clean = re.sub(r'\b(?:in|on)\s+(?:whatsapp|insta|instagram|telegram)\b', '', clean, flags=re.IGNORECASE).strip()
-            clean = re.sub(r'\b(?:fast|quickly|now|bro|ada)\b', '', clean, flags=re.IGNORECASE).strip()
-
-            parts = clean.split(" ", 1)
-            raw_contact = parts[0].strip().capitalize() if parts else "Recipient"
-            raw_msg = parts[1].strip() if len(parts) > 1 else query
-            raw_msg = re.sub(r'^(?:that|to|saying)\s+', '', raw_msg, flags=re.IGNORECASE).strip()
-
-            # Resolve contact alias
-            resolved_contact = raw_contact
-            try:
-                contacts_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "devices", "known_contacts.json")
-                if os.path.exists(contacts_file):
-                    with open(contacts_file, "r", encoding="utf-8") as cf:
-                        c_data = json.load(cf)
-                        c_low = raw_contact.lower()
-                        if c_low in c_data:
-                            mapping = c_data[c_low]
-                            if isinstance(mapping, dict):
-                                t_plat = target_platform.lower().strip()
-                                if t_plat in ["instagram", "insta"]:
-                                    resolved_contact = mapping.get("instagram", raw_contact)
-                                elif t_plat in ["whatsapp"]:
-                                    resolved_contact = mapping.get("whatsapp", mapping.get("default", raw_contact))
-                                else:
-                                    resolved_contact = mapping.get(t_plat, mapping.get("default", raw_contact))
-                            elif isinstance(mapping, str):
-                                resolved_contact = mapping
-            except Exception:
-                pass
-
-            task = Task(
-                task_id=str(uuid.uuid4()),
-                description=f"Send {target_platform.capitalize()} message to {resolved_contact}",
-                required_tools=["device"],
-                risk=RiskLevel.LOW,
-                action_metadata={
-                    "app": target_platform,
-                    "intent": "send_message",
-                    "entity": resolved_contact,
-                    "message": raw_msg
-                }
-            )
-            intent = Intent(primary_intent=IntentType.COMMUNICATION, confidence=0.98, raw_query=query)
-            goal = Goal(primary_goal=f"Send {target_platform.capitalize()} message to {resolved_contact}")
-            return Plan(plan_id=str(uuid.uuid4()), intent=intent, goal=goal, tasks=[task])
 
         # 5. Open mobile app on phone (Instagram, WhatsApp, Telegram, etc.)
         if (q.startswith("open ") or q.startswith("launch ")) and any(k in q for k in ["whatsapp", "instagram", "insta", "telegram", "phone", "camera", "gallery"]):

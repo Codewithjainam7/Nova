@@ -4,7 +4,7 @@ import {
   Cpu, HardDrive, Wifi, Shield, Radio, Sparkles, Terminal, Mic,
   Sliders, Smartphone, FolderSync, Calendar, FileText, Keyboard,
   Zap, CheckCircle2, Save, Activity, Volume2, Folder, Download, Image,
-  ChevronLeft, ChevronRight
+  ChevronLeft, ChevronRight, Camera
 } from 'lucide-react';
 import { useWidgetStore } from '../../store/useWidgetStore';
 import { useNovaStore } from '../../store/useNovaStore';
@@ -69,7 +69,7 @@ const CpuLoadVisualizer = memo(({ cpu }: { cpu: TelemetryData['cpu'] }) => {
       </div>
       <div className="flex gap-1 items-end h-8 sm:h-9 p-1 bg-black/60 rounded-lg border border-cyan-500/30">
         {loads.map((load, i) => (
-          <motion.div 
+          <motion.div
             key={i}
             className="flex-1 rounded-sm bg-gradient-to-t from-cyan-600 via-cyan-400 to-purple-400 shadow-[0_0_8px_rgba(34,211,238,0.5)]"
             animate={{ height: `${Math.max(6, Math.min(100, Math.round(load)))}%` }}
@@ -177,11 +177,11 @@ const TerminalLogs = memo(({ ai, phone }: { ai: TelemetryData['ai']; phone: Tele
 });
 
 export const SystemHUD: React.FC = () => {
-  const { enabledWidgets, setCustomizerOpen, scratchpadNote, setScratchpadNote } = useWidgetStore();
+  const { enabledWidgets, setCustomizerOpen, scratchpadNote, setScratchpadNote, isLiveVisionOpen, toggleLiveVision, liveRecognizedNames } = useWidgetStore();
   const { sendChat } = useNovaWebSocket();
   const [tempNote, setTempNote] = useState(scratchpadNote);
   const [savedBadge, setSavedBadge] = useState(false);
-  
+
   // Real Hardware & Telemetry State
   const [telemetry, setTelemetry] = useState<TelemetryData>({
     cpu: {
@@ -305,10 +305,10 @@ export const SystemHUD: React.FC = () => {
 
   return (
     <div className="absolute inset-0 pointer-events-none z-10 overflow-hidden select-none">
-      
+
       {/* Top Floating Command Deck Header (Fully Responsive on Mobile/Tablet/Desktop) */}
-      <div className="absolute top-2 inset-x-2 sm:top-3 sm:inset-x-5 flex items-center justify-between pointer-events-auto bg-gradient-to-r from-[#030818]/95 via-[#060e22]/90 to-[#030818]/95 border border-cyan-400/40 backdrop-blur-2xl px-3 sm:px-5 py-2 rounded-xl sm:rounded-2xl shadow-[0_4px_35px_rgba(0,0,0,0.8),0_0_20px_rgba(6,182,212,0.15)]">
-        
+      <div className="absolute top-2 inset-x-2 sm:top-3 sm:inset-x-5 z-20 flex items-center justify-between pointer-events-auto bg-gradient-to-r from-[#030818]/95 via-[#060e22]/90 to-[#030818]/95 border border-cyan-400/40 backdrop-blur-2xl px-3 sm:px-5 py-2 rounded-xl sm:rounded-2xl shadow-[0_4px_35px_rgba(0,0,0,0.8),0_0_20px_rgba(6,182,212,0.15)]">
+
         {/* Left: ADA Mark VII Identity Crest */}
         <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <div className="relative w-8 h-8 sm:w-9 sm:h-9 rounded-lg sm:rounded-xl bg-gradient-to-br from-cyan-950 to-blue-950 border border-cyan-400/70 flex items-center justify-center shrink-0 shadow-[0_0_15px_rgba(34,211,238,0.5)]">
@@ -359,8 +359,26 @@ export const SystemHUD: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: Clock & Customize Button */}
+        {/* Right: Live Vision, Control & Clock */}
         <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <button
+            onClick={toggleLiveVision}
+            title={isLiveVisionOpen ? "Stop Real-Time Face Recognition" : "Start Real-Time Face Recognition"}
+            className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl border text-[11px] sm:text-xs font-hud tracking-wider transition-all flex items-center gap-1.5 cursor-pointer active:scale-95 ${
+              isLiveVisionOpen
+                ? 'bg-emerald-500/30 border-emerald-400 text-emerald-100 shadow-[0_0_22px_rgba(52,211,153,0.45)]'
+                : 'bg-teal-500/20 hover:bg-teal-500/35 border-teal-400/70 text-teal-100 hover:text-white shadow-[0_0_16px_rgba(20,184,166,0.28)]'
+            }`}
+          >
+            <span className={`w-2 h-2 rounded-full ${isLiveVisionOpen ? 'bg-emerald-400 animate-ping' : 'bg-teal-300'}`} />
+            <Camera className={`w-3.5 h-3.5 ${isLiveVisionOpen ? 'text-emerald-300' : 'text-teal-300'}`} />
+            <span className="font-bold max-w-[260px] sm:max-w-[380px] truncate">
+              {isLiveVisionOpen
+                ? (liveRecognizedNames.length > 0 ? `LIVE: ${liveRecognizedNames.join(', ')}` : 'LIVE: ON')
+                : 'LIVE VISION'}
+            </span>
+          </button>
+
           <button
             onClick={() => setCustomizerOpen(true)}
             className="px-2.5 sm:px-3.5 py-1.5 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/60 text-cyan-100 hover:text-white text-[11px] sm:text-xs font-hud tracking-wider transition-all flex items-center gap-1.5 shadow-[0_0_15px_rgba(6,182,212,0.25)] cursor-pointer active:scale-95"
@@ -435,7 +453,7 @@ export const SystemHUD: React.FC = () => {
                         key={i}
                         className={`h-2 flex-1 rounded-sm transition-all duration-500 ${
                           i < activeBars
-                            ? 'bg-gradient-to-t from-teal-500 to-cyan-300 shadow-[0_0_8px_rgba(20,184,166,0.6)]' 
+                            ? 'bg-gradient-to-t from-teal-500 to-cyan-300 shadow-[0_0_8px_rgba(20,184,166,0.6)]'
                             : 'bg-white/10'
                         }`}
                       />
@@ -605,12 +623,12 @@ export const SystemHUD: React.FC = () => {
                   </span>
                 </div>
                 <div className="w-full h-1.5 bg-indigo-950 rounded-full overflow-hidden border border-indigo-800/50 mb-2">
-                  <div 
+                  <div
                     className={`h-full rounded-full transition-all duration-500 ${
-                      (telemetry.phone.battery || 0) > 30 
-                        ? 'bg-gradient-to-r from-emerald-500 to-cyan-400' 
-                        : (telemetry.phone.battery || 0) > 15 
-                        ? 'bg-gradient-to-r from-amber-500 to-yellow-400' 
+                      (telemetry.phone.battery || 0) > 30
+                        ? 'bg-gradient-to-r from-emerald-500 to-cyan-400'
+                        : (telemetry.phone.battery || 0) > 15
+                        ? 'bg-gradient-to-r from-amber-500 to-yellow-400'
                         : 'bg-rose-500'
                     }`}
                     style={{ width: `${Math.min(100, Math.max(0, telemetry.phone.battery || 0))}%` }}
@@ -709,7 +727,7 @@ export const SystemHUD: React.FC = () => {
       <div className="absolute inset-0 flex items-center justify-center opacity-25 pointer-events-none">
         <div className="w-[480px] h-[480px] sm:w-[560px] sm:h-[560px] rounded-full border border-dashed border-cyan-400/40 animate-[spin_80s_linear_infinite]" />
         <div className="absolute w-[580px] h-[580px] sm:w-[680px] sm:h-[680px] rounded-full border border-cyan-500/20 animate-[spin_60s_linear_infinite_reverse]" />
-        
+
         {/* Crosshair Axes */}
         <div className="absolute w-[90vw] max-w-[780px] h-[1px] bg-gradient-to-r from-transparent via-cyan-400/40 to-transparent" />
         <div className="absolute h-[80vh] max-h-[780px] w-[1px] bg-gradient-to-b from-transparent via-cyan-400/40 to-transparent" />

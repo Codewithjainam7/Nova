@@ -19,11 +19,11 @@ export const useNovaWebSocket = () => {
 export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const wsChat = useRef<WebSocket | null>(null);
   const wsEvents = useRef<WebSocket | null>(null);
-  
-  const { 
-    addMessage, 
+
+  const {
+    addMessage,
     replaceLastMessage,
-    setIslandState, 
+    setIslandState,
     addExecutionStep,
     setStreaming,
     clearExecutionTimeline
@@ -37,14 +37,27 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const connectChat = () => {
       wsChat.current = new WebSocket('ws://localhost:8000/ws/chat');
-      
+
       wsChat.current.onopen = () => {
+        // Share live camera snapshot non-blockingly so backend startup & face commands never lock hardware webcam
+        try {
+          const capFn = (window as any).__adaCaptureCameraFrame;
+          const snap = typeof capFn === 'function' ? capFn() : null;
+          if (snap) {
+            fetch('http://localhost:8000/api/vision/camera-frame', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image_base64: snap })
+            }).catch(() => {});
+          }
+        } catch {}
+
         while(messageQueue.current.length > 0) {
           const msg = messageQueue.current.shift();
           if (msg) wsChat.current?.send(msg);
         }
       };
-      
+
       wsChat.current.onmessage = (event) => {
         try {
           const data = JSON.parse(event.data);
@@ -114,10 +127,10 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
 
     const connectEvents = () => {
       wsEvents.current = new WebSocket('ws://localhost:8000/ws/events');
-      
+
       wsEvents.current.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        
+
         switch(data.type) {
           case 'INCOMING_MESSAGE':
             if (data.payload) {
@@ -159,7 +172,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
           case 'STREAM_CHUNK':
             addExecutionStep({ id: Date.now().toString(), status: 'active', description: data.content });
             setIslandState('executing', data.content);
-            
+
             if (data.content.toLowerCase().includes('browser')) {
                setIslandState('browser', data.content);
             } else if (data.content.toLowerCase().includes('desktop')) {
@@ -174,6 +187,19 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
             break;
           case 'WORKSPACE_RENDER':
             useNovaStore.getState().setWorkspaceData(data.payload);
+            break;
+          case 'CAPTURE_CAMERA_FRAME':
+            try {
+              const capFn = (window as any).__adaCaptureCameraFrame;
+              const snap = typeof capFn === 'function' ? capFn() : null;
+              if (snap) {
+                fetch('http://localhost:8000/api/vision/camera-frame', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ image_base64: snap })
+                }).catch(() => {});
+              }
+            } catch {}
             break;
           case 'RESPONSE_COMPLETED':
             setIslandState('idle', '');
@@ -195,7 +221,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
     return () => {
       clearTimeout(reconnectTimerChat);
       clearTimeout(reconnectTimerEvents);
-      
+
       if (wsChat.current) {
         wsChat.current.onclose = null;
         wsChat.current.close();
@@ -205,16 +231,34 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
         wsEvents.current.close();
       }
     };
-  }, []);
+  }, [addExecutionStep, addMessage, clearExecutionTimeline, replaceLastMessage, setIslandState, setStreaming]);
 
-  const sendChat = (message: string) => {
+  const pushCameraFrameSnapshot = async (timeoutMs = 350) => {
+    try {
+      const capFn = (window as any).__adaCaptureCameraFrame;
+      const snap = typeof capFn === 'function' ? capFn() : null;
+      if (!snap) return;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      await fetch('http://localhost:8000/api/vision/camera-frame', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image_base64: snap }),
+        signal: ctrl.signal
+      }).catch(() => {}).finally(() => clearTimeout(timer));
+    } catch {}
+  };
+
+  const sendChat = async (message: string) => {
+    await pushCameraFrameSnapshot(350);
+
     addMessage({
       id: Date.now().toString(),
       role: 'user',
       content: message,
       timestamp: Date.now()
     });
-    
+
     // Add empty assistant message to stream into
     addMessage({
       id: (Date.now() + 1).toString(),
@@ -222,7 +266,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
       content: '',
       timestamp: Date.now()
     });
-    
+
     if (wsChat.current && wsChat.current.readyState === WebSocket.OPEN) {
       wsChat.current.send(message);
     } else {

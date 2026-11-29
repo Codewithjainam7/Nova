@@ -35,12 +35,13 @@ class CapabilityRouter:
         """
         app_logger.info(f"Routing task {task.task_id}: {task.description}")
         _ensure_desktop()
-        
-        tools = [t.lower().strip() for t in task.required_tools]
-        desc_lower = task.description.lower()
-        app_name = task.action_metadata.get("app", "").lower().strip()
-        intent = task.action_metadata.get("intent", "").lower().strip()
-        
+
+        tools = [str(t).lower().strip() for t in (task.required_tools or []) if t]
+        meta = task.action_metadata or {}
+        desc_lower = (task.description or "").lower()
+        app_name = (meta.get("app") or "").lower().strip()
+        intent = (meta.get("intent") or "").lower().strip()
+
         # 0. Background Search & Workspace Render (Live WebResearchEngine - Zero Fake Mocks)
         if "background_search" in tools:
             app_logger.info(f"Routing {task.task_id} to live Background Search / Workspace")
@@ -94,21 +95,71 @@ class CapabilityRouter:
             task.action_metadata["execution_output"] = json.dumps(res.get("result", res), indent=2)
             return res.get("status") == "SUCCESS"
 
+        # 0.75 Vision Identity & Camera Greeting (handles heuristic + LLM camera/face intents cleanly)
+        is_vision_face_task = (
+            "vision" in tools
+            or app_name in ("vision", "camera", "webcam")
+            or any(k in intent for k in ("identify_and_greet", "recognize_face", "identify_faces", "detect_faces", "face", "camera"))
+            or any(k in desc_lower for k in ("camera feed", "detect face", "recognize face", "identify people", "re-check camera"))
+        )
+        if is_vision_face_task:
+            try:
+                import asyncio, json, time
+                from backend.vision.face_identity import face_identity
+
+                # If no fresh frontend camera frame is cached yet, ask the open UI webcam to push one
+                frame_stale = (not face_identity._latest_frame_bytes) or ((time.time() - face_identity._latest_frame_ts) > 1.5)
+                if frame_stale:
+                    try:
+                        from backend.main import events_ws_manager
+                        if events_ws_manager.active_connections:
+                            await events_ws_manager.broadcast(json.dumps({"type": "CAPTURE_CAMERA_FRAME"}))
+                            await asyncio.sleep(0.35)
+                    except Exception:
+                        pass
+
+                result = await asyncio.to_thread(face_identity.identify_faces)
+                status = result.get("status")
+                if status == "no_camera":
+                    output = "Boss, I tried to check the camera, but couldn't read a webcam frame right now. Make sure camera access isn't blocked and try again."
+                elif status == "empty_gallery":
+                    output = "My face gallery doesn't have any enrolled faces yet, Boss."
+                elif status == "no_faces":
+                    mean_b = result.get("mean_brightness")
+                    if isinstance(mean_b, (int, float)) and mean_b < 32:
+                        output = (
+                            f"I checked the camera, Boss, but the feed is very dim (brightness {mean_b:.0f}/255) "
+                            "and I couldn't spot a clear face. Try turning on some light or tilting the phone slightly, then check again."
+                        )
+                    else:
+                        output = "I checked the camera, Boss, but I couldn't see any face clearly in frame. Bring faces closer into view and try again."
+                else:
+                    output = result.get("greeting", "I checked the camera, Boss.")
+
+                names = [p.get("honorific") or p.get("name") for p in result.get("recognized", [])]
+                task.action_metadata["execution_output"] = output
+                task.action_metadata["recognized_people"] = names
+                return True
+            except Exception as e:
+                app_logger.error(f"Face recognition failed: {e}")
+                task.action_metadata["execution_output"] = f"Unable to check camera for faces right now: {e}"
+                return False
+
         # Device/Phone Management & Mobile App Guard
         phone_apps = {"instagram", "whatsapp", "telegram", "phone", "messages"}
-        
+
         is_phone_target = (
             "device" in tools or
             app_name in phone_apps or
             any(k in desc_lower for k in ["instagram", "whatsapp", "telegram", "on phone", "on mobile"]) or
-            (intent in ["send_message", "message"] and "desktop" not in tools)
+            (intent in ["send_message", "message", "send_file", "scan_phone"] and "desktop" not in tools)
         )
 
         if is_phone_target and self.device_manager:
-            app_logger.info(f"Routing {task.task_id} to Device Manager (app={app_name}, desc={task.description})")
+            app_logger.info(f"Routing {task.task_id} to Device Manager (app={app_name}, intent={intent}, desc={task.description})")
             entity = task.action_metadata.get("entity", "")
             ip_port = task.action_metadata.get("ip_port")
-            
+
             if intent == "connect" and ip_port:
                 return self.device_manager.connect(ip_port)
             elif intent == "pair" and ip_port:
@@ -116,7 +167,9 @@ class CapabilityRouter:
                 return self.device_manager.pair(ip_port, code)
             else:
                 # Default messaging platform is ALWAYS WhatsApp if not specified
-                if intent in ["send_message", "message"] or any(k in desc_lower for k in ["msg", "message", "send"]):
+                if intent in ["send_file", "scan_phone", "transfer_file", "get_battery", "lock_phone", "unlock_phone", "play_media"]:
+                    pass
+                elif intent in ["send_message", "message"] or any(k in desc_lower for k in ["msg", "message", "send"]):
                     if not task.action_metadata.get("app") or task.action_metadata.get("app", "").lower() in ["messaging", "default", "none", "phone"]:
                         task.action_metadata["app"] = "whatsapp"
                     intent = "send_message"
@@ -135,13 +188,21 @@ class CapabilityRouter:
         if "browser" in tools:
             return await self._execute_browser(task)
 
+        # Voice output follow-up tasks (TTS is already handled by KernelPipeline at response completion)
+        if "voice" in tools and not any(t in tools for t in ("desktop", "device", "browser")):
+            app_logger.info(f"Handling voice-only task cleanly via pipeline TTS: {task.description}")
+            speech_txt = (meta.get("message") or meta.get("text") or "").strip()
+            if speech_txt:
+                task.action_metadata["execution_output"] = speech_txt
+            return True
+
         # Desktop Automation direct routing
-        app_name = task.action_metadata.get("app", "").lower().strip()
+        app_name = (meta.get("app") or "").lower().strip()
         if "desktop" in tools or not app_name:
             return await self._execute_desktop(task)
 
         meta = get_integration(app_name)
-        
+
         # 1. Official API
         if meta and meta.preferred_engine == ExecutionEngine.API:
             auth_context = self.api_manager.authenticate(app_name)
@@ -153,12 +214,12 @@ class CapabilityRouter:
                     app_logger.error(f"API execution failed for {app_name}: {e}. Falling back...")
             else:
                 app_logger.info(f"No API auth for {app_name}. Routing to Desktop automation directly...")
-        
+
         # 2. Desktop Automation Fallback
         if self.desktop_engine:
             app_logger.info(f"Routing {task.task_id} to Desktop Engine")
             return await self._execute_desktop(task)
-            
+
         app_logger.error(f"No execution engine available for task {task.task_id}")
         return False
 
@@ -168,13 +229,13 @@ class CapabilityRouter:
         if not self.browser_engine:
             app_logger.error("No Browser Engine available.")
             return False
-            
-        meta = task.action_metadata
-        url = meta.get("url", "")
-        query = meta.get("query", "")
-        intent = meta.get("intent", "").lower().strip()
-        browser_action_str = meta.get("browser_action", "").upper().strip()
-        
+
+        meta = task.action_metadata or {}
+        url = meta.get("url") or ""
+        query = meta.get("query") or ""
+        intent = (meta.get("intent") or "").lower().strip()
+        browser_action_str = (meta.get("browser_action") or "").upper().strip()
+
         try:
             # 1. Direct Search or Intent 'search'
             if intent in ["search", "google", "lookup"] or (query and not url):
@@ -186,7 +247,7 @@ class CapabilityRouter:
                 else:
                     task.action_metadata["execution_output"] = f"Opened search for '{search_q}' in browser."
                 return True
-                
+
             # 2. Direct Navigation
             if url or browser_action_str == "NAVIGATE":
                 target_url = url or query
@@ -196,14 +257,14 @@ class CapabilityRouter:
                 await self.browser_engine.navigate(target_url)
                 task.action_metadata["execution_output"] = f"Navigated to {target_url}"
                 return True
-                
+
             # 3. Click
             if browser_action_str == "CLICK":
                 selector = meta.get("selector", "")
                 await self.browser_engine.click(selector)
                 task.action_metadata["execution_output"] = f"Clicked {selector}"
                 return True
-                
+
             # 4. Type / Fill
             if browser_action_str in ["TYPE", "FILL"]:
                 selector = meta.get("selector", "")
@@ -211,20 +272,20 @@ class CapabilityRouter:
                 await self.browser_engine.fill(selector, text)
                 task.action_metadata["execution_output"] = f"Typed into {selector}"
                 return True
-                
+
             # 5. Extract Text
             if browser_action_str == "EXTRACT_TEXT":
                 selector = meta.get("selector", "")
                 text = await self.browser_engine.extract_text(selector)
                 task.action_metadata["execution_output"] = text
                 return True
-                
+
             # Default fallback: navigate to Google query
             default_q = query or task.description
             await self.browser_engine.search(default_q)
             task.action_metadata["execution_output"] = f"Searched for {default_q}"
             return True
-            
+
         except Exception as e:
             app_logger.error(f"Browser task execution failed: {e}")
             return False
@@ -233,17 +294,17 @@ class CapabilityRouter:
         """Executes desktop automation actions via Windows UIA and Adapters."""
         app_logger.info(f"Executing Desktop task for {task.description}")
         _ensure_desktop()
-        
+
         if not self.desktop_engine:
             app_logger.error("No Desktop Engine available.")
             return False
 
-        meta = task.action_metadata
+        meta = task.action_metadata or {}
         app_name = meta.get("app") or meta.get("application") or meta.get("name") or ""
-        intent = meta.get("intent", "").lower().strip()
-        entity = meta.get("entity", "")
-        url = meta.get("url", "")
-        desktop_action_str = meta.get("desktop_action", "").upper().strip()
+        intent = (meta.get("intent") or "").lower().strip()
+        entity = meta.get("entity") or ""
+        url = meta.get("url") or ""
+        desktop_action_str = (meta.get("desktop_action") or "").upper().strip()
 
         # Collage redirection guard: Never route image collage creation to MS Paint / Explorer
         if "collage" in task.description.lower() or intent in ("create_collage", "make_collage"):
@@ -308,7 +369,7 @@ class CapabilityRouter:
                     payload={"app": app_name or "explorer", "intent": intent or "open_app", "entity": entity, "url": url}
                 )
                 await self.desktop_engine.perform_action(action)
-                
+
                 # Check if router returned output or generated file path
                 if action.payload.get("file_path"):
                     task.action_metadata["created_file_path"] = str(action.payload["file_path"])
@@ -318,7 +379,7 @@ class CapabilityRouter:
                 else:
                     task.action_metadata["execution_output"] = f"Successfully executed {intent} on {app_name}"
                 return True
-                
+
             # 2. Window & File Launch / Close
             elif intent in ["open_app", "open_file"] or desktop_action_str == "APP_LAUNCH":
                 file_path = meta.get("path")
@@ -366,13 +427,13 @@ class CapabilityRouter:
                 else:
                     task.action_metadata["execution_output"] = f"Launched {app_name or entity}{bg_phrase}"
                 return True
-                
+
             elif intent == "close_app" or desktop_action_str == "APP_CLOSE":
                 action = DesktopAction(action_type=DesktopActionType.APP_CLOSE, payload={"name": app_name or entity})
                 await self.desktop_engine.perform_action(action)
                 task.action_metadata["execution_output"] = f"Closed {app_name or entity}"
                 return True
-                
+
             # 3. Direct Keyboard Typing / Shortcuts
             elif desktop_action_str == "KEYBOARD_TYPE":
                 text = meta.get("text", entity)
@@ -380,14 +441,14 @@ class CapabilityRouter:
                 await self.desktop_engine.perform_action(action)
                 task.action_metadata["execution_output"] = f"Typed: {text}"
                 return True
-                
+
             elif desktop_action_str == "KEYBOARD_SHORTCUT":
                 keys = meta.get("keys", [entity] if entity else [])
                 action = DesktopAction(action_type=DesktopActionType.KEYBOARD_SHORTCUT, payload={"keys": keys})
                 await self.desktop_engine.perform_action(action)
                 task.action_metadata["execution_output"] = f"Sent shortcut: {keys}"
                 return True
-                
+
             # 4. Direct Mouse Click
             elif desktop_action_str == "MOUSE_CLICK":
                 x = meta.get("x")
@@ -397,7 +458,7 @@ class CapabilityRouter:
                 await self.desktop_engine.perform_action(action)
                 task.action_metadata["execution_output"] = f"Clicked at ({x}, {y})"
                 return True
-                
+
             # 5. Window Focus
             elif desktop_action_str == "WINDOW_FOCUS":
                 title = meta.get("title", app_name or entity)

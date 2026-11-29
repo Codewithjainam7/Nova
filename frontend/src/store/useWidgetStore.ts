@@ -103,12 +103,17 @@ interface WidgetStore {
   enabledWidgets: Record<string, boolean>;
   customDirectives: CustomDirective[];
   isCustomizerOpen: boolean;
+  isLiveVisionOpen: boolean;
+  liveRecognizedNames: string[];
   scratchpadNote: string;
-  
+
   // Actions
   toggleWidget: (id: string) => void;
   setWidgetEnabled: (id: string, enabled: boolean) => void;
   setCustomizerOpen: (open: boolean) => void;
+  setLiveVisionOpen: (open: boolean) => void;
+  toggleLiveVision: () => void;
+  setLiveRecognizedNames: (names: string[]) => void;
   addCustomDirective: (directive: Omit<CustomDirective, 'id'>) => void;
   removeCustomDirective: (id: string) => void;
   setScratchpadNote: (note: string) => void;
@@ -124,7 +129,7 @@ const getInitialEnabledWidgets = (): Record<string, boolean> => {
     const saved = localStorage.getItem(STORAGE_KEY_WIDGETS);
     if (saved) return JSON.parse(saved);
   } catch {}
-  
+
   const defaults: Record<string, boolean> = {};
   AVAILABLE_WIDGETS.forEach(w => {
     defaults[w.id] = w.defaultEnabled;
@@ -150,6 +155,8 @@ export const useWidgetStore = create<WidgetStore>((set) => ({
   enabledWidgets: getInitialEnabledWidgets(),
   customDirectives: getInitialDirectives(),
   isCustomizerOpen: false,
+  isLiveVisionOpen: false,
+  liveRecognizedNames: [],
   scratchpadNote: localStorage.getItem(STORAGE_KEY_SCRATCHPAD) || 'ADA OS Directives: System Green.',
 
   toggleWidget: (id: string) => {
@@ -173,6 +180,14 @@ export const useWidgetStore = create<WidgetStore>((set) => ({
   },
 
   setCustomizerOpen: (open: boolean) => set({ isCustomizerOpen: open }),
+  setLiveVisionOpen: (open: boolean) =>
+    set({ isLiveVisionOpen: open, ...(open ? {} : { liveRecognizedNames: [] }) }),
+  toggleLiveVision: () =>
+    set((state) => {
+      const next = !state.isLiveVisionOpen;
+      return { isLiveVisionOpen: next, ...(next ? {} : { liveRecognizedNames: [] }) };
+    }),
+  setLiveRecognizedNames: (names: string[]) => set({ liveRecognizedNames: names }),
 
   addCustomDirective: (directive) => {
     set((state) => {

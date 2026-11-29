@@ -15,15 +15,24 @@ class LoggerManager:
         self.setup()
 
     def setup(self):
+        # Ensure UTF-8 safe console output on Windows so emoji contact/group names never crash logger sinks
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                if hasattr(stream, "reconfigure"):
+                    stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
         # Remove default handler
         logger.remove()
 
-        # Console logger
-        logger.add(
-            sys.stdout,
-            level="DEBUG",
-            format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
-        )
+        # Console logger (guarded for headless pythonw.exe without stdio handles)
+        if sys.stdout is not None:
+            logger.add(
+                sys.stdout,
+                level="DEBUG",
+                format="<green>{time:YYYY-MM-DD HH:mm:ss}</green> | <level>{level: <8}</level> | <cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> - <level>{message}</level>"
+            )
 
         # File Logger (general)
         logger.add(
