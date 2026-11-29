@@ -238,7 +238,7 @@ export const SystemHUD: React.FC = () => {
   useEffect(() => {
     const fetchTelemetry = async () => {
       try {
-        const res = await fetch('http://localhost:8000/api/telemetry');
+        const res = await fetch('http://127.0.0.1:8000/api/telemetry');
         if (res.ok) {
           const data = await res.json();
           if (data && data.cpu && data.memory) {
@@ -277,7 +277,7 @@ export const SystemHUD: React.FC = () => {
     try {
       sendChat(cmd);
     } catch {
-      fetch('http://localhost:8000/chat', {
+      fetch('http://127.0.0.1:8000/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ content: cmd })
@@ -287,7 +287,7 @@ export const SystemHUD: React.FC = () => {
 
   const triggerExecutiveBriefing = async () => {
     try {
-      const res = await fetch('http://localhost:8000/api/briefing');
+      const res = await fetch('http://127.0.0.1:8000/api/briefing');
       if (res.ok) {
         const data = await res.json();
         const text = data.briefing || "All systems nominal.";

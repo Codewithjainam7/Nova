@@ -18,7 +18,7 @@ export const Integrations: React.FC = () => {
 
   const fetchIntegrations = async () => {
     try {
-      const res = await fetch('http://localhost:8000/integrations');
+      const res = await fetch('http://127.0.0.1:8000/integrations');
       const data = await res.json();
       setIntegrations(data);
     } catch (e) {
@@ -39,7 +39,7 @@ export const Integrations: React.FC = () => {
   const handleConnect = async (int: Integration) => {
     if (int.type === 'oauth2') {
       try {
-        const res = await fetch(`http://localhost:8000/integrations/${int.id}/connect`, {
+        const res = await fetch(`http://127.0.0.1:8000/integrations/${int.id}/connect`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
@@ -56,7 +56,7 @@ export const Integrations: React.FC = () => {
       const key = prompt(`Enter API Key for ${int.name}:`);
       if (key) {
         try {
-          await fetch(`http://localhost:8000/integrations/${int.id}/connect`, {
+          await fetch(`http://127.0.0.1:8000/integrations/${int.id}/connect`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ api_key: key })
@@ -71,7 +71,7 @@ export const Integrations: React.FC = () => {
 
   const handleDisconnect = async (id: string) => {
     try {
-      await fetch(`http://localhost:8000/integrations/${id}/disconnect`, { method: 'POST' });
+      await fetch(`http://127.0.0.1:8000/integrations/${id}/disconnect`, { method: 'POST' });
       fetchIntegrations();
     } catch (e) {
       console.error(e);
@@ -81,7 +81,7 @@ export const Integrations: React.FC = () => {
   const testConnection = async (id: string) => {
     setIntegrations(prev => prev.map(i => i.id === id ? { ...i, testStatus: 'testing' } : i));
     try {
-      const res = await fetch(`http://localhost:8000/integrations/${id}/test`, { method: 'POST' });
+      const res = await fetch(`http://127.0.0.1:8000/integrations/${id}/test`, { method: 'POST' });
       const data = await res.json();
       setIntegrations(prev => prev.map(i => i.id === id ? { ...i, testStatus: data.status } : i));
     } catch {
@@ -91,7 +91,7 @@ export const Integrations: React.FC = () => {
 
   const testAll = async () => {
     try {
-      const res = await fetch('http://localhost:8000/integrations/test_all', { method: 'POST' });
+      const res = await fetch('http://127.0.0.1:8000/integrations/test_all', { method: 'POST' });
       const data = await res.json();
       if (data.results) {
         setIntegrations(prev => prev.map(i => data.results[i.id] ? { ...i, testStatus: data.results[i.id] } : i));

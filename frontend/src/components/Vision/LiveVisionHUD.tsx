@@ -94,62 +94,72 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
       console.info('[ADA LiveVision] Starting headless live camera recognition');
 
       let stream: MediaStream | null = null;
-      try {
-        const getExisting = (window as any).__adaGetCameraStream;
-        if (typeof getExisting === 'function') {
-          const existing = getExisting();
-          if (existing && existing.getVideoTracks().some((t: MediaStreamTrack) => t.readyState === 'live')) {
-            stream = existing;
-          }
-        }
-      } catch {}
-
-      if (!stream) {
-        const freshStream = await getCameraStreamWithTimeout(2800);
-        if (freshStream) {
-          if (cancelled) {
-            freshStream.getTracks().forEach((t) => t.stop());
-            return;
-          }
-          stream = freshStream;
-          ownedStreamRef.current = freshStream;
-        }
-      }
-
-      if (cancelled) return;
-
-      if (stream) {
+      const capShared = (window as any).__adaCaptureCameraFrame;
+      if (typeof capShared !== 'function' || !capShared()) {
         try {
-          const vid = document.createElement('video');
-          vid.srcObject = stream;
-          vid.muted = true;
-          vid.autoplay = true;
-          vid.playsInline = true;
-          await vid.play().catch(() => {});
-          hiddenVideoRef.current = vid;
-          console.info('[ADA LiveVision] WebRTC stream attached cleanly');
-        } catch (err) {
-          console.warn('[ADA LiveVision] Off-DOM video init fallback:', err);
-          useBackendCam = true;
+          const getExisting = (window as any).__adaGetCameraStream;
+          if (typeof getExisting === 'function') {
+            const existing = getExisting();
+            if (existing && existing.getVideoTracks().some((t: MediaStreamTrack) => t.readyState === 'live')) {
+              stream = existing;
+            }
+          }
+        } catch {}
+
+        if (!stream) {
+          const freshStream = await getCameraStreamWithTimeout(1400);
+          if (freshStream) {
+            if (cancelled) {
+              freshStream.getTracks().forEach((t) => t.stop());
+              return;
+            }
+            stream = freshStream;
+            ownedStreamRef.current = freshStream;
+          }
         }
-      } else {
-        useBackendCam = true;
-        console.info('[ADA LiveVision] Switched to direct OpenCV hardware camera');
+
+        if (cancelled) return;
+
+        if (stream) {
+          try {
+            const vid = document.createElement('video');
+            vid.srcObject = stream;
+            vid.muted = true;
+            vid.autoplay = true;
+            vid.playsInline = true;
+            await vid.play().catch(() => {});
+            hiddenVideoRef.current = vid;
+            console.info('[ADA LiveVision] WebRTC stream attached cleanly');
+          } catch (err) {
+            console.warn('[ADA LiveVision] Off-DOM video init fallback:', err);
+            useBackendCam = true;
+          }
+        } else {
+          useBackendCam = true;
+          console.info('[ADA LiveVision] Switched to direct OpenCV hardware camera');
+        }
       }
 
       const scanOnce = async () => {
         if (cancelled) return;
 
         let bodyPayload: Record<string, any> = { live: true };
-        if (!useBackendCam) {
+        const sharedSnapshot = typeof (window as any).__adaCaptureCameraFrame === 'function'
+          ? (window as any).__adaCaptureCameraFrame()
+          : null;
+
+        if (sharedSnapshot) {
+          webrtcWaitCount = 0;
+          bodyPayload = { image_base64: sharedSnapshot, live: true };
+        } else if (!useBackendCam) {
           const dataUrl = hiddenVideoRef.current ? captureNonBlankFrame(hiddenVideoRef.current) : null;
           if (dataUrl) {
             webrtcWaitCount = 0;
             bodyPayload = { image_base64: dataUrl, live: true };
           } else {
             webrtcWaitCount += 1;
-            if (webrtcWaitCount < 3) {
-              if (!cancelled) timerId = setTimeout(scanOnce, 450);
+            if (webrtcWaitCount < 2) {
+              if (!cancelled) timerId = setTimeout(scanOnce, 250);
               return;
             }
             // WebRTC camera didn't deliver frames — release owned stream & switch seamlessly to OpenCV backend
@@ -167,7 +177,7 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
         }
 
         try {
-          const res = await fetch('http://localhost:8000/api/vision/faces/identify', {
+          const res = await fetch('http://127.0.0.1:8000/api/vision/faces/identify', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(bodyPayload),
@@ -253,7 +263,7 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
         hiddenVideoRef.current.srcObject = null;
         hiddenVideoRef.current = null;
       }
-      fetch('http://localhost:8000/api/vision/live/stop', { method: 'POST' }).catch(() => {});
+      fetch('http://127.0.0.1:8000/api/vision/live/stop', { method: 'POST' }).catch(() => {});
     };
   }, [isOpen, setLiveRecognizedNames]);
 

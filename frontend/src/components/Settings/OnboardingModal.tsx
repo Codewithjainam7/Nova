@@ -19,7 +19,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
 
   useEffect(() => {
     if (isOpen) {
-      fetch('http://localhost:8000/integrations')
+      fetch('http://127.0.0.1:8000/integrations')
         .then(res => res.json())
         .then(data => setIntegrations(data))
         .catch(console.error);
@@ -29,7 +29,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const handleConnect = async (id: string, type: string, name: string) => {
     if (type === 'oauth2') {
       try {
-        const res = await fetch(`http://localhost:8000/integrations/${id}/connect`, {
+        const res = await fetch(`http://127.0.0.1:8000/integrations/${id}/connect`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
@@ -45,7 +45,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
       const key = prompt(`Enter API Key for ${name}:`);
       if (key) {
         try {
-          await fetch(`http://localhost:8000/integrations/${id}/connect`, {
+          await fetch(`http://127.0.0.1:8000/integrations/${id}/connect`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ api_key: key })

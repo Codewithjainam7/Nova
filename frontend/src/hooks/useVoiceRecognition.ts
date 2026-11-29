@@ -143,7 +143,7 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
         const audioBlob = new Blob(audioChunksRef.current, { type: mimeType || 'audio/webm' });
 
         try {
-          const response = await fetch('http://localhost:8000/api/voice/transcribe', {
+          const response = await fetch('http://127.0.0.1:8000/api/voice/transcribe', {
             method: 'POST',
             body: audioBlob
           });
@@ -211,6 +211,7 @@ export const useVoiceRecognition = (options: UseVoiceRecognitionOptions = {}) =>
 };
 
 // Active studio audio element tracking
+const ADA_TTS_BOOT_TOKEN = Date.now().toString(36);
 let activeAudio: HTMLAudioElement | null = null;
 let activeAudioStartedAt = 0;
 let lastSpokenText = '';
@@ -267,10 +268,10 @@ export const speakResponse = (text: string) => {
 
   // Play exclusively via the ADA V2 Studio Neural Voice backend endpoint
   try {
-    const ttsUrl = `http://localhost:8000/api/tts?text=${encodeURIComponent(cleanText)}`;
+    const ttsUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}&_v=${ADA_TTS_BOOT_TOKEN}`;
     const audio = new Audio(ttsUrl);
     audio.preload = 'auto';
-    audio.playbackRate = 1.05;
+    audio.playbackRate = 1.0;
     activeAudio = audio;
     activeAudioStartedAt = Date.now();
     console.info('[ADA Voice] Speaking:', cleanText);

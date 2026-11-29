@@ -9,7 +9,7 @@ const App: React.FC = () => {
   const [showOnboarding, setShowOnboarding] = useState(false);
 
   useEffect(() => {
-    fetch('http://localhost:8000/integrations')
+    fetch('http://127.0.0.1:8000/integrations')
       .then(res => res.json())
       .then(data => {
         const anyConnected = data.some((int: any) => int.connected);

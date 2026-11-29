@@ -9,8 +9,8 @@ let tray = null;
 let isQuitting = false;
 let backendProcess = null;
 
-const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
-const BACKEND_URL = 'http://localhost:8000';
+const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173';
+const BACKEND_URL = 'http://127.0.0.1:8000';
 
 function checkBackendHealth(callback) {
   const req = http.get(`${BACKEND_URL}/health`, (res) => {

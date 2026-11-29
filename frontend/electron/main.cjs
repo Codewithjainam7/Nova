@@ -47,8 +47,8 @@ let islandUserCenterX = null;
 let islandUserY = 10;
 let isIslandPinned = false;
 
-const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://localhost:5173';
-const BACKEND_URL = 'http://localhost:8000';
+const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173';
+const BACKEND_URL = 'http://127.0.0.1:8000';
 
 function checkBackendHealth(callback) {
   let finished = false;
@@ -72,13 +72,14 @@ function checkBackendHealth(callback) {
 
 let isSpawningBackend = false;
 let consecutiveHealthMisses = 0;
+let hasSeenHealthyBackend = false;
 
 function ensureBackendRunning() {
   if (isSpawningBackend) return;
   checkBackendHealth((running) => {
     if (!running) {
       consecutiveHealthMisses += 1;
-      if (consecutiveHealthMisses < 2) return;
+      if (hasSeenHealthyBackend && consecutiveHealthMisses < 2) return;
       if (isSpawningBackend) return;
       consecutiveHealthMisses = 0;
       isSpawningBackend = true;
@@ -109,6 +110,7 @@ function ensureBackendRunning() {
         setTimeout(() => { isSpawningBackend = false; }, 15000);
       }
     } else {
+      hasSeenHealthyBackend = true;
       consecutiveHealthMisses = 0;
     }
   });

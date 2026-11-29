@@ -34,9 +34,10 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
   useEffect(() => {
     let reconnectTimerChat: ReturnType<typeof setTimeout>;
     let reconnectTimerEvents: ReturnType<typeof setTimeout>;
+    const isIslandWindow = typeof window !== 'undefined' && window.location.search.includes('island=true');
 
     const connectChat = () => {
-      wsChat.current = new WebSocket('ws://localhost:8000/ws/chat');
+      wsChat.current = new WebSocket(`ws://127.0.0.1:8000/ws/chat${isIslandWindow ? '?greeting=0' : ''}`);
 
       wsChat.current.onopen = () => {
         // Share live camera snapshot non-blockingly so backend startup & face commands never lock hardware webcam
@@ -44,7 +45,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
           const capFn = (window as any).__adaCaptureCameraFrame;
           const snap = typeof capFn === 'function' ? capFn() : null;
           if (snap) {
-            fetch('http://localhost:8000/api/vision/camera-frame', {
+            fetch('http://127.0.0.1:8000/api/vision/camera-frame', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ image_base64: snap })
@@ -121,12 +122,12 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       wsChat.current.onclose = () => {
-        reconnectTimerChat = setTimeout(connectChat, 2000);
+        reconnectTimerChat = setTimeout(connectChat, 1000);
       };
     };
 
     const connectEvents = () => {
-      wsEvents.current = new WebSocket('ws://localhost:8000/ws/events');
+      wsEvents.current = new WebSocket('ws://127.0.0.1:8000/ws/events');
 
       wsEvents.current.onmessage = (event) => {
         const data = JSON.parse(event.data);
@@ -193,7 +194,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
               const capFn = (window as any).__adaCaptureCameraFrame;
               const snap = typeof capFn === 'function' ? capFn() : null;
               if (snap) {
-                fetch('http://localhost:8000/api/vision/camera-frame', {
+                fetch('http://127.0.0.1:8000/api/vision/camera-frame', {
                   method: 'POST',
                   headers: { 'Content-Type': 'application/json' },
                   body: JSON.stringify({ image_base64: snap })
@@ -211,7 +212,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
       };
 
       wsEvents.current.onclose = () => {
-        reconnectTimerEvents = setTimeout(connectEvents, 2000);
+        reconnectTimerEvents = setTimeout(connectEvents, 1000);
       };
     };
 
@@ -240,7 +241,7 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
       if (!snap) return;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-      await fetch('http://localhost:8000/api/vision/camera-frame', {
+      await fetch('http://127.0.0.1:8000/api/vision/camera-frame', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ image_base64: snap }),
