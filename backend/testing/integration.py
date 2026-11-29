@@ -7,7 +7,7 @@ class IntegrationTestRunner:
     """Specialized runner for complex end-to-end workflows."""
     def __init__(self, base_runner: TestRunner):
         self.base_runner = base_runner
-        
+
     async def run_workflow(self, suite: TestSuite, workflow_name: str) -> TestSuiteResult:
         app_logger.info(f"[INTEGRATION] Starting workflow test: {workflow_name}")
         # In a real scenario, this would orchestrate multiple subsystems
@@ -18,7 +18,7 @@ class RegressionValidator:
     """Ensures old bugs don't resurface."""
     def __init__(self, base_runner: TestRunner):
         self.base_runner = base_runner
-        
+
     async def validate_previous_bugs(self, suite: TestSuite) -> TestSuiteResult:
         app_logger.info("[REGRESSION] Validating previously fixed bugs...")
         await asyncio.sleep(0.02)

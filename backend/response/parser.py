@@ -17,10 +17,10 @@ class ResponseParser:
                     start = raw_content.find("```json") + 7
                     end = raw_content.rfind("```")
                     content_to_parse = raw_content[start:end].strip()
-                
+
                 parsed_json = json.loads(content_to_parse)
                 metadata["parsed_json"] = parsed_json
-                
+
                 # We could serialize it back out cleanly
                 parsed_content = json.dumps(parsed_json, indent=2)
             except json.JSONDecodeError as e:

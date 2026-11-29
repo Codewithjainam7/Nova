@@ -32,7 +32,7 @@ class CloudflareTunnelManager:
         self.is_running: bool = False
         self.started_at: Optional[float] = None
         self._lock = threading.Lock()
-        
+
         # Locate cloudflared binary
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         self.binary_path = os.path.join(root_dir, "backend", "cloud", "bin", "cloudflared.exe")
@@ -72,7 +72,7 @@ class CloudflareTunnelManager:
                     "--no-autoupdate"
                 ]
                 app_logger.info(f"[CloudflareTunnel] Starting tunnel: {' '.join(cmd)}")
-                
+
                 # Cloudflare outputs the trycloudflare URL to stderr
                 creationflags = 0x08000000 if sys.platform == "win32" else 0
                 self.process = subprocess.Popen(
@@ -83,17 +83,17 @@ class CloudflareTunnelManager:
                     bufsize=1,
                     creationflags=creationflags
                 )
-                
+
                 # Monitor stderr for the public URL
                 url_found = None
                 start_t = time.time()
-                
+
                 while time.time() - start_t < timeout:
                     if self.process.poll() is not None:
                         err = self.process.stderr.read()
                         app_logger.error(f"[CloudflareTunnel] Process terminated early: {err}")
                         return None
-                        
+
                     line = self.process.stderr.readline()
                     if line:
                         match = re.search(r"https://[a-zA-Z0-9-]+\.trycloudflare\.com", line)
@@ -107,7 +107,7 @@ class CloudflareTunnelManager:
                     self.public_url = url_found
                     self.is_running = True
                     self.started_at = time.time()
-                    
+
                     # Keep reading stderr in background daemon thread to avoid buffer overflow
                     def _drain(proc):
                         try:
@@ -117,7 +117,7 @@ class CloudflareTunnelManager:
                             pass
                     t = threading.Thread(target=_drain, args=(self.process,), daemon=True)
                     t.start()
-                    
+
                     return self.public_url
                 else:
                     app_logger.warning("[CloudflareTunnel] Timed out waiting for trycloudflare URL")

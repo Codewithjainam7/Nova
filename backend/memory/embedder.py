@@ -3,7 +3,7 @@ import hashlib
 from typing import List
 from backend.core.logger import app_logger
 
-# Import lazily or globally based on preference. 
+# Import lazily or globally based on preference.
 # SentenceTransformer takes a bit to load, so doing it at the module level caches it.
 _model = None
 try:
@@ -18,10 +18,10 @@ except Exception as exc:
 
 class MemoryEmbedder:
     """Handles embedding generation using sentence-transformers or deterministic fallback."""
-    
+
     def __init__(self):
         pass
-            
+
     async def embed(self, text: str) -> List[float]:
         app_logger.debug(f"Generating embeddings for: {text[:20]}...")
         if _model is not None:

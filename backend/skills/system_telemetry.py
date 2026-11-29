@@ -10,7 +10,7 @@ def run(**kwargs):
     battery = psutil.sensors_battery()
     bat_pct = battery.percent if battery else None
     power_plugged = battery.power_plugged if battery else None
-    
+
     return {
         "status": "SUCCESS",
         "cpu_percent": cpu,

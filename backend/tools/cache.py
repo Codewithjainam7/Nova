@@ -7,7 +7,7 @@ class ToolRegistryCache:
     def __init__(self, registry: ToolRegistry):
         self.registry = registry
         self._category_index: Dict[str, List[str]] = {}
-        
+
     def refresh(self):
         self._category_index.clear()
         for tool in self.registry.list_tools():
@@ -15,7 +15,7 @@ class ToolRegistryCache:
             if cat not in self._category_index:
                 self._category_index[cat] = []
             self._category_index[cat].append(tool.tool_id)
-            
+
     def get_by_category(self, category: str) -> List[ToolDescriptor]:
         tool_ids = self._category_index.get(category, [])
         tools = []

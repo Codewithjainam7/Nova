@@ -10,9 +10,9 @@ export const WorkspaceOverlay: React.FC = () => {
     <div className="absolute inset-0 bottom-24 pointer-events-none z-40 flex items-center justify-center p-8">
       {/* Neon glowing borders and glassmorphism */}
       <div className="pointer-events-auto w-full max-w-6xl h-full max-h-[70vh] bg-cyan-900/10 backdrop-blur-md border border-cyan-500/30 rounded-3xl shadow-[0_0_50px_rgba(0,255,255,0.1)] p-8 flex flex-col gap-6 animate-fade-in relative">
-        
+
         {/* Close Button */}
-        <button 
+        <button
           onClick={() => setWorkspaceData(null)}
           className="absolute -top-4 -right-4 w-10 h-10 bg-[#030508] border-2 border-cyan-500 text-cyan-500 rounded-full flex items-center justify-center hover:bg-cyan-500 hover:text-white transition-colors cursor-pointer shadow-[0_0_20px_rgba(0,255,255,0.5)] z-50"
         >
@@ -33,7 +33,7 @@ export const WorkspaceOverlay: React.FC = () => {
 
         {/* Grid Layout */}
         <div className="flex-1 grid grid-cols-12 gap-6 h-full min-h-0">
-          
+
           {/* Main Visuals (Map / Video mock) */}
           <div className="col-span-8 bg-black/40 border border-cyan-500/20 rounded-2xl relative overflow-hidden flex flex-col group hover:border-cyan-400/50 transition-colors">
             <div className="absolute inset-0 bg-gradient-to-t from-cyan-900/20 to-transparent z-10 pointer-events-none"></div>
@@ -71,7 +71,7 @@ export const WorkspaceOverlay: React.FC = () => {
           </div>
 
         </div>
-        
+
         {/* Footer info */}
         <div className="text-right">
           <span className="text-cyan-500/50 font-mono text-xs tracking-widest">ADA OS // HOLOGRAPHIC PROJECTION V1.0</span>

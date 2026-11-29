@@ -32,7 +32,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
             onClick={onClose}
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
           />
-          
+
           {/* Modal */}
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -52,8 +52,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     onClick={() => setActiveTab(tab.id)}
                     className={clsx(
                       "flex items-center gap-3 px-4 py-2.5 rounded-lg text-sm font-medium transition-all duration-200",
-                      activeTab === tab.id 
-                        ? "bg-blue-600/20 text-blue-400" 
+                      activeTab === tab.id
+                        ? "bg-blue-600/20 text-blue-400"
                         : "text-white/60 hover:bg-white/5 hover:text-white"
                     )}
                   >
@@ -66,7 +66,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
 
             {/* Content Area */}
             <div className="flex-1 flex flex-col relative">
-              <button 
+              <button
                 onClick={onClose}
                 className="absolute top-4 right-4 p-2 text-white/50 hover:text-white bg-black/20 hover:bg-black/40 rounded-full transition-colors z-10"
               >

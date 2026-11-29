@@ -13,12 +13,12 @@ class ContextCompressor:
         """
         compressed = []
         current_tokens = 0
-        
+
         for item in items:
             # Fake token estimation for now. A real system uses tiktoken or similar.
             estimated = len(str(item.content)) // 4
             item.estimated_tokens = estimated
-            
+
             if current_tokens + estimated <= self.max_tokens:
                 compressed.append(item)
                 current_tokens += estimated
@@ -26,5 +26,5 @@ class ContextCompressor:
                 # We reached limit, skip the rest
                 app_logger.debug(f"Context compression dropped remaining items to stay under limit.")
                 break
-                
+
         return compressed

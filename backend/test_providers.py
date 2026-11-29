@@ -32,7 +32,7 @@ async def test_generation_success():
         temperature=0.0,
         model=""
     )
-    
+
     response = await manager.generate(request)
     assert response.content is not None
     assert response.provider_used == ProviderType.GEMINI
@@ -48,30 +48,30 @@ async def test_streaming_success():
         temperature=0.0,
         model=""
     )
-    
+
     tokens = []
     async for chunk in manager.generate_stream(request):
         tokens.append(chunk.token)
-        
+
     assert len("".join(tokens)) > 0
 
 @pytest.mark.asyncio
 async def test_provider_fallback():
     manager = setup_manager()
-    
+
     # Break Gemini intentionally by raising an Exception in generate
     gemini_provider = manager.registry.get_provider(ProviderType.GEMINI)
     async def fake_generate(*args, **kwargs):
         raise Exception("Intentional Gemini Failure")
     gemini_provider.generate = fake_generate
-    
+
     request = GenerationRequest(
         messages=[Message(role=Role.USER, content="Hello, respond with exactly 'Fallback'")],
         provider_type=ProviderType.GEMINI,
         retry_count=0,
         model=""
     )
-    
+
     response = await manager.generate(request)
     assert response.content is not None
     assert response.provider_used == ProviderType.GROQ

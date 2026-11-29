@@ -44,16 +44,16 @@ class ChatSystem:
         if not conv:
             conv = ChatConversation(conversation_id=conversation_id)
             self.manager.store.save_conversation(conv)
-            
+
         conv.messages.append(message)
         from datetime import datetime
         conv.updated_at = datetime.now()
         self.manager.store.save_conversation(conv)
         ChatLogger.log_message(message)
-        
+
         # Trigger UI Render
         await self.manager.msg_renderer.render(message)
-        
+
         self.metrics.total_messages += 1
         elapsed = (time.time() - start) * 1000
         self._update_metric("avg_render_latency_ms", elapsed)
@@ -72,17 +72,17 @@ class ChatSystem:
             from datetime import datetime
             conv.updated_at = datetime.now()
             self.manager.store.save_conversation(conv)
-        
+
     async def stream_response(self, conversation_id: str, stream: AsyncGenerator[str, None]):
         """Consumes a generator from the Response Generator engine and streams to UI."""
         start = time.time()
-        
+
         full_content = await self.manager.stream_renderer.process_stream(stream)
-        
+
         # Once complete, save the final message
         msg = ChatMessage(type=ChatMessageType.ASSISTANT, content=full_content)
         await self.add_message(conversation_id, msg)
-        
+
         elapsed = (time.time() - start) * 1000
         self._update_metric("avg_stream_latency_ms", elapsed)
         return msg

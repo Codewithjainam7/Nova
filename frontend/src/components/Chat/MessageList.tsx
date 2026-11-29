@@ -30,7 +30,7 @@ export const MessageList: React.FC = () => {
       <div className="flex flex-col flex-1 max-w-3xl w-full mx-auto px-4 py-6">
         {/* Flexible spacer that pushes content to bottom when there are few messages */}
         <div className="flex-1" />
-        
+
         <div className="flex flex-col space-y-6 w-full pt-8">
           {messages.map((msg, index) => (
             <div key={msg.id} className={clsx("flex gap-4 w-full", msg.role === 'user' ? "flex-row-reverse" : "flex-row")}>
@@ -43,8 +43,8 @@ export const MessageList: React.FC = () => {
                 </span>
                 <div className={clsx(
                   "px-5 py-3 rounded-2xl text-[15px] leading-relaxed shadow-sm",
-                  msg.role === 'user' 
-                    ? "bg-blue-600 text-white rounded-tr-sm" 
+                  msg.role === 'user'
+                    ? "bg-blue-600 text-white rounded-tr-sm"
                     : "bg-[#1e1f26] text-white/90 rounded-tl-sm"
                 )}>
                   {msg.role === 'user' ? (
@@ -52,17 +52,18 @@ export const MessageList: React.FC = () => {
                   ) : (
                     <ReactMarkdown
                       components={{
-                        code({node, inline, className, children, ...props}: any) {
+                        code({node: _node, inline, className, children, ...props}: any) {
                           const match = /language-(\w+)/.exec(className || '')
                           return !inline && match ? (
                             <SyntaxHighlighter
                               {...props}
-                              children={String(children).replace(/\n$/, '')}
                               style={vscDarkPlus}
                               language={match[1]}
                               PreTag="div"
                               className="rounded-xl my-4 text-xs"
-                            />
+                            >
+                              {String(children).replace(/\n$/, '')}
+                            </SyntaxHighlighter>
                           ) : (
                             <code {...props} className="bg-black/30 px-1.5 py-0.5 rounded text-pink-300">
                               {children}

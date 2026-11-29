@@ -66,13 +66,13 @@ class WakeWordService:
         self.on_wake_detected = on_wake_detected
         self.on_listening_state = on_listening_state
         self.on_directive_ready = on_directive_ready
-        
+
         self.recognizer = sr.Recognizer()
         self.recognizer.dynamic_energy_threshold = True
         self.recognizer.pause_threshold = 0.8
         self.recognizer.phrase_threshold = 0.3
         self.recognizer.non_speaking_duration = 0.5
-        
+
         self.microphone: Optional[sr.Microphone] = None
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
@@ -89,7 +89,7 @@ class WakeWordService:
         choice_file, text = random.choice(WAKE_RESPONSES)
         wav_path = os.path.join(self.wake_sound_dir, choice_file)
         app_logger.info(f"[WakeWord] Playing verbal response: '{text}' ({choice_file})")
-        
+
         try:
             if os.path.exists(wav_path):
                 # Play synchronously on the background daemon thread
@@ -98,7 +98,7 @@ class WakeWordService:
                 app_logger.warning(f"[WakeWord] Wav not found: {wav_path}")
         except Exception as e:
             app_logger.error(f"[WakeWord] Audio playback error: {e}")
-            
+
         return text
 
     def set_speaking(self, speaking: bool):
@@ -116,7 +116,7 @@ class WakeWordService:
             return ""
 
         wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
-        
+
         # 1. Groq Whisper Turbo (~150ms, world-class precision)
         if self.groq_api_key:
             try:
@@ -148,7 +148,7 @@ class WakeWordService:
     def _listen_loop(self):
         """Continuous background thread listening to default OS microphone."""
         app_logger.info("[WakeWord] Background microphone listener thread started.")
-        
+
         try:
             self.microphone = sr.Microphone()
             with self.microphone as source:
@@ -198,7 +198,7 @@ class WakeWordService:
                 wake_phrase = match.group(0).strip()
                 directive = transcript[match.end():].strip().lstrip(",.-: ")
                 app_logger.info(f"[WakeWord] *** WAKE WORD DETECTED: '{wake_phrase}' | Tail Directive: '{directive}' ***")
-                
+
                 # Filter directive: If it's in hallucination black list or empty, ignore tail
                 if directive.lower().rstrip(".!?,") in HALLUCINATION_BLACK_LIST:
                     directive = ""
@@ -210,11 +210,11 @@ class WakeWordService:
     def _respond_and_listen_for_directive(self, wake_phrase: str, direct_command: str = ""):
         """Verbally acknowledges in Sonia HD, expands UI, then executes or listens for command."""
         self.set_speaking(True)
-        
+
         # Pick response text
         choice_file, oral_text = random.choice(WAKE_RESPONSES)
         wav_path = os.path.join(self.wake_sound_dir, choice_file)
-        
+
         # 1. Notify frontend UI to expand into active listening mode
         if self.on_wake_detected:
             try:
@@ -265,7 +265,7 @@ class WakeWordService:
                     timeout=6.5,
                     phrase_time_limit=12.0
                 )
-                
+
             followup_text = self._transcribe_audio(followup_audio)
             if followup_text:
                 # Clean any accidental repetition of wake phrase

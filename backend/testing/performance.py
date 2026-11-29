@@ -8,7 +8,7 @@ class PerformanceBenchmark:
     """Measures latency, boot time, and token throughput."""
     def __init__(self, base_runner: TestRunner):
         self.base_runner = base_runner
-        
+
     async def run_benchmark(self, suite: TestSuite) -> TestSuiteResult:
         app_logger.info("[PERFORMANCE] Running benchmarks...")
         start_time = time.time()

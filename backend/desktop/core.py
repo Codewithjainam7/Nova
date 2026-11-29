@@ -29,7 +29,7 @@ class DesktopManager:
         self.recovery = DesktopRecoveryManager()
         self.queue = DesktopActionQueue()
         self.state = DesktopStateManager()
-        
+
         # Initialize Controllers
         self.mouse = WindowsMouseController()
         self.keyboard = WindowsKeyboardController()
@@ -40,7 +40,7 @@ class DesktopManager:
         self.fs = WindowsFilesystemManager()
         self.process = WindowsProcessManager()
         self.intent = WindowsIntentManager()
-        
+
         # Wire Dispatcher
         registry = {
             "mouse": self.mouse,
@@ -64,30 +64,30 @@ class DesktopExecutor:
     async def execute(self, action: DesktopAction):
         start = time.time()
         DesktopLogger.log_action(action, "START")
-        
+
         # 1. Permission Check
         if not self.manager.permissions.check(action):
             self.metrics.failed_actions += 1
             raise PermissionError(f"Action {action.action_type} denied by permission level {self.manager.permissions.level}")
-            
+
         # 2. Dispatch with Retries and Verification
         max_retries = action.payload.get("retries", 3)
         attempt = 0
         success = False
         last_error = None
-        
+
         try:
             while attempt < max_retries and not success:
                 try:
                     success = await self.manager.dispatcher.dispatch(action)
-                    
+
                     # Vision/OCR Verification fallback if native hooks fail
                     if success and action.payload.get("verify_ocr"):
                         expected_text = action.payload.get("verify_ocr")
                         # Placeholder for actual Vision API call
                         app_logger.info(f"[OCR Verification] Verifying screen contains: {expected_text}")
                         # if expected_text not in ocr_result: raise VerificationError
-                        
+
                     if success:
                         DesktopLogger.log_action(action, "SUCCESS")
                         self.metrics.total_actions += 1
@@ -104,7 +104,7 @@ class DesktopExecutor:
                     else:
                         self.metrics.failed_actions += 1
                         raise RuntimeError(f"Desktop action failed after {max_retries} attempts. Last error: {e}")
-                        
+
         finally:
             elapsed = (time.time() - start) * 1000
             # Basic metric routing based on type

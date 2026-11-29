@@ -9,7 +9,7 @@ class PromptAssembler:
     """Actually constructs the output object."""
     def assemble(self, template: PromptTemplate, rendered: str, request: PromptRequest, estimated_tokens: int) -> PromptOutput:
         checksum = hashlib.sha256(rendered.encode()).hexdigest()
-        
+
         return PromptOutput(
             prompt_version=template.version,
             prompt_type=request.prompt_type,

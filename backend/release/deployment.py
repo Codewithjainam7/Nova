@@ -8,7 +8,7 @@ class AutoUpdater:
         app_logger.info(f"[AUTO UPDATE] Checking for updates (current: {current_version})")
         await asyncio.sleep(0.02)
         return False # No updates available in this mock
-        
+
     async def rollback(self):
         app_logger.warning("[AUTO UPDATE] Rolling back to previous stable snapshot")
         await asyncio.sleep(0.05)

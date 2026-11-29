@@ -28,7 +28,7 @@ export const MemoryExplorer: React.FC<MemoryExplorerProps> = ({ isOpen, onClose 
             onClick={onClose}
             className="absolute inset-0 bg-black/60 backdrop-blur-sm"
           />
-          
+
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 20 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -45,7 +45,7 @@ export const MemoryExplorer: React.FC<MemoryExplorerProps> = ({ isOpen, onClose 
                   <p className="text-sm text-white/50">Manage long-term knowledge and contextual facts.</p>
                 </div>
               </div>
-              <button 
+              <button
                 onClick={onClose}
                 className="p-2 text-white/50 hover:text-white bg-black/20 hover:bg-black/40 rounded-full transition-colors"
               >
@@ -56,8 +56,8 @@ export const MemoryExplorer: React.FC<MemoryExplorerProps> = ({ isOpen, onClose 
             <div className="p-6">
               <div className="relative mb-6">
                 <Search className="absolute left-4 top-1/2 transform -translate-y-1/2 w-5 h-5 text-white/30" />
-                <input 
-                  type="text" 
+                <input
+                  type="text"
                   placeholder="Search SQLite or ChromaDB..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}

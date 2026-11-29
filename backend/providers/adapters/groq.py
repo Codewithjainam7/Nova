@@ -15,7 +15,7 @@ class GroqProvider(ProviderInterface):
     @property
     def provider_type(self) -> ProviderType:
         return ProviderType.GROQ
-        
+
     async def check_health(self) -> bool:
         return True
 
@@ -25,7 +25,7 @@ class GroqProvider(ProviderInterface):
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         messages = self._convert_messages(request.messages)
         model_name = request.model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-20b")
-        
+
         # Ensure json directive if json_mode requested
         if getattr(request, "json_mode", False):
             has_json = any("json" in str(m.get("content", "")).lower() for m in messages)
@@ -40,10 +40,10 @@ class GroqProvider(ProviderInterface):
             "max_tokens": max_tokens,
             "stream": False
         }
-        
+
         if getattr(request, "json_mode", False):
             kwargs["response_format"] = {"type": "json_object"}
-            
+
         try:
             response = await self.client.chat.completions.create(**kwargs)
         except Exception as e:
@@ -52,13 +52,13 @@ class GroqProvider(ProviderInterface):
                 response = await self.client.chat.completions.create(**kwargs)
             else:
                 raise e
-        
+
         usage = UsageMetrics()
         if response.usage:
             usage.prompt_tokens = response.usage.prompt_tokens
             usage.completion_tokens = response.usage.completion_tokens
             usage.total_tokens = response.usage.total_tokens
-            
+
         return GenerationResponse(
             content=response.choices[0].message.content or "",
             usage=usage,
@@ -69,7 +69,7 @@ class GroqProvider(ProviderInterface):
     async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamingToken, None]:
         messages = self._convert_messages(request.messages)
         model_name = request.model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-20b")
-        
+
         stream = await self.client.chat.completions.create(
             messages=messages,
             model=model_name,
@@ -77,12 +77,12 @@ class GroqProvider(ProviderInterface):
             max_tokens=request.max_tokens,
             stream=True
         )
-        
+
         async for chunk in stream:
             content = chunk.choices[0].delta.content or ""
             # Groq returns usage in a special chunk or we can just omit it if not available
             is_final = chunk.choices[0].finish_reason is not None
-            
+
             yield StreamingToken(
                 token=content,
                 is_final=is_final,

@@ -12,7 +12,7 @@ from backend.core.logger import app_logger
 async def run_autonomous_verification():
     print("=== Phase 9: Real End-to-End Autonomous Tests ===\n")
     bootstrap_di()
-    
+
     from backend.providers.core import AIProviderManager
     provider_manager = di_container.resolve(AIProviderManager)
     provider_manager.bootstrap()
@@ -32,9 +32,9 @@ async def run_autonomous_verification():
     for i, intent in enumerate(workflows, 1):
         print(f"\n--- Running Autonomous Workflow {i}: '{intent}' ---")
         req = KernelRequest(user_input=intent)
-        
+
         resp = await kernel.dispatch(req)
-        
+
         if resp.status == KernelState.COMPLETED:
             print(f"[SUCCESS] Workflow {i}")
             print(f"Response: {resp.content}\n")
@@ -45,7 +45,7 @@ async def run_autonomous_verification():
 
     print("=== AUTONOMOUS E2E VERIFICATION COMPLETE ===")
     print(f"Success Rate: {success_count}/{len(workflows)}")
-    
+
     if success_count == len(workflows):
         await kernel.shutdown()
         sys.exit(0)

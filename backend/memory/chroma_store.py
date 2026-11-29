@@ -20,12 +20,12 @@ class ChromaVectorStore:
             self.persist_directory = persist_directory
         os.makedirs(self.persist_directory, exist_ok=True)
         self._fallback_store: Dict[str, MemoryItem] = {}
-        
+
         if chromadb is None:
             self.client = None
             self.collection = None
             return
-            
+
         try:
             self.client = chromadb.PersistentClient(path=self.persist_directory)
             self.collection = self.client.get_or_create_collection(
@@ -55,11 +55,11 @@ class ChromaVectorStore:
         if not self.collection:
             self._fallback_store[item.memory_id] = item
             return
-            
+
         if not item.embedding:
             app_logger.warning(f"Cannot add memory {item.memory_id} to ChromaDB without an embedding.")
             return
-            
+
         self.collection.add(
             ids=[item.memory_id],
             embeddings=[item.embedding],
@@ -73,7 +73,7 @@ class ChromaVectorStore:
             if item:
                 return {"id": item.memory_id, "document": item.content, "metadata": self._format_metadata(item)}
             return None
-            
+
         results = self.collection.get(ids=[memory_id])
         if results and results["ids"]:
             return {
@@ -87,10 +87,10 @@ class ChromaVectorStore:
         if not self.collection:
             self._fallback_store[item.memory_id] = item
             return
-            
+
         if not item.embedding:
             return
-            
+
         self.collection.update(
             ids=[item.memory_id],
             embeddings=[item.embedding],
@@ -107,14 +107,14 @@ class ChromaVectorStore:
     async def search(self, query: MemoryQuery, query_embedding: List[float]) -> List[str]:
         if not self.collection:
             return list(self._fallback_store.keys())[:query.top_k]
-            
+
         where_filter = {}
         if query.memory_types:
             if len(query.memory_types) == 1:
                 where_filter = {"memory_type": query.memory_types[0].value}
             else:
                 where_filter = {"$or": [{"memory_type": t.value} for t in query.memory_types]}
-        
+
         for k, v in query.metadata_filter.items():
             if isinstance(v, (str, int, float)):
                 where_filter[f"meta_{k}"] = v
@@ -123,12 +123,12 @@ class ChromaVectorStore:
             "query_embeddings": [query_embedding],
             "n_results": query.top_k,
         }
-        
+
         if where_filter:
             kwargs["where"] = where_filter
-        
+
         results = self.collection.query(**kwargs)
-        
+
         matched_ids = []
         if results and results["ids"]:
             for id_list, distance_list in zip(results["ids"], results["distances"]):
@@ -137,5 +137,5 @@ class ChromaVectorStore:
                     similarity = 1.0 - distance
                     if similarity >= query.min_similarity:
                         matched_ids.append(mem_id)
-                        
+
         return matched_ids

@@ -103,10 +103,10 @@ class FileExplorerController(AppController):
         _ensure_desktop()
         target = folder_path.strip().lower()
         resolved_path = self.KNOWN_FOLDERS.get(target, folder_path.strip())
-        
+
         if not os.path.exists(resolved_path):
             app_logger.warning(f"Path does not exist: {resolved_path}, attempting to open raw query")
-            
+
         try:
             os.startfile(resolved_path)
             time.sleep(1)
@@ -170,14 +170,14 @@ class FileExplorerController(AppController):
         """
         self.last_result = None
         folder_path = self._resolve_target_folder(folder_target)
-        
+
         if not os.path.exists(folder_path):
             self.last_result = f"Error: Folder '{folder_path}' does not exist."
             app_logger.error(self.last_result)
             return False
 
         app_logger.info(f"[FileExplorer] Starting organization of: {folder_path}")
-        
+
         # Inverted mapping: extension -> Category
         ext_to_cat: Dict[str, str] = {}
         for cat, exts in self.CATEGORIES.items():
@@ -198,17 +198,17 @@ class FileExplorerController(AppController):
             return False
 
         is_screenshot_folder = (
-            "screenshot" in folder_path.lower() or 
+            "screenshot" in folder_path.lower() or
             (folder_target is not None and "screenshot" in folder_target.lower())
         )
 
         for item in entries:
             src = os.path.join(folder_path, item)
-            
+
             # Skip if it is already a directory
             if os.path.isdir(src):
                 continue
-                
+
             # Skip system and hidden files
             if item.lower() in system_files or item.startswith("."):
                 continue
@@ -468,24 +468,24 @@ class FileExplorerController(AppController):
     def execute(self, intent: str, entity: Optional[str]) -> bool:
         _ensure_desktop()
         intent = intent.lower().strip()
-        
+
         if intent in ["organize", "organize_folder", "sort_folder", "clean_folder"]:
             return self.organize_folder(entity)
 
         elif intent in ["delete_files", "delete_file", "delete_screenshots", "remove_files", "clear_files", "delete", "remove"]:
             return self.delete_files(entity)
-            
+
         elif intent in ["open_app", "launch"]:
             self.launch()
             return True
-            
+
         elif intent in ["open_folder", "navigate", "explore"] and entity:
             return self.open_folder(entity)
-            
+
         elif intent == "close_app":
             win = self._get_explorer_window()
             if win:
                 win.SendKeys("{Alt}{F4}")
                 return True
-                
+
         return False

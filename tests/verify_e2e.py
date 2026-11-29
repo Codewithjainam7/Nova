@@ -17,7 +17,7 @@ async def verify_e2e():
     print("=== STARTING FULL END-TO-END VERIFICATION ===")
     print("Bootstrapping DI Container...")
     bootstrap_di()
-    
+
     from backend.providers.core import AIProviderManager
     provider_manager = di_container.resolve(AIProviderManager)
     provider_manager.bootstrap()
@@ -28,7 +28,7 @@ async def verify_e2e():
     workflows = [
         {
             "name": "1. Voice Workflow (Speak: 'Open Google')",
-            "request": KernelRequest(user_input="", metadata={"is_voice": True, "audio_bytes": b'\x00' * 32000}), 
+            "request": KernelRequest(user_input="", metadata={"is_voice": True, "audio_bytes": b'\x00' * 32000}),
             "simulate_intent": "Open Google."
         },
         {
@@ -58,12 +58,12 @@ async def verify_e2e():
     for wf in workflows:
         print(f"\n--- Running: {wf['name']} ---")
         req = wf["request"]
-        
+
         # Inject voice intent if it's the voice test to avoid needing real mic input to match plan
         if "simulate_intent" in wf:
             # We bypass the actual STT block since it's dummy bytes, just set intent manually
             req.user_input = wf["simulate_intent"]
-            
+
         try:
             response = await kernel.dispatch(req)
             if response.status == KernelState.COMPLETED:
@@ -75,10 +75,10 @@ async def verify_e2e():
                 print(f"Error: {response.error}")
         except Exception as e:
             print(f"[FATAL] Exception in workflow: {str(e)}")
-            
+
     print("\n=== E2E VERIFICATION COMPLETE ===")
     print(f"Success Rate: {success_count}/{len(workflows)}")
-    
+
     await kernel.shutdown()
 
 if __name__ == "__main__":

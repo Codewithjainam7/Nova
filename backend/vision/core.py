@@ -15,10 +15,10 @@ class VisionCache:
     """Caches recent vision results for speed (e.g. static screen regions)."""
     def __init__(self):
         self._cache = {}
-        
+
     def get(self, key: str) -> Optional[VisionResult]:
         return self._cache.get(key)
-        
+
     def set(self, key: str, result: VisionResult):
         self._cache[key] = result
 
@@ -44,7 +44,7 @@ class VisionPipeline:
     def __init__(self):
         self.preprocessor = ImagePreprocessor()
         self.screen_analyzer = ScreenAnalyzer()
-        
+
     async def run_pipeline(self, raw_image: bytes) -> VisionResult:
         processed = await self.preprocessor.process_for_ocr(raw_image)
         result = await self.screen_analyzer.analyze_screen(processed)
@@ -68,24 +68,24 @@ class VisionExecutor:
     async def execute_full_screen(self, image_data: bytes) -> VisionResult:
         start = time.time()
         VisionLogger.log_analysis("FULL_SCREEN_ANALYSIS", "START")
-        
+
         if not self.manager.permissions.check(requires_desktop=True):
             self.metrics.failed_images += 1
             raise PermissionError(f"Desktop analysis denied by permission level {self.manager.permissions.level}")
-            
+
         try:
             # Simple caching simulation based on hash (just a mock for architecture)
             cache_key = str(hash(image_data))
             cached = self.manager.cache.get(cache_key)
             if cached:
                 return cached
-                
+
             result = await self.manager.pipeline.run_pipeline(image_data)
             self.manager.cache.set(cache_key, result)
-            
+
             VisionLogger.log_analysis("FULL_SCREEN_ANALYSIS", "SUCCESS")
             self.metrics.total_images_processed += 1
-            
+
             elapsed = (time.time() - start) * 1000
             self._update_metric("avg_total_latency_ms", elapsed)
             return result
@@ -97,11 +97,11 @@ class VisionExecutor:
     async def execute_ocr_only(self, image_data: bytes) -> VisionResult:
         start = time.time()
         VisionLogger.log_analysis("OCR_ONLY", "START")
-        
+
         try:
             result = await self.manager.ocr.extract(image_data)
             self.metrics.total_images_processed += 1
-            
+
             elapsed = (time.time() - start) * 1000
             self._update_metric("avg_ocr_latency_ms", elapsed)
             return result
@@ -129,7 +129,7 @@ class VisionEngine:
     async def analyze_screen(self, image_data: bytes) -> VisionResult:
         """Fully analyzes a screenshot (OCR + Objects + UI Layout)."""
         return await self.executor.execute_full_screen(image_data)
-        
+
     async def extract_text(self, image_data: bytes) -> VisionResult:
         """Performs only OCR on an image region."""
         return await self.executor.execute_ocr_only(image_data)

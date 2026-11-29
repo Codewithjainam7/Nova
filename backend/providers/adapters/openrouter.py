@@ -43,7 +43,7 @@ class OpenRouterProvider(ProviderInterface):
         for msg in messages:
             role = msg.role.value if hasattr(msg.role, "value") else str(msg.role)
             images = getattr(msg, "images", None)
-            
+
             if images:
                 content_parts = [{"type": "text", "text": msg.content}]
                 for img in images:

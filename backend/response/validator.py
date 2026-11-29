@@ -16,9 +16,9 @@ class ResponseValidator:
             if self.policy.require_json_success and "parsed_json" not in metadata:
                 app_logger.error("Response validation failed: Expected valid JSON, but parsing failed.")
                 return False
-                
+
         if not parsed_content:
             app_logger.error("Response validation failed: Content is empty.")
             return False
-            
+
         return True

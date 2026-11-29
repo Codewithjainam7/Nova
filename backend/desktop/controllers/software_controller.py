@@ -106,7 +106,7 @@ class SoftwareInstallerController(AppController):
     def execute(self, intent: str, entity: Optional[str]) -> bool:
         app_logger.info(f"SoftwareInstallerController executing intent='{intent}' entity='{entity}'")
         self.last_output = None
-        
+
         info = self._resolve_software(entity or intent)
         if not info:
             # Fallback: Treat entity as direct name
@@ -125,7 +125,7 @@ class SoftwareInstallerController(AppController):
         url = info["url"]
 
         has_winget = bool(shutil.which("winget"))
-        
+
         # 1. Trigger winget background installation if winget is available
         if has_winget and winget_id:
             def _run_installer():

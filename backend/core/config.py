@@ -10,15 +10,15 @@ class AppConfig(BaseSettings):
     """
     environment: str = Field(default="development", alias="NOVA_ENVIRONMENT")
     debug: bool = Field(default=True, alias="NOVA_DEBUG")
-    
+
     port: int = Field(default=8000, alias="PORT")
     host: str = Field(default="127.0.0.1", alias="HOST")
-    
+
     database_url: str = Field(default="sqlite:///./nova.db", alias="DATABASE_URL")
-    
+
     gemini_api_key: Optional[str] = Field(default=None, alias="GEMINI_API_KEY")
     openai_api_key: Optional[str] = Field(default=None, alias="OPENAI_API_KEY")
-    
+
     playwright_headless: bool = Field(default=True, alias="PLAYWRIGHT_HEADLESS")
 
     model_config = SettingsConfigDict(

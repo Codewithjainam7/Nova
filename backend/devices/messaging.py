@@ -45,7 +45,7 @@ class MessagingHub:
         using ADA's AI provider. Falls back to deterministic heuristics if AI is offline.
         """
         self._ensure_provider()
-        
+
         prompt = (
             f"You are ADA, the personal AI assistant for Jainam.\n"
             f"An incoming {platform.upper()} message has arrived from '{sender}':\n"

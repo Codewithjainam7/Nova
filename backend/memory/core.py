@@ -20,11 +20,11 @@ class MemoryManager:
         self.store = store
         self.cache = cache
         self.embedder = embedder
-        
+
     async def store_memory(self, item: MemoryItem):
         # Generate embedding
         item.embedding = await self.embedder.embed(item.content)
-        
+
         # Save to DB and Cache
         await self.store.add(item)
         self.cache.set(item)
@@ -34,7 +34,7 @@ class MemoryManager:
         cached = self.cache.get(memory_id)
         if cached:
             return cached
-            
+
         item = await self.store.get(memory_id)
         if item:
             self.cache.set(item)
@@ -57,15 +57,15 @@ class MemoryEngine:
     def __init__(self):
         self.policy = MemoryPolicy()
         self.metrics = MemoryMetrics()
-        
+
         self.store = MemoryStore()
         self.cache = MemoryCache()
         self.embedder = MemoryEmbedder()
         self.ranker = MemoryRanker()
-        
+
         self.manager = MemoryManager(self.store, self.cache, self.embedder)
         self.retriever = MemoryRetriever(self.store, self.cache, self.embedder, self.ranker)
-        
+
         self.summarizer = MemorySummarizer()
         self.consolidator = MemoryConsolidator(self.store, self.summarizer)
         self.cleaner = MemoryCleaner(self.store, self.cache, self.policy)

@@ -30,11 +30,11 @@ class WindowCaptureManager:
         if not windows:
             app_logger.error(f"No window found with title '{window_title}'")
             return None
-            
+
         win = windows[0]
         if win.isMinimized:
             app_logger.warning(f"Window '{window_title}' is minimized.")
-            
+
         with mss.mss() as sct:
             monitor = {
                 "top": win.top,

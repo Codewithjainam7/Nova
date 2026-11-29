@@ -15,7 +15,7 @@ class SettingsController(AppController):
     """Dedicated controller for Windows Settings.
     Handles instant deep navigation across all Windows Settings pages and UWP controls.
     """
-    
+
     TAB_MAP = {
         "update": "ms-settings:windowsupdate",
         "updates": "ms-settings:windowsupdate",
@@ -95,20 +95,20 @@ class SettingsController(AppController):
     def execute(self, intent: str, entity: Optional[str]) -> bool:
         try:
             app_logger.info(f"SettingsController.execute: intent='{intent}', entity='{entity}'")
-            
+
             if intent in ["open_app", "launch"]:
                 target_uri = "ms-settings:"
                 if entity:
                     target_uri = self._resolve_uri(entity)
                 self.launch(target_uri)
                 return True
-                
+
             elif intent in ["navigate_to_tab", "navigate", "open_tab", "go_to_tab"]:
                 target_uri = self._resolve_uri(entity or "")
                 app_logger.info(f"Navigating to Settings tab '{entity}' via URI: {target_uri}")
                 self.launch(target_uri)
                 time.sleep(1.5)
-                
+
                 # If they navigated to update, trigger update check if requested
                 if "update" in (entity or "").lower() or "check" in (entity or "").lower():
                     try:
@@ -151,7 +151,7 @@ class SettingsController(AppController):
                 return True
 
             return False
-            
+
         except Exception as e:
             app_logger.error(f"SettingsController execute failed: {e}\n{traceback.format_exc()}")
             return False

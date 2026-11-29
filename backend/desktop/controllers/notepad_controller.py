@@ -81,16 +81,16 @@ class NotepadController(AppController):
         win = self._get_notepad_window()
         if not win:
             raise RuntimeError("Notepad window is not open.")
-            
+
         win.SetActive()
         time.sleep(0.2)
         editor = self._get_editor_control(win)
         if not editor:
             raise RuntimeError("Could not find text editor control in Notepad.")
-            
+
         editor.SetFocus()
         time.sleep(0.1)
-        
+
         # Try setting value directly via ValuePattern first
         try:
             pattern = editor.GetValuePattern()
@@ -104,12 +104,12 @@ class NotepadController(AppController):
             return True
         except Exception:
             pass
-            
+
         # Fallback to keystroke injection
         if not append:
             auto.SendKeys("{Ctrl}a{Delete}")
             time.sleep(0.1)
-            
+
         # Send text in chunks for stability
         auto.SendKeys(text)
         self.last_content = text
@@ -123,14 +123,14 @@ class NotepadController(AppController):
         editor = self._get_editor_control(win)
         if not editor:
             return ""
-            
+
         try:
             val = editor.GetValuePattern().Value
             self.last_content = val
             return val
         except Exception:
             pass
-            
+
         val = editor.Name or ""
         self.last_content = val
         return val
@@ -140,12 +140,12 @@ class NotepadController(AppController):
         win = self._get_notepad_window()
         if not win:
             return False
-            
+
         win.SetActive()
         time.sleep(0.2)
         win.SendKeys("{Ctrl}s")
         time.sleep(0.8)
-        
+
         # Look for Save As dialog
         save_dlg = win.WindowControl(searchDepth=3, Name="Save as") or auto.WindowControl(searchDepth=2, Name="Save as")
         if save_dlg.Exists(2, 1):
@@ -154,7 +154,7 @@ class NotepadController(AppController):
                 file_name_edit.SendKeys(f"{{Ctrl}}a{file_path}{{ENTER}}")
                 time.sleep(0.5)
                 return True
-                
+
         return False
 
     def execute(self, intent: str, entity: Optional[str]) -> bool:
@@ -166,30 +166,30 @@ class NotepadController(AppController):
             win = self._get_notepad_window()
 
         intent = intent.lower().strip()
-        
+
         if intent in ["open_app", "launch"]:
             if win:
                 win.SetActive()
             return True
-            
+
         elif intent in ["write_note", "type_text", "write", "note", "type"] and entity:
             return self.write_text(entity)
-            
+
         elif intent in ["append_note", "append"] and entity:
             return self.write_text(entity, append=True)
-            
+
         elif intent in ["read_text", "read", "get_text"]:
             res = self.read_text()
             return bool(res)
-            
+
         elif intent in ["save_file", "save"] and entity:
             return self.save_file(entity)
-            
+
         elif intent in ["clear", "delete_all"]:
             editor = self._get_editor_control(win)
             if editor:
                 editor.SetFocus()
                 auto.SendKeys("{Ctrl}a{Delete}")
                 return True
-                
+
         return False

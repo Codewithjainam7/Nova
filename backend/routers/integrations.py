@@ -28,12 +28,12 @@ async def get_integrations():
     for key, meta in API_REGISTRY.items():
         auth = api_manager.authenticate(key)
         connected = auth is not None
-        
+
         token_expiry = None
         # Could parse DB explicitly for expiry if needed, but for UI representation:
         if connected and meta.auth_method == AuthMethod.OAUTH2:
             token_expiry = "Valid" # Mocked for now
-            
+
         result.append(IntegrationStatus(
             id=key,
             name=meta.service_name,
@@ -50,16 +50,16 @@ async def connect_integration(service_id: str, req: ConnectRequest):
     meta = API_REGISTRY.get(service_id)
     if not meta:
         raise HTTPException(status_code=404, detail="Service not found")
-        
+
     if meta.auth_method == AuthMethod.OAUTH2:
         # In real life, build Google/Spotify auth URL with client ID from env
         auth_url = f"http://localhost:8000/auth/{service_id}/callback?code=mock_oauth_code"
         return {"status": "redirect", "url": auth_url}
-        
+
     elif meta.auth_method == AuthMethod.API_KEY:
         if not req.api_key:
             raise HTTPException(status_code=400, detail="api_key required")
-        
+
         success = api_manager.connect(service_id, api_key=req.api_key)
         if success:
             return {"status": "success", "message": f"{meta.service_name} connected"}
@@ -77,11 +77,11 @@ async def test_integration(service_id: str):
     meta = API_REGISTRY.get(service_id)
     if not meta:
         raise HTTPException(status_code=404, detail="Service not found")
-        
+
     auth = api_manager.authenticate(service_id)
     if not auth:
         return {"status": "fail", "message": "Not authenticated"}
-        
+
     # In a full implementation, we'd dynamically import the provider and call verify.
     # We will mock the test success here for safety.
     app_logger.info(f"Testing connection for {service_id}")

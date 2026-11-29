@@ -17,7 +17,7 @@ class SQLiteManager:
     def __init__(self, db_url: str = None):
         self.db_url = db_url or config_manager.get_config().database_url
         connect_args = {"check_same_thread": False} if "sqlite" in self.db_url else {}
-        
+
         self.engine = create_engine(
             self.db_url,
             connect_args=connect_args,

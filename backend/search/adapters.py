@@ -56,10 +56,10 @@ class LocalSearchAdapter:
 class SearchProviderRegistry:
     def __init__(self):
         self._providers = {}
-        
+
     def register(self, provider_type: SearchProviderType, adapter):
         self._providers[provider_type] = adapter
-        
+
     def get(self, provider_type: SearchProviderType):
         return self._providers.get(provider_type)
 

@@ -10,7 +10,7 @@ def setup_router() -> AgentRouter:
     health_monitor = AgentHealthMonitor(registry)
     availability_tracker = AgentAvailabilityTracker(registry)
     policy = AgentSelectionPolicy(registry)
-    
+
     # Register default agents
     for name in DEFAULT_AGENTS:
         priority = 2 if name == "DesktopAgent" else 1
@@ -23,7 +23,7 @@ def setup_router() -> AgentRouter:
             is_available=True
         )
         registry.register(agent)
-        
+
     return AgentRouter(registry, policy, health_monitor, availability_tracker)
 
 def test_agent_registration():
@@ -45,16 +45,16 @@ def test_routing_basic():
 
 def test_fallback_routing():
     router = setup_router()
-    
+
     # Make DesktopAgent busy
     router.availability_tracker.mark_busy("desktopagent")
-    
+
     context = RoutingContext(
         task_id="task_2",
         task_description="Open calculator",
         required_agents=["DesktopAgent", "BrowserAgent"]
     )
-    
+
     result = router.route_task(context)
     # Should fallback to BrowserAgent because DesktopAgent is busy
     assert result.agent_name == "BrowserAgent"
@@ -62,16 +62,16 @@ def test_fallback_routing():
 
 def test_unhealthy_routing():
     router = setup_router()
-    
+
     # Make DesktopAgent offline
     router.health_monitor.update_health("desktopagent", AgentHealthStatus.OFFLINE)
-    
+
     context = RoutingContext(
         task_id="task_3",
         task_description="Open calculator",
         required_agents=["DesktopAgent"]
     )
-    
+
     # Since only DesktopAgent was requested and it's offline, it should raise error
     with pytest.raises(ValueError):
         router.route_task(context)

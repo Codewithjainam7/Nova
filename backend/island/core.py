@@ -22,7 +22,7 @@ class IslandEventSubscriber:
     """Listens to Kernel events and routes them to the Island."""
     def __init__(self, manager: 'IslandManager'):
         self.manager = manager
-        
+
     async def handle_event(self, event: IslandEvent):
         IslandLogger.log_event(event)
         await self.manager.process_event(event)
@@ -39,10 +39,10 @@ class IslandManager:
     async def process_event(self, event: IslandEvent):
         # Update logical state
         self.state_manager.update(event.state)
-        
+
         # Trigger UI Render
         await self.renderer.render_state(event.state, event.payload)
-        
+
         # Check for error notifications
         if event.state == IslandStateType.ERROR:
             msg = event.payload.get("error_msg", "An unknown error occurred.")
@@ -61,13 +61,13 @@ class DynamicIsland:
     async def dispatch_kernel_event(self, event: IslandEvent):
         """Called by the Event Bus to push state to the UI."""
         start = time.time()
-        
+
         await self.subscriber.handle_event(event)
-        
+
         self.metrics.total_events_processed += 1
         elapsed = (time.time() - start) * 1000
         self._update_metric("avg_render_latency_ms", elapsed)
-        
+
     async def dispatch_user_interaction(self, action: str, payload: dict):
         """Called when User clicks/drags the Island."""
         await self.manager.interaction.handle_interaction(action, payload)

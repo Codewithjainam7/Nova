@@ -33,16 +33,16 @@ class ImageNormalizer:
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
         if img is None:
             return image_data
-            
+
         # Convert to grayscale
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        
+
         # Apply adaptive thresholding to handle different lighting/backgrounds
         # OCR performs best on binary images (black text on white background)
         binary = cv2.adaptiveThreshold(
             gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 11, 2
         )
-        
+
         _, buf = cv2.imencode('.png', binary)
         return buf.tobytes()
 
@@ -53,13 +53,13 @@ class ImageAnnotator:
         img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
         if img is None:
             return image_data
-            
+
         for box in boxes:
             cv2.rectangle(img, (box.x, box.y), (box.x + box.width, box.y + box.height), (0, 255, 0), 2)
             if box.text_content:
-                cv2.putText(img, box.text_content[:10], (box.x, box.y - 5), 
+                cv2.putText(img, box.text_content[:10], (box.x, box.y - 5),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-                            
+
         _, buf = cv2.imencode('.png', img)
         return buf.tobytes()
 
@@ -74,7 +74,7 @@ class ImagePreprocessor:
         self.cropper = ImageCropper()
         self.normalizer = ImageNormalizer()
         self.annotator = ImageAnnotator()
-        
+
     async def process_for_ocr(self, raw_image: bytes) -> bytes:
         app_logger.debug("Preprocessing image for OCR")
         # Run normalizer in a separate thread so we don't block the asyncio loop

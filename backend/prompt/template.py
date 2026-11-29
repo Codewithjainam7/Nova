@@ -53,10 +53,10 @@ class PromptTemplateLoader:
             content="Answer the user: {user_input}\nHistory:\n{history_text}",
             required_variables=["user_input", "history_text"]
         )
-        
+
         self.registry.version_manager.add_version(t1)
         self.registry.version_manager.add_version(t2)
-        
+
         self.registry.register(PromptType.PLANNING, "default_planning")
         self.registry.register(PromptType.CONVERSATION, "default_conversation")
         app_logger.info("Loaded default prompt templates.")

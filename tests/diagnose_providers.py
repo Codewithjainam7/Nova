@@ -9,28 +9,28 @@ import groq
 
 def verify_gemini():
     print("=== Gemini Diagnostics ===")
-    
+
     # 1. SDK version
     try:
         import importlib.metadata
         gemini_version = importlib.metadata.version('google-genai')
     except Exception:
         gemini_version = "unknown"
-        
+
     print(f"SDK Version: {gemini_version}")
-    
+
     api_key = os.environ.get("GEMINI_API_KEY", "")
     if not api_key:
         print("Loaded API key length: 0")
         print("Root cause: GEMINI_API_KEY not found in environment.")
         return
-        
+
     print(f"Loaded API key length: {len(api_key)}")
     print(f"Last 6 characters: {api_key[-6:] if len(api_key) >= 6 else api_key}")
-    
+
     model_name = os.environ.get("GEMINI_MODEL", "gemini-1.5-flash")
     print(f"Loaded model: {model_name}")
-    
+
     print("\nRunning request: 'Hello'")
     try:
         client = genai.Client(api_key=api_key)
@@ -51,27 +51,27 @@ def verify_gemini():
 
 def verify_groq():
     print("\n=== Groq Diagnostics ===")
-    
+
     try:
         import importlib.metadata
         groq_version = importlib.metadata.version('groq')
     except Exception:
         groq_version = groq.__version__ if hasattr(groq, '__version__') else "unknown"
-        
+
     print(f"SDK Version: {groq_version}")
-    
+
     api_key = os.environ.get("GROQ_API_KEY", "")
     if not api_key:
         print("Loaded API key length: 0")
         print("Root cause: GROQ_API_KEY not found in environment.")
         return
-        
+
     print(f"Loaded API key length: {len(api_key)}")
     print(f"Last 6 characters: {api_key[-6:] if len(api_key) >= 6 else api_key}")
-    
+
     model_name = os.environ.get("GROQ_MODEL", "llama3-8b-8192")
     print(f"Loaded model: {model_name}")
-    
+
     print("\nRunning request: 'Hello'")
     try:
         client = groq.Client(api_key=api_key)

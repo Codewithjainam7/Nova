@@ -40,7 +40,7 @@ class WindowInfo:
     process_id: int
     class_name: str
     is_active: bool
-    
+
     @classmethod
     def from_uiautomation_window(cls, window: Any, is_active: bool = False) -> 'WindowInfo':
         """Creates a WindowInfo from a uiautomation WindowControl."""

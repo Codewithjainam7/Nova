@@ -12,21 +12,21 @@ class StatefulActionSequencer:
     """
     Decomposes high-level intents into a sequence of atomic, stateful actions.
     """
-    
+
     @staticmethod
     def decompose_intent(app: str, intent: str, entity: str) -> List[ActionSequenceStep]:
         app_logger.info(f"Decomposing intent '{intent}' for '{app}' into atomic sequence.")
         steps = []
-        
+
         # 1. Launch
         steps.append(ActionSequenceStep("APP_LAUNCH", {"name": app}))
-        
+
         # 2. Wait / Verify
         steps.append(ActionSequenceStep("WAIT_READY", {"app": app, "timeout": 10}))
-        
+
         # 3. Focus
         steps.append(ActionSequenceStep("WINDOW_FOCUS", {"title": app}))
-        
+
         if intent == "play_media":
             if app.lower() == "spotify":
                 # Spotify specific atomic sequence
@@ -47,12 +47,12 @@ class StatefulActionSequencer:
                 steps.append(ActionSequenceStep("KEYBOARD_SHORTCUT", {"keys": ["enter"]}))
                 steps.append(ActionSequenceStep("WAIT", {"ms": 2000}))
                 steps.append(ActionSequenceStep("KEYBOARD_SHORTCUT", {"keys": ["tab", "tab", "enter"]}))
-                
+
         elif intent == "search" or intent == "write":
             steps.append(ActionSequenceStep("UI_SEARCH", {"query": entity}))
             steps.append(ActionSequenceStep("KEYBOARD_SHORTCUT", {"keys": ["enter"]}))
-            
+
         # 4. Final Verify
         steps.append(ActionSequenceStep("VERIFY_STATE", {"expected": "action_completed"}))
-        
+
         return steps

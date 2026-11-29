@@ -19,7 +19,7 @@ class SemanticVersion(BaseModel):
     minor: int
     patch: int
     build: str
-    
+
     def __str__(self):
         return f"{self.major}.{self.minor}.{self.patch}+{self.build}"
 

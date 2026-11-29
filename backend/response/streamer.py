@@ -16,5 +16,5 @@ class ResponseStreamer:
         except Exception as e:
             app_logger.error(f"Error during stream aggregation: {str(e)}")
             raise
-            
+
         return "".join(aggregated)

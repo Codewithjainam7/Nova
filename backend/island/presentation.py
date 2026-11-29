@@ -17,7 +17,7 @@ class IslandNotificationManager:
         app_logger.info(f"[ISLAND NOTIFICATION] {notification.type.name}: {notification.message}")
         self.active_notifications.append(notification)
         await asyncio.sleep(0.01)
-        
+
     def clear(self, notification_id: str):
         self.active_notifications = [n for n in self.active_notifications if n.notification_id != notification_id]
 
@@ -38,7 +38,7 @@ class IslandRenderer:
         if self.current_state != state:
             self.current_state = state
             app_logger.debug(f"[ISLAND RENDER] Transitioning to {state.name}")
-            
+
             # Map state to animation
             if state == IslandStateType.LISTENING:
                 await self.animator.animate(IslandAnimationType.GLOW, 500)

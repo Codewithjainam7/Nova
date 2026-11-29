@@ -63,7 +63,7 @@ class ResultVerification(VerificationStrategy):
                 failure_reason="Tool produced no output",
                 recovery_suggestion="Retry execution"
             )
-            
+
         return VerificationReport(
             execution_id=context.execution_id,
             task_id=context.task_id,

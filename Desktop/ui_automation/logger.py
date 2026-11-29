@@ -39,7 +39,7 @@ class UILogger:
             "error": str(error) if error else None
         }
         logger.info(json.dumps(log_entry))
-        
+
     @staticmethod
     def log_search(target_type, search_params, found):
         """Structured logging for searches."""
@@ -51,15 +51,15 @@ class UILogger:
             "found": found
         }
         logger.debug(json.dumps(log_entry))
-        
+
     @staticmethod
     def error(msg, exc_info=False):
         logger.error(msg, exc_info=exc_info)
-        
+
     @staticmethod
     def info(msg):
         logger.info(msg)
-        
+
     @staticmethod
     def debug(msg):
         logger.debug(msg)

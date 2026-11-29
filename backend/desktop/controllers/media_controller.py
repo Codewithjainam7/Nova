@@ -1,4 +1,4 @@
-"""
+r"""
 Media & Wallpaper Controller for ADA.
 Finds and downloads genuine high-resolution / 4K photos via silent backend search,
 saves wallpapers to D:\ADA_Wallpapers (or Downloads\ADA_Wallpapers fallback, never Pictures),

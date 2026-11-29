@@ -10,12 +10,12 @@ from backend.core.di import bootstrap_di
 
 async def main():
     bootstrap_di()
-    
+
     from backend.planner.core import PlannerCore
     from backend.core.di import di_container
-    
+
     planner = di_container.resolve(PlannerCore)
-    
+
     commands = [
         "Open Calculator",
         "Open Google",
@@ -25,7 +25,7 @@ async def main():
         "What is my favorite color",
         "Read text from my screen",
     ]
-    
+
     for cmd in commands:
         print(f"\n{'='*60}")
         print(f"COMMAND: {cmd}")

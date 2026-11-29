@@ -35,7 +35,7 @@ interface NovaState {
   isStreaming: boolean;
   workspaceData: any;
   activeHeadsUp: IncomingMessagePayload | null;
-  
+
   // Actions
   setActiveHeadsUp: (headsUp: IncomingMessagePayload | null) => void;
   addMessage: (msg: Message) => void;
@@ -57,13 +57,13 @@ export const useNovaStore = create<NovaState>((set) => ({
   isStreaming: false,
   workspaceData: null,
   activeHeadsUp: null,
-  
+
   setActiveHeadsUp: (headsUp) => set({ activeHeadsUp: headsUp }),
-  
+
   setWorkspaceData: (data) => set({ workspaceData: data }),
-  
+
   addMessage: (msg) => set((state) => ({ messages: [...state.messages, msg] })),
-  
+
   updateLastMessage: (content) => set((state) => {
     const msgs = [...state.messages];
     if (msgs.length > 0) {
@@ -71,7 +71,7 @@ export const useNovaStore = create<NovaState>((set) => ({
     }
     return { messages: msgs };
   }),
-  
+
   replaceLastMessage: (content) => set((state) => {
     const msgs = [...state.messages];
     if (msgs.length > 0) {
@@ -79,23 +79,23 @@ export const useNovaStore = create<NovaState>((set) => ({
     }
     return { messages: msgs };
   }),
-  
+
   addExecutionStep: (step) => set((state) => ({
     executionTimeline: [...state.executionTimeline, step]
   })),
-  
+
   updateExecutionStep: (id, status) => set((state) => ({
-    executionTimeline: state.executionTimeline.map(step => 
+    executionTimeline: state.executionTimeline.map(step =>
       step.id === id ? { ...step, status } : step
     )
   })),
-  
+
   clearExecutionTimeline: () => set({ executionTimeline: [] }),
-  
-  setIslandState: (state, message = '') => set({ 
-    islandState: state, 
-    islandMessage: message 
+
+  setIslandState: (state, message = '') => set({
+    islandState: state,
+    islandMessage: message
   }),
-  
+
   setStreaming: (streaming) => set({ isStreaming: streaming }),
 }));

@@ -34,10 +34,10 @@ class DependencyInjectionContainer:
         """Resolve a service dependency."""
         if interface in self._singletons:
             return self._singletons[interface]
-        
+
         if interface in self._factories:
             return self._factories[interface]()
-            
+
         # Return none instead of error for optional dependencies during bootstrap
         return None
 

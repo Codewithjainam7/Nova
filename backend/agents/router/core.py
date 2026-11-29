@@ -39,9 +39,9 @@ class AgentRouter:
 
     def route_task(self, context: RoutingContext) -> RoutingResult:
         self.metrics.total_routes += 1
-        
+
         candidates = self.policy.select_agent(context)
-        
+
         if not candidates:
             self.metrics.failed_routes += 1
             app_logger.error(f"No suitable agent found for task {context.task_id}")

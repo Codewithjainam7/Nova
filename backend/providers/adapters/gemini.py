@@ -17,7 +17,7 @@ class GeminiProvider(ProviderInterface):
     @property
     def provider_type(self) -> ProviderType:
         return ProviderType.GEMINI
-        
+
     async def check_health(self) -> bool:
         return True
 
@@ -33,7 +33,7 @@ class GeminiProvider(ProviderInterface):
                 if getattr(msg, "images", None):
                     for img_bytes in msg.images:
                         parts.append(types.Part.from_bytes(data=img_bytes, mime_type="image/png"))
-                
+
                 contents.append(
                     types.Content(
                         role="user" if msg.role.value == "user" else "model",
@@ -44,20 +44,20 @@ class GeminiProvider(ProviderInterface):
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         contents, system_instruction = self._convert_messages(request.messages)
-        
+
         config_kwargs = {
             "temperature": request.temperature,
             "max_output_tokens": request.max_tokens,
         }
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
-            
+
         if getattr(request, "json_mode", False):
             config_kwargs["response_mime_type"] = "application/json"
-            
+
         config = types.GenerateContentConfig(**config_kwargs)
-        
-        # We use asyncio.to_thread because the google.genai sdk is mostly sync, 
+
+        # We use asyncio.to_thread because the google.genai sdk is mostly sync,
         # but it supports async client. Let's use the async client if available or wrap it.
         # Actually, genai.Client provides aio support.
         response = await self.client.aio.models.generate_content(
@@ -65,13 +65,13 @@ class GeminiProvider(ProviderInterface):
             contents=contents,
             config=config
         )
-        
+
         usage = UsageMetrics()
         if hasattr(response, 'usage_metadata') and response.usage_metadata:
             usage.prompt_tokens = response.usage_metadata.prompt_token_count
             usage.completion_tokens = response.usage_metadata.candidates_token_count
             usage.total_tokens = response.usage_metadata.total_token_count
-            
+
         return GenerationResponse(
             content=response.text,
             usage=usage,
@@ -81,17 +81,17 @@ class GeminiProvider(ProviderInterface):
 
     async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamingToken, None]:
         contents, system_instruction = self._convert_messages(request.messages)
-        
+
         config_kwargs = {
             "temperature": request.temperature,
             "max_output_tokens": request.max_tokens,
         }
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
-            
+
         config = types.GenerateContentConfig(**config_kwargs)
         model_name = request.model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
-        
+
         async for chunk in await self.client.aio.models.generate_content_stream(
             model=model_name,
             contents=contents,
@@ -104,11 +104,11 @@ class GeminiProvider(ProviderInterface):
                     completion_tokens=chunk.usage_metadata.candidates_token_count,
                     total_tokens=chunk.usage_metadata.total_token_count
                 )
-            
+
             is_final = False # we determine final by catching the end of stream, or if usage is present
             if usage:
                 is_final = True
-                
+
             yield StreamingToken(
                 token=chunk.text,
                 is_final=is_final,

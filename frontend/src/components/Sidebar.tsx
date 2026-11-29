@@ -26,18 +26,18 @@ export const Sidebar: React.FC = () => {
             onClick={() => setActive(item.id)}
             className={clsx(
               "w-full aspect-square rounded-xl flex items-center justify-center transition-all duration-300 relative group",
-              active === item.id 
-                ? "bg-white/10 text-white" 
+              active === item.id
+                ? "bg-white/10 text-white"
                 : "text-white/40 hover:text-white/80 hover:bg-white/5"
             )}
           >
             {item.icon}
-            
+
             {/* Tooltip */}
             <div className="absolute left-full ml-4 px-2 py-1 bg-white/10 backdrop-blur-md rounded border border-white/10 text-xs font-medium text-white opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity whitespace-nowrap z-50">
               {item.label}
             </div>
-            
+
             {active === item.id && (
               <div className="absolute left-0 w-1 h-1/2 bg-blue-400 rounded-r-full" />
             )}

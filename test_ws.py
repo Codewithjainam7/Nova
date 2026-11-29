@@ -7,11 +7,11 @@ async def test_workspace():
     try:
         chat_ws = await websockets.connect('ws://127.0.0.1:8000/ws/chat')
         events_ws = await websockets.connect('ws://127.0.0.1:8000/ws/events')
-        
+
         # Send the query
         print("Sending query to chat...")
         await chat_ws.send(json.dumps({"content": "What is the latest news about the Iran war?", "conversation_id": "test1234"}))
-        
+
         # Listen on events for WORKSPACE_RENDER
         print("Listening for WORKSPACE_RENDER event...")
         while True:
@@ -26,7 +26,7 @@ async def test_workspace():
             except asyncio.TimeoutError:
                 print("Timeout waiting for event.")
                 break
-                
+
         await chat_ws.close()
         await events_ws.close()
     except Exception as e:

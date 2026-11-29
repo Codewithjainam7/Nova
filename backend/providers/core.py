@@ -50,7 +50,7 @@ class AIProviderManager:
             self.registry.register_provider(gemini_provider)
         except Exception as e:
             app_logger.warning(f"Failed to bootstrap Gemini: {e}")
-        
+
         # Configure multi-model fallback cascade: OpenRouter <-> Groq <-> Gemini
         self.fallback_manager.register_fallback(ProviderType.OPENROUTER, ProviderType.GROQ)
         self.fallback_manager.register_fallback(ProviderType.GROQ, ProviderType.GEMINI)
@@ -139,23 +139,23 @@ class AIProviderManager:
                 else:
                     app_logger.critical("All AI providers exhausted.")
                     raise RuntimeError("All AI providers failed.")
-                    
+
     async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamingToken, None]:
         """Streaming generation with failover."""
         provider = self.selector.select(request.provider_type)
-        
+
         try:
             self.metrics.requests_made += 1
             await self.rate_limiter.wait_if_needed(provider.provider_type)
             app_logger.debug(f"Streaming from provider {provider.provider_type.value}")
-            
+
             raw_stream = provider.generate_stream(request)
-            
+
             async for chunk in self.streaming_manager.process_stream(raw_stream, request.timeout):
                 if chunk.is_final and chunk.usage:
                     self.metrics.token_tracker.record_usage(provider.provider_type, chunk.usage)
                 yield chunk
-                
+
         except Exception as e:
             app_logger.error(f"Streaming failed on {provider.provider_type.value}: {str(e)}")
             # Fallback logic for streaming is complex (we can't just restart if partial data sent)

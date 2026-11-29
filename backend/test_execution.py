@@ -26,7 +26,7 @@ async def test_sequential_execution():
 
     manager = ExecutionManager(MockTaskExecutor(), RetryEngine(max_retries=1), TimeoutManager())
     report = await manager.execute_plan(plan)
-    
+
     assert report.state == ExecutionState.COMPLETED
     assert len(report.task_results) == 2
     assert report.task_results[0].task_id == "t1"
@@ -40,10 +40,10 @@ async def test_parallel_execution():
     t1 = Task(task_id="t1", description="Task 1")
     t2 = Task(task_id="t2", description="Task 2")
     plan = create_mock_plan([t1, t2])
-    
+
     manager = ExecutionManager(MockTaskExecutor(), RetryEngine(max_retries=1), TimeoutManager())
     report = await manager.execute_plan(plan)
-    
+
     assert report.state == ExecutionState.COMPLETED
     assert len(report.task_results) == 2
 
@@ -51,10 +51,10 @@ async def test_parallel_execution():
 async def test_retry_and_failure():
     t1 = Task(task_id="t1", description="Will FAIL")
     plan = create_mock_plan([t1])
-    
+
     manager = ExecutionManager(MockTaskExecutor(), RetryEngine(max_retries=2, backoff_factor=1.0), TimeoutManager())
     report = await manager.execute_plan(plan)
-    
+
     assert report.state == ExecutionState.FAILED
     assert report.total_retries == 1  # From metrics point of view
     assert len(report.failed_tasks) == 1

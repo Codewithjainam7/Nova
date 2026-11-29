@@ -52,6 +52,6 @@ class EmailProviderRegistry:
             "IMAP": IMAPAdapter(),
             "SMTP": SMTPAdapter(),
         }
-        
+
     def get(self, provider_type: str) -> BaseEmailAdapter:
         return self._providers.get(provider_type)

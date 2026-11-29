@@ -15,17 +15,17 @@ class ContextPipeline:
     async def build_context(self) -> ContextPackage:
         # 1. Collect
         items = await self.collector.collect_all()
-        
+
         # 2. Deduplicate & Filter
         items = self.filter.deduplicate(items)
         items = self.filter.filter_by_threshold(items)
-        
+
         # 3. Rank
         items = ContextRanker.rank(items)
-        
+
         # 4. Compress (enforce token limits)
         items = self.compressor.compress(items)
-        
+
         # 5. Assemble
         package = ContextAssembler.assemble(items)
         return package

@@ -19,29 +19,29 @@ def _ensure_default_desktop():
 
 class WindowManager:
     """Manages discovery and state of top-level windows."""
-    
+
     def __init__(self):
         # Ensure interactive desktop access
         _ensure_default_desktop()
         # Set global search timeout
         auto.uiautomation.SetGlobalSearchTimeout(1)
 
-    def find_window(self, title: str = None, partial_title: str = None, 
-                    process: str = None, class_name: str = None, 
+    def find_window(self, title: str = None, partial_title: str = None,
+                    process: str = None, class_name: str = None,
                     automation_id: str = None, timeout: float = 3.0) -> auto.WindowControl:
         """Finds a window based on search criteria."""
         _ensure_default_desktop()
         search_params = {
-            "title": title, "partial_title": partial_title, 
+            "title": title, "partial_title": partial_title,
             "process": process, "class_name": class_name, "automation_id": automation_id
         }
         UILogger.log_search("Window", search_params, False)
-        
+
         start_time = time.time()
         while (time.time() - start_time) < timeout:
             windows = self.list_windows()
             matches = []
-            
+
             for win in windows:
                 if title and win.Name != title:
                     continue
@@ -51,7 +51,7 @@ class WindowManager:
                     continue
                 if automation_id and win.AutomationId != automation_id:
                     continue
-                
+
                 # Check process name if provided
                 if process:
                     try:
@@ -60,9 +60,9 @@ class WindowManager:
                             continue
                     except Exception:
                         continue
-                
+
                 matches.append(win)
-                
+
             if len(matches) == 1:
                 UILogger.log_search("Window", search_params, True)
                 return matches[0]
@@ -70,7 +70,7 @@ class WindowManager:
                 # Return the first match rather than failing catastrophically
                 UILogger.log_search("Window", search_params, True)
                 return matches[0]
-                
+
             time.sleep(0.5)
 
         UILogger.error(f"Window not found: {search_params}")
@@ -118,7 +118,7 @@ class WindowManager:
             except:
                 UILogger.error("Failed to close window", exc_info=True)
                 return False
-                
+
     def get_active_window(self) -> Optional[auto.WindowControl]:
         """Returns the currently active window."""
         _ensure_default_desktop()

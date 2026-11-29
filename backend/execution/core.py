@@ -3,7 +3,7 @@ from datetime import datetime
 from typing import List, Optional, Any
 from backend.execution.schema import ExecutionState, TaskResult, ExecutionReport, ExecutionProgress
 from backend.execution.engines import (
-    ExecutionContext, ExecutionQueue, RetryEngine, 
+    ExecutionContext, ExecutionQueue, RetryEngine,
     TimeoutManager, CancellationManager, ProgressTracker, ExecutionMetrics
 )
 from backend.planner.schema import Plan, Task
@@ -45,28 +45,28 @@ class ExecutionManager:
         cancellation = CancellationManager()
         progress = ProgressTracker(context)
         metrics = ExecutionMetrics()
-        
+
         # Verify plan
         if not plan.tasks:
             app_logger.warning("Empty plan received")
             return self._build_report(context, metrics, ExecutionState.COMPLETED)
-        
+
         # Main execution loop
         try:
             while True:
                 cancellation.check()
-                
+
                 ready_tasks = queue.get_ready_tasks()
                 if not ready_tasks:
                     # Check if all completed or if there's a deadlock
                     if all(s in (ExecutionState.COMPLETED, ExecutionState.FAILED, ExecutionState.CANCELLED) for s in context.task_states.values()):
                         break
-                    
+
                     running = any(s == ExecutionState.RUNNING for s in context.task_states.values())
                     if not running:
                         metrics.add_warning("Deadlock detected in execution queue")
                         break
-                    
+
                     await asyncio.sleep(0.1)
                     continue
 
@@ -76,7 +76,7 @@ class ExecutionManager:
                 for task in ready_tasks:
                     queue.mark_state(task.task_id, ExecutionState.RUNNING)
                     tasks_to_run.append(self._execute_task_wrapper(task, context, queue, metrics, cancellation))
-                
+
                 if tasks_to_run:
                     await asyncio.gather(*tasks_to_run, return_exceptions=True)
 
@@ -87,7 +87,7 @@ class ExecutionManager:
                     queue.mark_state(tid, ExecutionState.CANCELLED)
                     context.task_results[tid] = TaskResult(task_id=tid, state=ExecutionState.CANCELLED)
             return self._build_report(context, metrics, ExecutionState.CANCELLED)
-            
+
         except Exception as e:
             app_logger.error(f"Execution failed with unexpected error: {e}")
             return self._build_report(context, metrics, ExecutionState.FAILED)
@@ -100,10 +100,10 @@ class ExecutionManager:
         return self._build_report(context, metrics, final_state)
 
     async def _execute_task_wrapper(
-        self, 
-        task: Task, 
-        context: ExecutionContext, 
-        queue: ExecutionQueue, 
+        self,
+        task: Task,
+        context: ExecutionContext,
+        queue: ExecutionQueue,
         metrics: ExecutionMetrics,
         cancellation: CancellationManager
     ):
@@ -114,19 +114,19 @@ class ExecutionManager:
             # Wrap execution with retry and timeout
             async def do_execute():
                 return await self.task_executor.execute_task(task)
-            
+
             result = await self.retry_engine.execute_with_retry(
-                task.task_id, 
+                task.task_id,
                 self.timeout_manager.execute_with_timeout,
-                task.task_id, 
+                task.task_id,
                 30.0, # 30s timeout per task
                 do_execute
             )
-            
+
             task_result.state = ExecutionState.COMPLETED
             task_result.result = result
             queue.mark_state(task.task_id, ExecutionState.COMPLETED)
-            
+
         except asyncio.CancelledError:
             task_result.state = ExecutionState.CANCELLED
             task_result.error = "Cancelled"
@@ -140,7 +140,7 @@ class ExecutionManager:
             task_result.error = str(e)
             metrics.add_retry() # It failed all retries
             queue.mark_state(task.task_id, ExecutionState.FAILED)
-            
+
         task_result.end_time = datetime.now()
         context.task_results[task.task_id] = task_result
 

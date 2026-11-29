@@ -36,7 +36,7 @@ def test_tool_removal():
     manager = ToolRegistryManager()
     t1 = create_mock_tool("t1")
     manager.register_tool(t1)
-    
+
     manager.remove_tool("t1")
     assert len(manager.registry.list_tools()) == 0
     assert len(manager.cache.get_by_category("Utility")) == 0

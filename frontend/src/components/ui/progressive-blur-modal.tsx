@@ -46,7 +46,7 @@ export const MusicPlayerUI: React.FC = () => {
 
     const contentRef = useRef<HTMLDivElement>(null);
     const songOpenRef = useRef<HTMLDivElement>(null);
-    
+
     const anyModalActive = isArtistModalActive || isSongModalActive;
 
     useEffect(() => {
@@ -119,7 +119,7 @@ export const MusicPlayerUI: React.FC = () => {
                             </div>
                         </div>
                     </div>
-                    
+
                     <div className={`song-modal ${isSongModalActive ? 'active' : ''}`} style={{top: `${songModalTop}px`, transform: songModalTransform}}>
                         <div className="song">
                             <p className="bold">American Requiem</p>

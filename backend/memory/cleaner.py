@@ -14,14 +14,14 @@ class MemoryCleaner:
         app_logger.info("Running memory cleanup routine.")
         all_items = self.store.get_all()
         now = datetime.now()
-        
+
         for item in all_items:
             # Check expiration
             if item.expires_at and now > item.expires_at:
                 await self.store.delete(item.memory_id)
                 self.cache.delete(item.memory_id)
                 app_logger.debug(f"Deleted expired memory: {item.memory_id}")
-            
+
             # Check importance retention
             elif item.importance < self.policy.importance_threshold:
                 # E.g. we might delete it if it's very old and unimportant

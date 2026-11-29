@@ -30,7 +30,7 @@ export const Integrations: React.FC = () => {
 
   useEffect(() => {
     fetchIntegrations();
-    
+
     // Poll for OAuth completion every 3s
     const interval = setInterval(fetchIntegrations, 3000);
     return () => clearInterval(interval);
@@ -39,8 +39,8 @@ export const Integrations: React.FC = () => {
   const handleConnect = async (int: Integration) => {
     if (int.type === 'oauth2') {
       try {
-        const res = await fetch(`http://localhost:8000/integrations/${int.id}/connect`, { 
-          method: 'POST', 
+        const res = await fetch(`http://localhost:8000/integrations/${int.id}/connect`, {
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
         });
@@ -84,7 +84,7 @@ export const Integrations: React.FC = () => {
       const res = await fetch(`http://localhost:8000/integrations/${id}/test`, { method: 'POST' });
       const data = await res.json();
       setIntegrations(prev => prev.map(i => i.id === id ? { ...i, testStatus: data.status } : i));
-    } catch (e) {
+    } catch {
       setIntegrations(prev => prev.map(i => i.id === id ? { ...i, testStatus: 'fail' } : i));
     }
   };
@@ -110,7 +110,7 @@ export const Integrations: React.FC = () => {
           <h2 className="text-2xl font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">API Integrations</h2>
           <p className="text-sm text-white/60 mt-1">Connect official APIs to allow ADA to execute tasks silently in the background.</p>
         </div>
-        <button 
+        <button
           onClick={testAll}
           className="flex items-center space-x-2 px-4 py-2 bg-purple-500/20 text-purple-400 rounded-lg hover:bg-purple-500/30 transition-all"
         >
@@ -121,7 +121,7 @@ export const Integrations: React.FC = () => {
 
       <div className="grid grid-cols-1 gap-4">
         {integrations.map((int) => (
-          <motion.div 
+          <motion.div
             key={int.id}
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -131,7 +131,7 @@ export const Integrations: React.FC = () => {
               <div className={`p-2 rounded-lg ${int.connected ? 'bg-green-500/20 text-green-400' : 'bg-white/10 text-white/40'}`}>
                 {int.type === 'oauth2' ? <Link size={20} /> : int.type === 'api_key' ? <Key size={20} /> : <CheckCircle2 size={20} />}
               </div>
-              
+
               <div>
                 <h3 className="font-semibold flex items-center space-x-2">
                   <span>{int.name}</span>
@@ -165,13 +165,13 @@ export const Integrations: React.FC = () => {
                   <Play size={16} />
                 </button>
               )}
-              
+
               {int.type !== 'none' && (
-                <button 
+                <button
                   onClick={() => int.connected ? handleDisconnect(int.id) : handleConnect(int)}
                   className={`px-4 py-2 rounded-lg text-sm font-medium transition-all ${
-                    int.connected 
-                      ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20' 
+                    int.connected
+                      ? 'bg-red-500/10 text-red-400 hover:bg-red-500/20'
                       : 'bg-blue-500 text-white hover:bg-blue-600'
                   }`}
                 >
@@ -190,4 +190,3 @@ export const Integrations: React.FC = () => {
     </div>
   );
 };
-

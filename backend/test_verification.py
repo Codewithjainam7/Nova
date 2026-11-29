@@ -22,7 +22,7 @@ async def test_verification_success():
         output_data={"result": "ok"},
         expected_state={"file_exists": "/tmp/test.txt"}
     )
-    
+
     report = await manager.verify_task(context)
     assert report.status == VerificationStatus.SUCCESS
 
@@ -38,7 +38,7 @@ async def test_verification_failure_retry():
         output_data={}, # Empty output
         retry_count=0
     )
-    
+
     report = await manager.verify_task(context)
     assert report.status == VerificationStatus.RETRY_REQUIRED
     assert "Retry" in report.recovery_suggestion
@@ -55,7 +55,7 @@ async def test_verification_max_retries():
         retry_count=3,
         max_retries=3
     )
-    
+
     report = await manager.verify_task(context)
     # Should skip pipeline and immediately fail due to max retries
     assert report.status == VerificationStatus.FAILED
@@ -67,7 +67,7 @@ async def test_verification_unknown_strategy():
     registry = VerificationRegistry()
     registry.register_strategy(ResultVerification())
     manager = VerificationManager(registry)
-    
+
     context = VerificationContext(
         execution_id="e4",
         task_id="t4",
@@ -75,7 +75,7 @@ async def test_verification_unknown_strategy():
         level=VerificationLevel.STANDARD, # Requires FilesystemVerification
         output_data={"result": "ok"}
     )
-    
+
     report = await manager.verify_task(context)
     # Should have UNKNOWN status because the strategy was missing
     assert report.status == VerificationStatus.UNKNOWN

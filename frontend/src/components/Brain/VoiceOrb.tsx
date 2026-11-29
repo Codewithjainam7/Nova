@@ -21,10 +21,10 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({ isListening, isProcessing, a
     // Inner arc reactor orb pulsing
     if (innerRef.current) {
       const baseScale = 0.28;
-      const pulse = isListening 
-        ? baseScale + amplitude * 0.25 
-        : isProcessing 
-          ? baseScale + Math.sin(time * 8) * 0.05 
+      const pulse = isListening
+        ? baseScale + amplitude * 0.25
+        : isProcessing
+          ? baseScale + Math.sin(time * 8) * 0.05
           : baseScale + Math.sin(time * 2.0) * 0.025;
       innerRef.current.scale.setScalar(pulse);
 
@@ -80,49 +80,49 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({ isListening, isProcessing, a
       {/* Wireframe crystalline plasma shell */}
       <mesh ref={wireCoreRef}>
         <icosahedronGeometry args={[1, 2]} />
-        <meshBasicMaterial 
-          color="#67e8f9" 
-          wireframe 
-          transparent 
-          opacity={0.35} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#67e8f9"
+          wireframe
+          transparent
+          opacity={0.35}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
 
       {/* Outer atmospheric aura */}
       <mesh ref={glowRef}>
         <sphereGeometry args={[1, 32, 32]} />
-        <meshBasicMaterial 
-          color="#22d3ee" 
-          transparent 
-          opacity={0.12} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#22d3ee"
+          transparent
+          opacity={0.12}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
 
       {/* Orbital Reactor Ring 1 */}
       <mesh ref={ringRef}>
         <torusGeometry args={[1, 0.006, 16, 100]} />
-        <meshBasicMaterial 
-          color="#38bdf8" 
-          transparent 
-          opacity={0.45} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#38bdf8"
+          transparent
+          opacity={0.45}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
 
       {/* Orbital Reactor Ring 2 */}
       <mesh ref={ring2Ref}>
         <torusGeometry args={[1, 0.005, 16, 100]} />
-        <meshBasicMaterial 
-          color="#818cf8" 
-          transparent 
-          opacity={0.35} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#818cf8"
+          transparent
+          opacity={0.35}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
     </group>

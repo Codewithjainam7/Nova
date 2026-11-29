@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Sparkles, Shield, Cpu, Volume2, CheckCircle2 } from 'lucide-react';
 
@@ -7,17 +7,19 @@ interface StartupOverlayProps {
   forceShow?: boolean;
 }
 
+const STARTUP_STEPS = [
+  { label: "QUANTUM KERNEL CORE", status: "INITIALIZED", icon: <Cpu className="w-3.5 h-3.5 text-cyan-400" /> },
+  { label: "DUAL-HEMISPHERE CORTEX", status: "SYNAPSED // 120B", icon: <Sparkles className="w-3.5 h-3.5 text-purple-400" /> },
+  { label: "ADA V2 STUDIO AUDIO (SONIA)", status: "ONLINE // 48kHz", icon: <Volume2 className="w-3.5 h-3.5 text-pink-400" /> },
+  { label: "MARK VII DISPATCH MATRIX", status: "ARMED // NOMINAL", icon: <Shield className="w-3.5 h-3.5 text-emerald-400" /> }
+];
+
 export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forceShow = false }) => {
   const [visible, setVisible] = useState(true);
   const [progress, setProgress] = useState(0);
   const [currentStep, setCurrentStep] = useState(0);
-
-  const steps = [
-    { label: "QUANTUM KERNEL CORE", status: "INITIALIZED", icon: <Cpu className="w-3.5 h-3.5 text-cyan-400" /> },
-    { label: "DUAL-HEMISPHERE CORTEX", status: "SYNAPSED // 120B", icon: <Sparkles className="w-3.5 h-3.5 text-purple-400" /> },
-    { label: "ADA V2 STUDIO AUDIO (SONIA)", status: "ONLINE // 48kHz", icon: <Volume2 className="w-3.5 h-3.5 text-pink-400" /> },
-    { label: "MARK VII DISPATCH MATRIX", status: "ARMED // NOMINAL", icon: <Shield className="w-3.5 h-3.5 text-emerald-400" /> }
-  ];
+  const onCompleteRef = useRef(onComplete);
+  onCompleteRef.current = onComplete;
 
   useEffect(() => {
     // Check if startup already played in this browser session (unless forced)
@@ -25,7 +27,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
       const alreadyPlayed = sessionStorage.getItem('ada_startup_played');
       if (alreadyPlayed) {
         setVisible(false);
-        onComplete?.();
+        onCompleteRef.current?.();
         return;
       }
     }
@@ -42,7 +44,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
 
     // Animate progress and step sequence
     const stepInterval = setInterval(() => {
-      setCurrentStep(prev => Math.min(prev + 1, steps.length - 1));
+      setCurrentStep(prev => Math.min(prev + 1, STARTUP_STEPS.length - 1));
     }, 420);
 
     const progressInterval = setInterval(() => {
@@ -58,7 +60,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
     // End startup sequence after 2.6 seconds
     const exitTimer = setTimeout(() => {
       setVisible(false);
-      onComplete?.();
+      onCompleteRef.current?.();
     }, 2600);
 
     return () => {
@@ -79,7 +81,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
         className="fixed inset-0 z-[200] bg-[#020409] flex flex-col items-center justify-center p-6 select-none overflow-hidden"
       >
         {/* Deep Space Radial Glow */}
-        <div 
+        <div
           className="absolute inset-0 pointer-events-none"
           style={{
             background: 'radial-gradient(circle at 50% 50%, rgba(10, 32, 64, 0.6) 0%, rgba(2, 6, 18, 0.95) 70%, #020409 100%)'
@@ -90,7 +92,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
         <div className="absolute inset-0 pointer-events-none bg-gradient-to-b from-transparent via-cyan-400/[0.06] to-transparent animate-scanline" />
 
         {/* Precision Targeting Corner Brackets */}
-        <motion.div 
+        <motion.div
           initial={{ scale: 0.8, opacity: 0 }}
           animate={{ scale: 1, opacity: 1 }}
           transition={{ duration: 0.6 }}
@@ -147,7 +149,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
 
           {/* Charging Progress Bar */}
           <div className="w-full bg-black/60 border border-cyan-500/40 rounded-full h-2 my-4 overflow-hidden p-0.5">
-            <motion.div 
+            <motion.div
               className="h-full bg-gradient-to-r from-cyan-500 via-blue-400 to-purple-400 rounded-full shadow-[0_0_10px_#22d3ee]"
               style={{ width: `${progress}%` }}
               transition={{ ease: "easeOut" }}
@@ -156,7 +158,7 @@ export const StartupOverlay: React.FC<StartupOverlayProps> = ({ onComplete, forc
 
           {/* System Diagnostic Sequence Ticker */}
           <div className="space-y-1.5 pt-2 font-mono text-[11px] text-left">
-            {steps.map((step, idx) => (
+            {STARTUP_STEPS.map((step, idx) => (
               <motion.div
                 key={step.label}
                 initial={{ opacity: 0, x: -10 }}

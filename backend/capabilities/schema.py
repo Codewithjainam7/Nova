@@ -17,7 +17,7 @@ class CapabilityContext(BaseModel):
     task_description: str
     required_capabilities: List[str] = []
     execution_constraints: Dict[str, Any] = {}
-    
+
 class CapabilityResolution(BaseModel):
     capability_id: str
     capability_name: str

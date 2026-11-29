@@ -8,19 +8,19 @@ async def run_e2e_tests():
     manager = DesktopManager(DesktopPermissionLevel.AUTOMATION)
     metrics = DesktopMetrics()
     executor = DesktopExecutor(manager, metrics)
-    
+
     print("=== Running End-to-End Automation Tests ===")
-    
+
     intents = [
         ("notepad", "write", "Hello this is a test from the new pipeline!"),
         ("spotify", "play_media", "safar"),
         ("chrome", "search", "https://github.com")
     ]
-    
+
     for app, intent, entity in intents:
         print(f"\n--- Testing {intent} on {app} ---")
         sequence = StatefulActionSequencer.decompose_intent(app, intent, entity)
-        
+
         for step in sequence:
             try:
                 action = DesktopAction(
@@ -31,7 +31,7 @@ async def run_e2e_tests():
             except Exception as e:
                 print(f"Failed at step {step.action_type}: {e}")
                 break
-                
+
     print("\n=== E2E Tests Completed ===")
 
 if __name__ == "__main__":

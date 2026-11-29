@@ -6,7 +6,7 @@ class VersionManager:
     """Handles SemVer parsing, git commit linking, and release notes."""
     def __init__(self):
         self.current_version = SemanticVersion(major=1, minor=0, patch=0, build="release")
-        
+
     def generate_release_notes(self) -> str:
         app_logger.info("[VERSIONING] Generating release notes from git commits...")
         return "NOVA v1.0.0 Release Notes\n- Initial Production Release."

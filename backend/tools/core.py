@@ -51,26 +51,26 @@ class ToolRegistryManager:
         if not self.validator.validate(tool):
             self.metrics.failed_validations += 1
             return False
-            
+
         # Check permissions
         if not self.permission_resolver.check_permissions(tool):
             self.metrics.failed_validations += 1
             return False
-            
+
         # Check dependencies
         if not self.dependency_resolver.resolve(tool):
             self.metrics.failed_validations += 1
             return False
-            
+
         # Register
         self.registry.register(tool)
-        
+
         # Lifecycle hook
         self.lifecycle.load_tool(tool)
-        
+
         # Update Cache
         self.cache.refresh()
-        
+
         self.metrics.total_tools_registered += 1
         ToolLogger.log_registration(tool)
         return True

@@ -18,16 +18,16 @@ class AgentSelectionPolicy:
             # Never choose an unhealthy agent
             if agent.health_status not in [AgentHealthStatus.HEALTHY, AgentHealthStatus.BUSY]:
                 continue
-            
+
             # Simple Capability Matcher (Heuristic for now)
             # In a real system, the Capability Resolver handles complex matching
             score = 0
             if any(req.lower() in agent.name.lower() or req.lower() in [s.lower() for s in agent.supported_tasks] for req in context.required_agents):
                 score += 10
-                
+
             if any(req.lower() in agent.name.lower() for req in context.required_tools):
                 score += 5
-                
+
             # If we requested specific agents and this isn't one of them, and score is 0, skip
             if context.required_agents and score == 0:
                 continue
@@ -36,7 +36,7 @@ class AgentSelectionPolicy:
 
         # Sort by score (descending), priority (descending), availability (True first)
         candidates.sort(key=lambda x: (x[0], x[1].priority, x[1].is_available), reverse=True)
-        
+
         sorted_agents = [agent for score, agent in candidates]
         app_logger.debug(f"Selection policy yielded {len(sorted_agents)} candidates for task {context.task_id}")
         return sorted_agents

@@ -23,7 +23,7 @@ class NovaKernel:
         self.event_bus = KernelEventBus()
         self.pipeline = KernelPipeline(self.event_bus)
         self.metrics = KernelMetrics()
-        
+
         self.active_sessions: Dict[str, KernelSession] = {}
         self._setup_internal_events()
 
@@ -47,11 +47,11 @@ class NovaKernel:
         """Safe shutdown sequence."""
         self.state_manager.transition_to(KernelState.SHUTDOWN)
         KernelLogger.log_lifecycle("Kernel shutting down...")
-        
+
         # Cancel all active sessions
         for session in self.active_sessions.values():
             session.cancel()
-            
+
         self.active_sessions.clear()
         KernelLogger.log_lifecycle("Kernel shutdown complete.")
 
@@ -65,7 +65,7 @@ class NovaKernel:
                 content="",
                 error="Kernel is not ready to accept requests."
             )
-            
+
         if len(self.active_sessions) >= self.config.max_concurrent_sessions:
              return KernelResponse(
                 request_id=request.request_id,
@@ -76,14 +76,14 @@ class NovaKernel:
             )
 
         self.metrics.total_requests += 1
-        
+
         # 1. Create Session
         session = KernelSession()
         self.active_sessions[session.session_id] = session
         self.metrics.active_sessions = len(self.active_sessions)
-        
+
         await self.event_bus.publish(KernelEventType.REQUEST_RECEIVED, request)
-        
+
         # 2. Execute Pipeline
         try:
             # We timeout the pipeline if it hangs
@@ -92,14 +92,14 @@ class NovaKernel:
                 self.pipeline.execute(session, request),
                 timeout=timeout
             )
-            
+
             if response.status == KernelState.ERROR:
                 self.metrics.failed_requests += 1
             else:
                 self.metrics.successful_requests += 1
-                
+
             return response
-            
+
         except asyncio.TimeoutError:
             self.metrics.failed_requests += 1
             session.update_state(KernelState.ERROR)

@@ -26,7 +26,7 @@ class ResponseManager:
         self.formatter = ResponseFormatter()
         self.assembler = ResponseAssembler()
         self.cache = ResponseCache()
-        
+
     def _generate_checksum(self, raw_content: str, request: ResponseInput) -> str:
         data = f"{request.provider}:{request.model}:{request.response_type}:{raw_content}"
         return hashlib.sha256(data.encode()).hexdigest()
@@ -40,24 +40,24 @@ class ResponseManager:
 
         # 1. Normalize
         normalized = self.normalizer.normalize(request.raw_content)
-        
+
         # 2. Parse (JSON, markdown extraction, etc)
         parsed_content, metadata = self.parser.parse(normalized, request.target_format)
-        
+
         # 3. Validate
         if not self.validator.validate(parsed_content, metadata, request.target_format):
             # We don't necessarily raise, we just might pass along low confidence
             metadata["validation_failed"] = True
-            
+
         # 4. Format
         formatted = self.formatter.format(parsed_content, request.target_format)
-        
+
         # 5. Assemble
         output = self.assembler.assemble(formatted, metadata, request)
-        
+
         # 6. Cache
         self.cache.set(req_hash, output)
-        
+
         ResponseAuditLogger.log_response(output)
         return output
 
@@ -72,12 +72,12 @@ class ResponseGenerator:
         start = time.time()
         try:
             output = await self.manager.process(request)
-            
+
             # Update metrics
             self.metrics.total_responses += 1
             if output.metadata.get("validation_failed"):
                 self.metrics.validation_failures += 1
-                
+
             return output
         except Exception as e:
             app_logger.error(f"Response processing failed: {str(e)}")
@@ -93,7 +93,7 @@ class ResponseGenerator:
         try:
             aggregated_content = await self.streamer.aggregate(stream)
             self.metrics.total_streamed_chunks += 1 # simplistic metric tracking
-            
+
             # Update input with the aggregated string
             request.raw_content = aggregated_content
             return await self.generate(request)

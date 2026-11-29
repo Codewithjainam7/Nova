@@ -15,12 +15,12 @@ elif os.path.exists(r"F:\Tesseract\tesseract.exe"):
 
 async def run_verification():
     print("Starting Vision UI Engine Verification...")
-    
+
     # Initialize engines
     engine = VisionEngine(permission_level=VisionPermissionLevel.DESKTOP_ANALYSIS)
     screen_cap = ScreenCaptureManager()
     annotator = ImageAnnotator()
-    
+
     results = []
     errors = []
     latencies = {}
@@ -38,26 +38,26 @@ async def run_verification():
         screen_bytes = screen_cap.capture_full_screen()
         latencies["Capture Screen"] = time.time() - start_time
         record("Capture screen", screen_bytes is not None and len(screen_bytes) > 0)
-        
+
         # 2. Analyze Screen (OCR + UI)
         start_time = time.time()
         result = await engine.analyze_screen(screen_bytes)
         latencies["UI Analysis (OCR + OpenCV)"] = time.time() - start_time
-        
+
         # 3. Validation
         record("VisionResult returned", result is not None)
         record("Boxes detected", len(result.boxes) > 0)
-        
+
         has_button = any(b.element_type == "button" for b in result.boxes)
         has_checkbox = any(b.element_type == "checkbox" for b in result.boxes)
         has_textbox = any(b.element_type == "textbox" for b in result.boxes)
         has_label = any(b.element_type == "label" for b in result.boxes)
         has_panel = any(b.element_type == "panel" for b in result.boxes)
-        
+
         record("Detected: Buttons", has_button)
         record("Detected: Text fields", has_textbox)
         record("Detected: Labels", has_label)
-        
+
         # Validate properties
         if result.boxes:
             box = result.boxes[0]
@@ -65,7 +65,7 @@ async def run_verification():
             record("Properties: element_type", hasattr(box, 'element_type'))
             record("Properties: clickable", hasattr(box, 'clickable'))
             record("Properties: editable", hasattr(box, 'editable'))
-        
+
         # 4. Generate Annotated Output
         try:
             annotated_bytes = annotator.annotate(screen_bytes, result.boxes)
@@ -88,11 +88,11 @@ async def run_verification():
         import traceback
         traceback.print_exc()
         errors.append(str(e))
-        
+
     print("\n--- Latencies ---")
     for k, v in latencies.items():
         print(f"{k}: {v:.2f}s")
-        
+
     with open("docs/VISION_UI_VERIFICATION.md", "w", encoding="utf-8") as f:
         f.write("# Vision UI Implementation Verification\n\n")
         f.write("## Tests\n")

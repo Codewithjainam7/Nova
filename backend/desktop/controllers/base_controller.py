@@ -19,13 +19,13 @@ class AppController:
     """Base interface for all application controllers."""
     def is_open(self) -> bool:
         raise NotImplementedError
-        
+
     def launch(self):
         raise NotImplementedError
-        
+
     def wait_ready(self, timeout: int = 10) -> bool:
         raise NotImplementedError
-        
+
     def execute(self, intent: str, entity: Optional[str]) -> bool:
         raise NotImplementedError
 
@@ -68,7 +68,7 @@ class GenericUIController(AppController):
         }
         target = app_map.get(self.exe_name.lower(), self.exe_name)
         app_logger.info(f"GenericUIController: Launching target '{target}'")
-        
+
         try:
             os.startfile(target)
         except Exception as e:
@@ -98,16 +98,16 @@ class GenericUIController(AppController):
             if not self.wait_ready(timeout=3):
                 return False
             win = self._find_window()
-            
+
         try:
             win.SetActive()
             time.sleep(0.2)
-            
+
             intent = intent.lower().strip()
-            
+
             if intent in ["open_app", "launch", "focus"]:
                 return True
-                
+
             elif intent in ["search", "find"] and entity:
                 # Look for an Edit/Search box
                 edits = win.GetChildren()
@@ -118,7 +118,7 @@ class GenericUIController(AppController):
                         break
                 if not target_edit:
                     target_edit = win.EditControl(searchDepth=5)
-                    
+
                 if target_edit and target_edit.Exists(0, 0):
                     target_edit.SetFocus()
                     time.sleep(0.1)
@@ -128,13 +128,13 @@ class GenericUIController(AppController):
                     # Fallback to direct window key injection
                     win.SendKeys(f"{entity}{{ENTER}}")
                     return True
-                    
+
             elif intent == "play_media" and entity:
                 win.SendKeys(f"{{Ctrl}}l{entity}{{ENTER}}")
                 time.sleep(1.5)
                 win.SendKeys("{ENTER}")
                 return True
-                
+
             elif intent in ["click_button", "click"] and entity:
                 btn = win.ButtonControl(searchDepth=5, Name=entity)
                 if not btn.Exists(0, 0):
@@ -146,15 +146,15 @@ class GenericUIController(AppController):
                 if btn and btn.Exists(0, 0):
                     btn.Click()
                     return True
-                    
+
             elif intent in ["type", "type_text"] and entity:
                 auto.SendKeys(entity)
                 return True
-                
+
             elif intent == "close_app":
                 win.SendKeys("{Alt}{F4}")
                 return True
-                
+
             return False
         except Exception as e:
             app_logger.error(f"GenericUIController execution failed: {e}")

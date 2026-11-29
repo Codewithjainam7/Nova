@@ -5,19 +5,19 @@ from Desktop.ui_automation import UIAutomationController
 def run_stress_test(iterations=10):
     print(f"Starting UI Stress Test ({iterations} iterations)...")
     controller = UIAutomationController()
-    
+
     successes = 0
     failures = 0
     start_total = time.time()
-    
+
     for i in range(iterations):
         print(f"Iteration {i+1}/{iterations}...")
         try:
             proc = subprocess.Popen(["notepad.exe"])
             time.sleep(1)
-            
+
             win = controller.find_window(class_name="Notepad", process="notepad.exe", timeout=3)
-            
+
             controller.activate_window(win)
             controller.close_window(win)
             successes += 1
@@ -29,7 +29,7 @@ def run_stress_test(iterations=10):
                 proc.kill()
             except:
                 pass
-                
+
     total_time = time.time() - start_total
     print("\n--- Stress Test Results ---")
     print(f"Total Iterations: {iterations}")

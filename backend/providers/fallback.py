@@ -16,17 +16,17 @@ class FallbackManager:
         fallback_type = self.fallback_map.get(failed_provider)
         if fallback_type:
             return self.registry.get_provider(fallback_type)
-            
+
         priority = [ProviderType.GEMINI, ProviderType.GROQ]
-        
+
         try:
             current_index = priority.index(failed_provider)
         except ValueError:
             current_index = -1
-            
+
         for p in priority[current_index + 1:]:
             provider = self.registry.get_provider(p)
             if provider:
                 return provider
-                
+
         return None

@@ -11,7 +11,7 @@ class SpotifyController(AppController):
     Spotify is an Electron/CEF app, so standard UIA accessibility trees are heavily nested or hidden.
     This controller uses a robust keyboard macro fallback for reliable execution.
     """
-    
+
     def is_open(self) -> bool:
         # Check if Spotify is in the tasklist
         try:
@@ -40,26 +40,26 @@ class SpotifyController(AppController):
             if intent == "open_app":
                 os.startfile("spotify:")
                 return True
-                
+
             elif intent == "play_media" and entity:
                 # 1. Bring Spotify to front
                 os.startfile("spotify:")
                 time.sleep(1) # Wait for focus
-                
+
                 # 2. Focus Search (Ctrl+L or Ctrl+K)
                 pyautogui.hotkey('ctrl', 'l')
                 time.sleep(0.4)
-                
+
                 # 3. Type search entity
                 pyautogui.write(entity, interval=0.04)
                 time.sleep(0.4)
-                
+
                 # 4. Press Enter to search
                 pyautogui.press('enter')
-                
+
                 # 5. Wait for search results
                 time.sleep(2.0)
-                
+
                 # 6. Tab to top result and play
                 pyautogui.press('tab')
                 time.sleep(0.1)
@@ -67,16 +67,16 @@ class SpotifyController(AppController):
                 time.sleep(0.1)
                 pyautogui.press('enter')
                 return True
-                
+
             elif intent in ["pause", "pause_media", "resume", "play", "toggle_play"]:
                 # Space bar or Play/Pause media key
                 pyautogui.press('playpause')
                 return True
-                
+
             elif intent in ["next", "next_track", "skip"]:
                 pyautogui.press('nexttrack')
                 return True
-                
+
             elif intent in ["prev", "previous", "previous_track"]:
                 pyautogui.press('prevtrack')
                 return True
@@ -84,5 +84,5 @@ class SpotifyController(AppController):
         except Exception as e:
             app_logger.error(f"SpotifyController execute failed: {e}")
             return False
-            
+
         return False

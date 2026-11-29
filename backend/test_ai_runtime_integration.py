@@ -37,12 +37,12 @@ class IntegrationMockTaskExecutor(TaskExecutorInterface):
             task_description=task.description
         )
         resolutions = self.capability_resolver.resolve(cap_context)
-        
+
         req_agents = []
         for r in resolutions:
             if r.preferred_agent:
                 req_agents.append(r.preferred_agent)
-                
+
         # 2. Agent Routing
         route_context = RoutingContext(
             task_id=task.task_id,
@@ -50,10 +50,10 @@ class IntegrationMockTaskExecutor(TaskExecutorInterface):
             required_agents=req_agents
         )
         route_result = self.agent_router.route_task(route_context)
-        
+
         # 3. Tool Discovery (Mocking Tool Execution for now)
         tools = self.tool_registry_manager.cache.get_by_category(ToolCategory.UTILITY.value)
-        
+
         return f"Executed task {task.task_id} via agent {route_result.agent_name} with {len(tools)} tools available."
 
 @pytest.mark.asyncio
@@ -64,7 +64,7 @@ async def test_full_pipeline_integration():
         tool_id="t1", name="Tool 1", description="desc", category=ToolCategory.UTILITY,
         metadata=ToolMetadata(version="1.0", author="test")
     ))
-    
+
     # Setup Agent Router
     agent_reg = AgentRegistry()
     for name in DEFAULT_AGENTS:
@@ -73,28 +73,28 @@ async def test_full_pipeline_integration():
             health_status=AgentHealthStatus.HEALTHY, is_available=True
         ))
     router = AgentRouter(agent_reg, AgentSelectionPolicy(agent_reg), AgentHealthMonitor(agent_reg), AgentAvailabilityTracker(agent_reg))
-    
+
     # Setup Capability Resolver
     cap_reg = CapabilityRegistry()
     for cap in DEFAULT_CAPABILITIES:
         cap_reg.register_capability(cap)
     cap_resolver = CapabilityResolver(cap_reg, agent_reg)
-    
+
     # Setup Execution Engine
     executor = IntegrationMockTaskExecutor(router, cap_resolver, tool_manager)
     execution_manager = ExecutionManager(executor, RetryEngine(max_retries=1), TimeoutManager(default_timeout=5.0))
-    
+
     # Setup Planner Engine
     llm = MockLLMProvider()
     planner = PlannerCore(
         llm, IntentDetector(llm), GoalExtractor(llm), TaskDecomposer(llm, RiskDetector()),
         DependencyResolver(), RiskDetector(), ClarificationEngine(llm)
     )
-    
+
     # Run the Pipeline
     plan = planner.generate_plan("Open brave browser")
     report = await execution_manager.execute_plan(plan)
-    
+
     assert report.state == ExecutionState.COMPLETED
     assert len(report.failed_tasks) == 0
 

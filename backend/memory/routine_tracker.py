@@ -60,7 +60,7 @@ class RoutineTracker:
     def record_activity(self, app: Optional[str] = None, contact: Optional[str] = None, action_type: Optional[str] = None):
         """Records an action occurrence to build frequency statistics."""
         data = self._read_data()
-        
+
         if app:
             apps = data.setdefault("frequent_apps", {})
             k = app.lower().strip()

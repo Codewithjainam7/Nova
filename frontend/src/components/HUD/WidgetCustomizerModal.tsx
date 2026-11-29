@@ -88,7 +88,7 @@ export const WidgetCustomizerModal: React.FC = () => {
               </p>
             </div>
           </div>
-          
+
           <button
             onClick={() => setCustomizerOpen(false)}
             className="p-2 rounded-xl text-white/70 hover:text-white hover:bg-white/10 transition-colors"
@@ -121,7 +121,7 @@ export const WidgetCustomizerModal: React.FC = () => {
           >
             Command Directives ({customDirectives.length})
           </button>
-          
+
           <div className="ml-auto flex items-center gap-2">
             <button
               onClick={() => {
@@ -167,7 +167,7 @@ export const WidgetCustomizerModal: React.FC = () => {
                     <div className="p-2.5 rounded-xl bg-white/[0.08] border border-white/15 shrink-0">
                       {getWidgetIcon(widget.id)}
                     </div>
-                    
+
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center justify-between gap-1">
                         <span className="text-sm font-bold text-white tracking-wide truncate">
@@ -180,12 +180,12 @@ export const WidgetCustomizerModal: React.FC = () => {
                           {isEnabled && <Check className="w-3.5 h-3.5 stroke-[3]" />}
                         </span>
                       </div>
-                      
+
                       {/* High contrast, clearly readable description text */}
                       <p className="text-xs text-slate-200 leading-relaxed mt-1">
                         {widget.description}
                       </p>
-                      
+
                       {/* Distinct, readable badges */}
                       <div className="flex items-center gap-2 mt-2.5">
                         <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-500/50">

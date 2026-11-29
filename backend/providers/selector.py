@@ -31,5 +31,5 @@ class ProviderSelector:
             provider = self.registry.get_provider(p)
             if provider:
                 return provider
-                
+
         raise RuntimeError("No AI providers available in registry")

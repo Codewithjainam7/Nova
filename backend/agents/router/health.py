@@ -32,7 +32,7 @@ class AgentAvailabilityTracker:
         if agent:
             agent.is_available = False
             app_logger.debug(f"Agent {agent_id} marked as busy")
-            
+
     def is_available(self, agent_id: str) -> bool:
         agent = self.registry.get_agent(agent_id)
         return agent.is_available if agent else False

@@ -21,12 +21,12 @@ export const NeuralNetwork: React.FC<NeuralNetworkProps> = ({ isListening, isPro
   const brainGroupRef = useRef<THREE.Group>(null!);
 
   // Generate Advanced Multi-Layered Cybernetic Dual-Hemisphere Brain
-  const { 
-    nodePositions, 
+  const {
+    nodePositions,
     microNodePositions,
-    linePositions, 
-    outerPositions, 
-    pulsePaths, 
+    linePositions,
+    outerPositions,
+    pulsePaths,
     initialPulsePositions
   } = useMemo(() => {
     const nodeCount = 1100;
@@ -41,15 +41,15 @@ export const NeuralNetwork: React.FC<NeuralNetworkProps> = ({ isListening, isPro
     for (let i = 0; i < nodeCount; i++) {
       const isLeft = i % 2 === 0;
       const hemisphereSign = isLeft ? -1 : 1;
-      
+
       const u = Math.random();
       const v = Math.random();
       const theta = u * 2.0 * Math.PI;
       const phi = Math.acos(2.0 * v - 1.0);
 
       // Multi-frequency cerebral gyri and sulci ridges (rich brain folding)
-      const gyriRipple = 
-        Math.sin(theta * 7.0) * Math.cos(phi * 8.0) * 0.15 + 
+      const gyriRipple =
+        Math.sin(theta * 7.0) * Math.cos(phi * 8.0) * 0.15 +
         Math.sin(theta * 14.0) * Math.cos(phi * 4.0) * 0.06 +
         Math.sin(phi * 12.0) * 0.04;
 
@@ -57,7 +57,7 @@ export const NeuralNetwork: React.FC<NeuralNetworkProps> = ({ isListening, isPro
       const xCenter = hemisphereSign * 0.46;
 
       let x = xCenter + (r * 0.74 * Math.sin(phi) * Math.cos(theta) * (isLeft ? -1 : 1));
-      
+
       // Preserve sharp longitudinal cerebral fissure
       if (isLeft && x > -0.07) x = -0.07 - Math.random() * 0.08;
       if (!isLeft && x < 0.07) x = 0.07 + Math.random() * 0.08;
@@ -230,7 +230,7 @@ export const NeuralNetwork: React.FC<NeuralNetworkProps> = ({ isListening, isPro
     <group>
       {/* 3D Brain Core Group (Clean, zero hovering text, 100% complex neural architecture) */}
       <group ref={brainGroupRef}>
-        
+
         {/* Layer 1: Primary Anatomical Cortex Nodes */}
         <points ref={nodesRef}>
           <bufferGeometry>
@@ -330,48 +330,48 @@ export const NeuralNetwork: React.FC<NeuralNetworkProps> = ({ isListening, isPro
       {/* Ring 1: Equatorial Latitude Ring */}
       <mesh ref={gyroRing1Ref}>
         <torusGeometry args={[2.85, 0.008, 16, 120]} />
-        <meshBasicMaterial 
-          color="#22d3ee" 
-          transparent 
-          opacity={0.35} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#22d3ee"
+          transparent
+          opacity={0.35}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
 
       {/* Ring 2: Sagittal Polar Ring */}
       <mesh ref={gyroRing2Ref} rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[3.10, 0.006, 16, 120]} />
-        <meshBasicMaterial 
-          color="#818cf8" 
-          transparent 
-          opacity={0.28} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#818cf8"
+          transparent
+          opacity={0.28}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
 
       {/* Ring 3: Oblique Quantum Gyro Ring */}
       <mesh ref={gyroRing3Ref} rotation={[Math.PI / 4, Math.PI / 4, 0]}>
         <torusGeometry args={[3.35, 0.005, 16, 120]} />
-        <meshBasicMaterial 
-          color="#c084fc" 
-          transparent 
-          opacity={0.22} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#c084fc"
+          transparent
+          opacity={0.22}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
 
       {/* Ring 4: Inner Core Synaptic Halo */}
       <mesh ref={gyroRing4Ref} rotation={[Math.PI / 3, -Math.PI / 6, 0]}>
         <torusGeometry args={[2.15, 0.005, 16, 100]} />
-        <meshBasicMaterial 
-          color="#38bdf8" 
-          transparent 
-          opacity={0.25} 
-          blending={THREE.AdditiveBlending} 
-          depthWrite={false} 
+        <meshBasicMaterial
+          color="#38bdf8"
+          transparent
+          opacity={0.25}
+          blending={THREE.AdditiveBlending}
+          depthWrite={false}
         />
       </mesh>
     </group>

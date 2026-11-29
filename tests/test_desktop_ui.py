@@ -33,17 +33,17 @@ class TestUIAutomation(unittest.TestCase):
             edit_box = self.controller.find_element(self.notepad_win, control_type="Document")
         except:
             edit_box = self.controller.find_element(self.notepad_win, control_type="Edit")
-        
+
         text = "Hello Unit Test"
         self.controller.type_text(edit_box, text)
         result = self.controller.verifier.verify_text_changed(edit_box, text, timeout=2)
         self.assertTrue(result)
-        
+
     def test_find_all_elements(self):
         # Find all buttons in Notepad
         items = self.controller.finder.find_all_elements(self.notepad_win, control_type="Button", search_depth=3)
         self.assertGreater(len(items), 0)
-        
+
     def test_process_filtering(self):
         # Searching for Notepad but specifying a wrong process should fail
         with self.assertRaises(WindowNotFoundError):

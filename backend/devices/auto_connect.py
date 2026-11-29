@@ -18,7 +18,7 @@ class ADBListener(ServiceListener):
     def add_service(self, zeroconf, type, name):
         if self.connected:
             return
-            
+
         info = zeroconf.get_service_info(type, name)
         if info:
             addresses = [socket.inet_ntoa(a) for a in info.addresses]
@@ -27,7 +27,7 @@ class ADBListener(ServiceListener):
                 port = info.port
                 ip_port = f"{ip}:{port}"
                 app_logger.info(f"[Auto-ADB] Found wireless ADB service at {ip_port}")
-                
+
                 # Attempt to connect automatically
                 success = self.device_manager.connect(ip_port)
                 if success:
@@ -40,6 +40,6 @@ def start_auto_adb(device_manager: DeviceManager):
     listener = ADBListener(device_manager)
     # The standard mDNS service type for Android 11+ wireless debugging
     browser = ServiceBrowser(zeroconf, "_adb-tls-connect._tcp.local.", listener)
-    
+
     app_logger.info("[Auto-ADB] Started listening for Android Wireless Debugging on the local network...")
     return zeroconf, browser

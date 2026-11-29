@@ -29,7 +29,7 @@ class SpeechRecognizer:
         app_logger.debug(f"[{self.provider}] Transcribing {len(audio)} bytes of audio.")
         if not audio:
             return ""
-            
+
         def _transcribe_sync():
             groq_api_key = os.getenv("GROQ_API_KEY", "")
             if groq_api_key:
@@ -61,7 +61,7 @@ class SpeechRecognizer:
             segments, info = self.model.transcribe(audio_array, beam_size=5, initial_prompt="Vedya, WhatsApp, ADA, Jainam")
             text = " ".join([segment.text for segment in segments])
             return text.strip()
-            
+
         return await asyncio.to_thread(_transcribe_sync)
 
     async def transcribe_stream(self, audio_stream: AsyncGenerator[bytes, None]) -> AsyncGenerator[str, None]:
@@ -73,7 +73,7 @@ class SpeechRecognizer:
                 if partial:
                     yield partial
                 buffer = b""
-            
+
 class SpeechSynthesizer:
     """
     ADA V2 Studio Neural Voice Synthesizer
@@ -84,7 +84,7 @@ class SpeechSynthesizer:
         self.provider = provider_name
         # Allow override via environment variable ADA_VOICE
         self.voice = os.getenv("ADA_VOICE", voice)
-        
+
         # Optional Cartesia fallback if user provides CARTESIA_API_KEY
         self.cartesia_client = None
         api_key = os.environ.get("CARTESIA_API_KEY", "")
@@ -98,7 +98,7 @@ class SpeechSynthesizer:
     async def synthesize(self, text: str) -> bytes:
         clean_text = text.replace("*", "").replace("#", "").replace("`", "").strip()
         app_logger.info(f"[SpeechSynthesizer] Synthesizing speech with voice '{self.voice}': {clean_text[:40]}...")
-        
+
         # 1. Primary: High-Definition Edge Neural Voice (ADA V2 Voice Pack)
         try:
             import edge_tts

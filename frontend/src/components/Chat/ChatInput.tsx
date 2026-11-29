@@ -25,7 +25,7 @@ export const ChatInput: React.FC = () => {
   return (
     <div className="w-full max-w-4xl mx-auto p-4">
       <div className="relative flex items-end gap-2 bg-black/40 backdrop-blur-xl border border-white/10 rounded-3xl p-2 shadow-2xl transition-all focus-within:border-white/30 focus-within:bg-black/60">
-        
+
         <button className="p-3 text-white/50 hover:text-white/90 hover:bg-white/5 rounded-full transition-colors flex-shrink-0">
           <Paperclip className="w-5 h-5" />
         </button>
@@ -40,7 +40,7 @@ export const ChatInput: React.FC = () => {
         />
 
         {input.trim() ? (
-          <button 
+          <button
             onClick={handleSend}
             disabled={isStreaming}
             className="p-3 bg-white text-black hover:bg-gray-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-full transition-colors flex-shrink-0"

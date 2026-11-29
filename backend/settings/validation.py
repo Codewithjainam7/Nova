@@ -8,7 +8,7 @@ class SettingsPermissions:
         if setting.is_secret and user_role != "ADMIN":
             return False
         return True
-        
+
     def can_write(self, setting: SettingItem, user_role: str) -> bool:
         return user_role == "ADMIN"
 
@@ -25,7 +25,7 @@ class SettingsMigrationManager:
     """Handles upgrading a profile's schema from an older version."""
     def __init__(self):
         self.current_version = "1.0.0"
-        
+
     def migrate(self, profile: SettingsProfile) -> SettingsProfile:
         if profile.version != self.current_version:
             app_logger.info(f"[SETTINGS MIGRATION] Migrating {profile.name} from {profile.version} to {self.current_version}")

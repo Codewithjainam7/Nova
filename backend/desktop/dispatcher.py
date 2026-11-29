@@ -42,7 +42,7 @@ class DesktopActionDispatcher:
         # Simplistic dispatch mapping for prototype
         try:
             action_name = action.action_type.name
-            
+
             if action_name in ["MOUSE_MOVE", "MOUSE_CLICK", "MOUSE_DRAG", "MOUSE_SCROLL"]:
                 return await self.registry["mouse"].execute(action)
             elif action_name in ["APP_LAUNCH", "APP_CLOSE", "APP_FIND"]:

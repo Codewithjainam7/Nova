@@ -37,19 +37,19 @@ class CapabilityResolver:
 
     def resolve(self, context: CapabilityContext) -> List[CapabilityResolution]:
         self.metrics.total_resolutions += 1
-        
+
         required_caps = self.matcher.find_required_capabilities(context)
         all_agents = self.agent_registry.get_all_agents()
-        
+
         resolutions = []
-        
+
         for cap in required_caps:
             scored_agents = self.scorer.score_agents(cap, all_agents, context)
-            
+
             preferred_agent = None
             fallback_agents = []
             matched_agents = []
-            
+
             if scored_agents:
                 preferred_agent = scored_agents[0][1].agent_id
                 fallback_agents = [a.agent_id for s, a in scored_agents[1:]]
@@ -57,7 +57,7 @@ class CapabilityResolver:
             else:
                 self.metrics.failed_resolutions += 1
                 app_logger.warning(f"No agents found for capability {cap.capability_id}")
-                
+
             resolution = CapabilityResolution(
                 capability_id=cap.capability_id,
                 capability_name=cap.name,
@@ -68,11 +68,11 @@ class CapabilityResolver:
                 dependencies=cap.dependencies,
                 execution_constraints=context.execution_constraints
             )
-            
+
             if CapabilityValidator.validate(resolution):
                 resolutions.append(resolution)
                 CapabilityLogger.log_resolution(resolution)
             else:
                 app_logger.error(f"Resolution validation failed for {cap.capability_id}")
-                
+
         return resolutions

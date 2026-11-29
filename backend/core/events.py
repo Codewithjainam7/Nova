@@ -33,7 +33,7 @@ class EventBus:
     async def publish(self, topic: str, payload: Any = None, priority: int = 1):
         event = Event(topic=topic, payload=payload, priority=priority)
         self._history.append(event)
-        
+
         # Limit history size
         if len(self._history) > 1000:
             self._history.pop(0)
@@ -44,7 +44,7 @@ class EventBus:
             return
 
         app_logger.debug(f"Publishing event {topic} to {len(subscribers)} subscribers")
-        
+
         # Execute callbacks asynchronously
         tasks = []
         for callback in subscribers:

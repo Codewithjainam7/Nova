@@ -37,7 +37,7 @@ class BrowserManager:
         self.recovery = BrowserRecoveryManager()
         self.queue = BrowserActionQueue()
         self.state = BrowserStateManager()
-        
+
         # Initialize Adapters
         self.launcher = PlaywrightBrowserLauncher()
         self.tab = PlaywrightTabManager()
@@ -50,7 +50,7 @@ class BrowserManager:
         self.pdf = PlaywrightPDFExporter()
         self.js = PlaywrightJavaScriptExecutor()
         self.cookie = PlaywrightCookieManager()
-        
+
         registry = {
             "launcher": self.launcher,
             "tab": self.tab,
@@ -75,27 +75,27 @@ class BrowserExecutor:
     async def execute(self, action: BrowserAction):
         start = time.time()
         BrowserLogger.log_action(action, "START")
-        
+
         if not self.manager.permissions.check(action):
             self.metrics.failed_actions += 1
             raise PermissionError(f"Action {action.action_type} denied by permission level {self.manager.permissions.level}")
-            
+
         max_retries = action.payload.get("retries", 3)
         attempt = 0
         success = False
         last_error = None
-        
+
         try:
             while attempt < max_retries and not success:
                 try:
                     success = await self.manager.dispatcher.dispatch(action)
-                    
+
                     # DOM Verification fallback if needed
                     if success and action.payload.get("verify_dom"):
                         expected_selector = action.payload.get("verify_dom")
                         app_logger.info(f"[DOM Verification] Verifying screen contains selector: {expected_selector}")
                         # In a real implementation we would call self.manager.dom.wait_for_selector(expected_selector)
-                        
+
                     if success:
                         BrowserLogger.log_action(action, "SUCCESS")
                         self.metrics.total_actions += 1
@@ -110,7 +110,7 @@ class BrowserExecutor:
                     else:
                         self.metrics.failed_actions += 1
                         raise RuntimeError(f"Browser action failed after {max_retries} attempts. Last error: {e}")
-                        
+
         finally:
             elapsed = (time.time() - start) * 1000
             if action.action_type.name == "NAVIGATE":

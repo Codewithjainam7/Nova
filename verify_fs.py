@@ -8,7 +8,7 @@ async def run_verification():
     print("Starting Desktop Filesystem Verification...")
     engine = DesktopEngine()
     results = []
-    
+
     start_time = time.time()
     errors = []
 
@@ -115,7 +115,7 @@ async def run_verification():
         errors.append(str(e))
 
     execution_time = time.time() - start_time
-    
+
     with open("docs/DESKTOP_FILESYSTEM_VERIFICATION.md", "w", encoding="utf-8") as f:
         f.write("# Desktop Filesystem Verification\n\n")
         f.write(f"**Execution Time**: {execution_time:.2f} seconds\n\n")

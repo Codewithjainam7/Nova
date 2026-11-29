@@ -29,7 +29,7 @@ function ensureBackendRunning() {
       console.log('[Electron] Backend not detected on :8000. Spawning Python backend daemon...');
       const projectRoot = path.resolve(__dirname, '../../');
       const pythonExe = path.join(projectRoot, 'backend', '.venv', 'Scripts', 'python.exe');
-      
+
       try {
         backendProcess = spawn(pythonExe, ['-m', 'uvicorn', 'backend.main:app', '--host', '0.0.0.0', '--port', '8000'], {
           cwd: projectRoot,

@@ -54,18 +54,18 @@ class WebResearchEngine:
             req = urllib.request.Request(api_url, headers={"User-Agent": self.user_agent})
             with urllib.request.urlopen(req, timeout=5) as response:
                 data = json.loads(response.read().decode('utf-8'))
-                
+
             abstract = data.get("AbstractText", "")
             heading = data.get("Heading", query)
             source_url = data.get("AbstractURL", "")
-            
+
             if abstract:
                 results.append({
                     "title": heading,
                     "snippet": abstract,
                     "url": source_url or "https://duckduckgo.com"
                 })
-                
+
             for topic in data.get("RelatedTopics", [])[:3]:
                 if isinstance(topic, dict) and "Text" in topic:
                     results.append({
@@ -88,11 +88,11 @@ class WebResearchEngine:
                 "search_depth": "basic",
                 "max_results": max_results
             }).encode('utf-8')
-            
+
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(req, timeout=8) as response:
                 data = json.loads(response.read().decode('utf-8'))
-                
+
             for item in data.get("results", []):
                 results.append({
                     "title": item.get("title", ""),
@@ -165,7 +165,7 @@ class WebResearchEngine:
         incorporating multi-turn conversation history for context.
         """
         app_logger.info(f"[WebResearchEngine] Initiating silent backend research for query: '{query}'")
-        
+
         # If query refers to context (pronouns/short query) and history exists, enrich the search query
         effective_query = query
         ref_patterns = [r"\bthat\b", r"\bit\b", r"\bthis\b", r"\bthey\b", r"\bthem\b", r"\bhe\b", r"\bshe\b", r"\bin that\b", r"\babout it\b", r"\bmore details\b"]
@@ -179,17 +179,17 @@ class WebResearchEngine:
         search_results = await self.execute_search(effective_query, max_results=5)
         if not search_results and effective_query != query:
             search_results = await self.execute_search(query, max_results=5)
-        
+
         if not search_results:
             app_logger.info(f"[WebResearchEngine] No live search hits found; synthesizing from cognitive knowledge base.")
             return await self._synthesize_fallback(query)
-            
+
         context_lines = []
         for i, item in enumerate(search_results, 1):
             context_lines.append(f"[{i}] {item['title']}\nSource: {item['url']}\nSummary: {item['snippet']}\n")
-            
+
         research_context = "\n".join(context_lines)
-        
+
         system_instruction = (
             "You are ADA (Autonomous Digital Assistant), an advanced Jarvis-style cognitive operating system with a female persona. "
             "You have direct real-time access to live web intelligence on your backend. "
@@ -205,7 +205,7 @@ class WebResearchEngine:
                 system_instruction += f"\n\n{sys_tier}"
         except Exception:
             pass
-        
+
         history_block = f"Recent Conversation Context:\n{conversation_history}\n\n" if conversation_history else ""
         prompt = (
             f"{history_block}"
@@ -259,7 +259,7 @@ class WebResearchEngine:
                     return content
             except Exception as pe:
                 app_logger.warning(f"[WebResearchEngine] ProviderManager synthesis warning: {pe}")
-                
+
         # 3. Direct bullet fallback
         bullets = [f"• **{r['title']}**: {r['snippet'][:140]}..." for r in search_results[:3]]
         fallback_res = f"Regarding '{query}', here are the key findings:\n\n" + "\n".join(bullets)
@@ -276,7 +276,7 @@ class WebResearchEngine:
             report_file = os.path.join(reports_dir, f"{safe_topic}_{time.strftime('%Y%m%d_%H%M%S')}.md")
             with open(report_file, "w", encoding="utf-8") as rf:
                 rf.write(f"# Executive Research Brief: {query}\n\n*Date: {time.strftime('%Y-%m-%d %H:%M:%S')}*\n\n{content}\n\n## Sources\n" + "\n".join([f"- [{s['title']}]({s['url']})" for s in search_results]))
-            
+
             from backend.memory.tiered_memory import tiered_memory
             first_sent = content.split(".")[0].replace("\n", " ").strip()
             if len(first_sent) > 15:

@@ -60,22 +60,20 @@ class ADAPhoneGuardian:
 
             body = bytearray()
             # model parameter
-            body.extend(f"--{boundary}
-Content-Disposition: form-data; name="model"
-
-whisper-large-v3-turbo
-".encode())
+            body.extend(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="model"\r\n\r\n'
+                f"whisper-large-v3-turbo\r\n".encode()
+            )
             # file parameter
             filename = os.path.basename(audio_path)
-            body.extend(f"--{boundary}
-Content-Disposition: form-data; name="file"; filename="{filename}"
-Content-Type: audio/m4a
-
-".encode())
+            body.extend(
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+                f"Content-Type: audio/m4a\r\n\r\n".encode()
+            )
             body.extend(file_bytes)
-            body.extend(f"
---{boundary}--
-".encode())
+            body.extend(f"\r\n--{boundary}--\r\n".encode())
 
             req = urllib.request.Request(url, data=bytes(body), headers={
                 "Authorization": f"Bearer {GROQ_API_KEY}",
@@ -139,13 +137,13 @@ CONVERSATIONAL RULES (VAPI STYLE):
         """Conducts a multi-turn, interactive voice conversation with the caller."""
         print("[ADA]: Starting Vapi Conversational Loop!")
         self.conversation_history = []
-        
+
         # Turn 1: Dynamic Introduction
         c_label = self.caller_name if self.caller_name != self.caller_number else "there"
         intro = f"Hello {c_label}! This is ADA, Jainam's AI assistant. He is currently tied up—who is calling and how can I help you?"
         self.speak(intro)
         self.conversation_history.append({"role": "assistant", "content": intro})
-        
+
         # Multi-turn interaction loop (up to 4 turns or until goodbye)
         for turn in range(4):
             # Record caller response chunk (5 seconds with silence detection)
@@ -198,14 +196,14 @@ CONVERSATIONAL RULES (VAPI STYLE):
             return
 
         full_transcript = "\n".join([f"**{m['role'].upper()}**: {m['content']}" for m in self.conversation_history])
-        
+
         # Generate summary using LLaMA
         summary_prompt = f"Summarize this phone conversation between ADA and a caller for Jainam:\n{full_transcript}\nProvide: 1. Caller Name, 2. Purpose, 3. Urgency (High/Medium/Low), 4. Action Item."
-        
+
         url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
         text = f"📞 **ADA Phone Call Screened**\n\n👤 **Caller**: {self.caller_name} ({self.caller_number})\n\n📝 **Full Dialogue**:\n{full_transcript}"
         payload = json.dumps({"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "Markdown"}).encode("utf-8")
-        
+
         try:
             req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
             with urllib.request.urlopen(req, timeout=5) as r:

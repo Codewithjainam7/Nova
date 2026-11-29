@@ -19,17 +19,17 @@ class ChatStreamRenderer:
     """Handles real-time stream updates, partial tokens, and typing indicators."""
     def __init__(self):
         self.is_streaming = False
-        
+
     async def process_stream(self, token_stream: AsyncGenerator[str, None]):
         self.is_streaming = True
         app_logger.debug("[CHAT STREAM] Started streaming response.")
-        
+
         full_content = ""
         async for token in token_stream:
             full_content += token
             # Yield partial update to UI here
             await asyncio.sleep(0.005) # Simulate 60fps pacing
-            
+
         self.is_streaming = False
         app_logger.debug("[CHAT STREAM] Finished streaming response.")
         return full_content
@@ -45,7 +45,7 @@ class ChatExportManager:
     def export_to_json(self, conversation: ChatConversation) -> str:
         app_logger.info(f"[CHAT EXPORT] Exporting conversation {conversation.conversation_id} to JSON.")
         return json.dumps(conversation.model_dump(), default=str)
-        
+
     def export_to_markdown(self, conversation: ChatConversation) -> str:
         app_logger.info(f"[CHAT EXPORT] Exporting conversation {conversation.conversation_id} to Markdown.")
         md = f"# {conversation.title}\n\n"

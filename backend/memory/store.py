@@ -39,7 +39,7 @@ class MemoryStore:
         # 2. Save vector to Chroma if applicable
         if item.embedding and self._is_vector_memory(item.memory_type):
             await self.chroma.add(item)
-        
+
     async def get(self, memory_id: str) -> Optional[MemoryItem]:
         # SQLite is the source of truth for the full reconstructed item
         return self.sqlite.get_memory_metadata(memory_id)
@@ -60,13 +60,13 @@ class MemoryStore:
     async def search(self, query: MemoryQuery, query_embedding: List[float]) -> List[MemoryItem]:
         """Hybrid Search: Vector search -> Hydrate from SQLite."""
         matched_ids = await self.chroma.search(query, query_embedding)
-        
+
         results = []
         for mem_id in matched_ids:
             item = self.sqlite.get_memory_metadata(mem_id)
             if item:
                 results.append(item)
-                
+
         return results
 
     def get_all(self) -> List[MemoryItem]:

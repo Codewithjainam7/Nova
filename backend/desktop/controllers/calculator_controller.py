@@ -86,23 +86,23 @@ class CalculatorController(AppController):
         win = self._get_calc_window()
         if not win:
             raise RuntimeError("Calculator window is not open.")
-            
+
         win.SetActive()
         time.sleep(0.2)
-        
+
         # Reset state (Escape)
         win.SendKeys("{Esc}")
         time.sleep(0.2)
-        
+
         # Format expression
         expr = expr.replace(" ", "").lower()
         if not expr.endswith("="):
             expr += "="
-            
+
         app_logger.info(f"CalculatorController: Sending expression '{expr}' to Calculator")
         win.SendKeys(expr)
         time.sleep(0.4)
-        
+
         result = self.get_result()
         app_logger.info(f"CalculatorController: Final computation result: {result}")
         return result
@@ -116,25 +116,25 @@ class CalculatorController(AppController):
             win = self._get_calc_window()
 
         intent = intent.lower().strip()
-        
+
         if intent in ["open_app", "launch"]:
             if win:
                 win.SetActive()
             return True
-            
+
         elif intent in ["calculate", "compute", "math"] and entity:
             res = self.calculate_expression(entity)
             self.last_result = res
             return True
-            
+
         elif intent == "get_result":
             res = self.get_result()
             self.last_result = res
             return True
-            
+
         elif intent == "close_app":
             if win:
                 win.SendKeys("{Alt}{F4}")
                 return True
-                
+
         return False

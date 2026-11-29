@@ -45,7 +45,7 @@ class BrowserActionDispatcher:
         try:
             # Route to the appropriate adapter based on action type
             action_name = action.action_type.name
-            
+
             if action_name == "LAUNCH":
                 return await self.registry["launcher"].execute(action)
             elif action_name in ["NEW_TAB", "CLOSE_TAB", "SWITCH_TAB"]:

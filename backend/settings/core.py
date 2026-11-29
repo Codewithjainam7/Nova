@@ -41,31 +41,31 @@ class SettingsSystem:
         """Retrieves a configuration value from the active profile."""
         if not self.active_profile:
              raise RuntimeError("Settings System not initialized.")
-             
+
         item = self.active_profile.settings.get(key)
         if not item:
             return None
-            
+
         if not self.manager.permissions.can_read(item, "ADMIN"):
              raise PermissionError(f"Cannot read secret setting {key}")
-             
+
         return item.value
 
     async def update_setting(self, item: SettingItem):
         """Validates and updates a configuration value."""
         start = time.time()
-        
+
         if not self.manager.permissions.can_write(item, "ADMIN"):
              raise PermissionError(f"Cannot write setting {item.key}")
-             
+
         if not self.manager.validator.validate(item):
              raise ValueError(f"Invalid setting value for {item.key}")
-             
+
         self.active_profile.settings[item.key] = item
         await self.manager.store.save_profile(self.active_profile)
-        
+
         SettingsLogger.log_change(self.active_profile.profile_id, item.key, "UPDATED")
-        
+
         elapsed = (time.time() - start) * 1000
         self._update_metric("avg_save_latency_ms", elapsed)
 

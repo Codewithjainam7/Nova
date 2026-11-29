@@ -39,7 +39,7 @@ class PromptManager:
             raise ValueError(f"No template registered for {request.prompt_type}")
 
         variables = self.resolver.resolve(request)
-        
+
         if not self.validator.validate_variables(template, variables):
             raise ValueError("Failed variable validation")
 
@@ -51,15 +51,15 @@ class PromptManager:
 
         rendered = self.builder.render(template, variables)
         optimized = self.optimizer.optimize(rendered, request.provider_target)
-        
+
         if not self.validator.validate_rendered(optimized):
             raise ValueError("Failed post-render validation")
 
         estimated_tokens = len(optimized) // 4
-        
+
         output = self.assembler.assemble(template, optimized, request, estimated_tokens)
         self.cache.set(req_hash, output)
-        
+
         PromptAuditLogger.log_generation(output)
         return output
 
@@ -78,13 +78,13 @@ class PromptEngine:
         start = time.time()
         try:
             output = await self.manager.generate(request)
-            
+
             # Update metrics
             self.metrics.total_prompts_generated += 1
             self.metrics.total_tokens_estimated += output.estimated_tokens
             # simplistic cache miss tracking (real cache tracking is deeper)
-            self.metrics.cache_misses += 1 
-            
+            self.metrics.cache_misses += 1
+
             return output
         except Exception as e:
             app_logger.error(f"Prompt generation failed: {str(e)}")

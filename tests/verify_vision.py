@@ -7,14 +7,14 @@ from backend.vision.schema import VisionPermissionLevel
 
 async def run_verification():
     print("Starting Vision Engine Verification...")
-    
+
     # Initialize engines
     engine = VisionEngine(permission_level=VisionPermissionLevel.DESKTOP_ANALYSIS)
-    
+
     screen_cap = ScreenCaptureManager()
     region_cap = RegionCaptureManager()
     window_cap = WindowCaptureManager()
-    
+
     results = []
     errors = []
     latencies = {}
@@ -32,15 +32,15 @@ async def run_verification():
         screen_bytes = screen_cap.capture_full_screen()
         latencies["Capture Screen"] = time.time() - start_time
         record("Capture screen", screen_bytes is not None and len(screen_bytes) > 0)
-        
+
         # 2. Capture Region
         start_time = time.time()
         region_bytes = region_cap.capture_region(0, 0, 500, 500)
         latencies["Capture Region"] = time.time() - start_time
         record("Capture region", region_bytes is not None and len(region_bytes) > 0)
-        
+
         # 3. Capture Window (optional, might fail if no typical window exists)
-        # Try to capture whatever is active or just skip if none found. 
+        # Try to capture whatever is active or just skip if none found.
         # We will attempt to capture the python process window or just desktop
         # Since running headless or in testing, we just check if it throws
         try:
@@ -68,7 +68,7 @@ async def run_verification():
         record("Bounding boxes returned (Full)", len(ocr_result_full.boxes) > 0)
         if len(ocr_result_full.boxes) > 0:
             record("Confidence scores returned (Full)", ocr_result_full.boxes[0].confidence > 0)
-        
+
         # 5. OCR Region
         start_time = time.time()
         ocr_result_region = await engine.extract_text(region_bytes)
@@ -80,11 +80,11 @@ async def run_verification():
         import traceback
         traceback.print_exc()
         errors.append(str(e))
-        
+
     print("\n--- Latencies ---")
     for k, v in latencies.items():
         print(f"{k}: {v:.2f}s")
-        
+
     with open("docs/VISION_OCR_IMPLEMENTATION.md", "w", encoding="utf-8") as f:
         f.write("# Vision OCR Implementation Verification\n\n")
         f.write("## Tests\n")

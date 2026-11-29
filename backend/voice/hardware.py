@@ -25,11 +25,11 @@ class AudioRecorder:
         # Clear queue
         while not self.q.empty():
             self.q.get_nowait()
-            
+
         self.stream = sd.RawInputStream(
-            samplerate=self.sample_rate, 
+            samplerate=self.sample_rate,
             blocksize=int(self.sample_rate * 0.1), # 100ms blocks
-            channels=self.channels, 
+            channels=self.channels,
             dtype='int16',
             callback=self._callback
         )
@@ -66,7 +66,7 @@ class AudioPlayer:
         """Plays MP3 audio bytes using PyAV and Sounddevice."""
         self.is_playing = True
         app_logger.info(f"Playing audio: {len(audio_data)} bytes")
-        
+
         def _play_sync():
             try:
                 container = av.open(io.BytesIO(audio_data))
@@ -75,7 +75,7 @@ class AudioPlayer:
                 for frame in container.decode(audio_stream):
                     # PyAV frame to numpy array. Shape is (channels, samples). We need (samples, channels)
                     audio_frames.append(frame.to_ndarray().T)
-                
+
                 if audio_frames:
                     full_audio = np.concatenate(audio_frames, axis=0)
                     sd.play(full_audio, samplerate=audio_stream.sample_rate)
@@ -84,7 +84,7 @@ class AudioPlayer:
                 app_logger.error(f"Playback failed: {e}")
             finally:
                 self.is_playing = False
-                
+
         await asyncio.to_thread(_play_sync)
 
     async def stop(self):

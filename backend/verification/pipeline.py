@@ -10,7 +10,7 @@ class VerificationPipeline:
 
     async def run(self, context: VerificationContext) -> List[VerificationReport]:
         required_strategy_names = VerificationPolicy.get_required_strategies(context.level)
-        
+
         if not required_strategy_names:
             app_logger.info(f"Task {context.task_id} requires NO verification (level {context.level.value}).")
             return [VerificationReport(
@@ -21,7 +21,7 @@ class VerificationPipeline:
                 verification_method="NONE",
                 retry_count=0
             )]
-            
+
         reports = []
         for name in required_strategy_names:
             strategy = self.registry.get_strategy(name)
@@ -40,5 +40,5 @@ class VerificationPipeline:
                     retry_count=context.retry_count,
                     failure_reason="Strategy not found"
                 ))
-                
+
         return reports

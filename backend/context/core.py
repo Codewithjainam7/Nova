@@ -27,12 +27,12 @@ class ContextEngine:
         """Runs the pipeline and returns the final Context Package."""
         try:
             package = await self.pipeline.build_context()
-            
+
             # Update metrics
             self.metrics.total_packages_built += 1
             n = self.metrics.total_packages_built
             self.metrics.avg_tokens = ((self.metrics.avg_tokens * (n - 1)) + package.total_estimated_tokens) / n
-            
+
             app_logger.debug(f"Built context package {package.context_id}.")
             return package
         except Exception as e:

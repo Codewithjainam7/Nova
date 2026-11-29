@@ -17,9 +17,9 @@ async def test_with_events(cmd: str):
     print(f"\n{'='*60}")
     print(f"TEST: {cmd}")
     print(f"{'='*60}")
-    
+
     events = []
-    
+
     async def listen_events():
         try:
             async with websockets.connect("ws://localhost:8000/ws/events", open_timeout=10) as ws:
@@ -34,7 +34,7 @@ async def test_with_events(cmd: str):
                         break
         except Exception as e:
             print(f"  [EVENT LISTENER ERROR] {e}")
-    
+
     async def send_chat():
         await asyncio.sleep(0.5)
         try:
@@ -50,7 +50,7 @@ async def test_with_events(cmd: str):
                         break
         except Exception as e:
             print(f"  [CHAT ERROR] {e}")
-    
+
     await asyncio.gather(listen_events(), send_chat())
 
 async def main():

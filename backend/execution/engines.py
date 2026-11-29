@@ -18,7 +18,7 @@ class ExecutionQueue:
         self.context = context
         self.tasks_map = {t.task_id: t for t in context.plan.tasks}
         self.dependencies = context.plan.dependencies
-        
+
     def get_ready_tasks(self) -> List[Task]:
         ready = []
         for task_id, task in self.tasks_map.items():
@@ -66,11 +66,11 @@ class TimeoutManager:
 class CancellationManager:
     def __init__(self):
         self.cancelled = False
-        
+
     def check(self):
         if self.cancelled:
             raise asyncio.CancelledError("Workflow was cancelled.")
-            
+
     def cancel(self):
         self.cancelled = True
 
@@ -82,7 +82,7 @@ class ProgressTracker:
         completed = [t for t, s in self.context.task_states.items() if s == ExecutionState.COMPLETED]
         remaining = [t for t, s in self.context.task_states.items() if s in (ExecutionState.PENDING, ExecutionState.READY, ExecutionState.WAITING)]
         running = [t for t, s in self.context.task_states.items() if s == ExecutionState.RUNNING]
-        
+
         return ExecutionProgress(
             current_task_id=running[0] if running else None,
             completed_tasks=completed,
@@ -95,9 +95,9 @@ class ExecutionMetrics:
     def __init__(self):
         self.total_retries = 0
         self.warnings = []
-        
+
     def add_retry(self):
         self.total_retries += 1
-        
+
     def add_warning(self, msg: str):
         self.warnings.append(msg)

@@ -12,7 +12,7 @@ from backend.core.logger import app_logger
 
 class AppActionRouter:
     """Routes semantic intents to the appropriate application controller."""
-    
+
     def __init__(self):
         self.calculator = CalculatorController()
         self.notepad = NotepadController()
@@ -22,7 +22,7 @@ class AppActionRouter:
         self.installer = SoftwareInstallerController()
         self.media = MediaWallpaperController()
         self.terminal = TerminalWorkspaceController()
-        
+
         self.registry: Dict[str, AppController] = {
             "spotify": self.spotify,
             "settings": self.settings,
@@ -51,7 +51,7 @@ class AppActionRouter:
         }
         self.last_output: Optional[str] = None
         self.last_file_path: Optional[str] = None
-        
+
     def _get_generic_exe(self, app_name: str) -> str:
         app_map = {
             "calculator": "calculator:",
@@ -74,17 +74,17 @@ class AppActionRouter:
         app_name_lower = app_name.lower().strip()
         self.last_output = None
         self.last_file_path = None
-        
+
         # 1. Look for specific dedicated controller
         controller = self.registry.get(app_name_lower)
-        
+
         # 2. Fallback to Generic UIA Controller
         if not controller:
             exe_name = self._get_generic_exe(app_name_lower)
             controller = GenericUIController(exe_name, app_name_lower)
-            
+
         app_logger.info(f"Routing intent '{intent}' for '{app_name}' to {controller.__class__.__name__}")
-        
+
         # 3. Ensure app is open and ready (skip for headless operations like folder organizing, installer, media, and terminal)
         headless_intents = {
             "organize", "organize_folder", "sort_folder", "clean_folder",
@@ -101,10 +101,10 @@ class AppActionRouter:
                 if not controller.wait_ready(timeout=10):
                     app_logger.error(f"Failed to launch or attach to {app_name}")
                     return False
-                
+
         # 4. Execute the intent
         success = controller.execute(intent, entity)
-        
+
         # 5. Extract output and generated file path if available
         if hasattr(controller, 'last_file_path') and controller.last_file_path:
             self.last_file_path = controller.last_file_path
@@ -114,5 +114,5 @@ class AppActionRouter:
             self.last_output = controller.last_result
         elif hasattr(controller, 'last_content') and controller.last_content:
             self.last_output = controller.last_content
-            
+
         return success

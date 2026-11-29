@@ -6,13 +6,13 @@ from backend.core.logger import app_logger
 class ResponseAssembler:
     """Assembles the final validated output object."""
     def assemble(self, formatted_content: str, metadata: Dict[str, Any], request: ResponseInput) -> ResponseOutput:
-        
+
         # Merge input metadata with parser metadata
         combined_metadata = {**request.metadata, **metadata}
-        
+
         # Calculate checksum for caching and integrity
         checksum = hashlib.sha256(formatted_content.encode()).hexdigest()
-        
+
         # Basic confidence calculation (could be more complex based on parsing success, provider scores, etc)
         confidence = 1.0
         if request.target_format.name == "JSON" and "parsed_json" not in combined_metadata:

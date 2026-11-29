@@ -24,7 +24,7 @@ class QualityPlatform:
         self.metrics = QualityMetrics()
         self.coverage = CoverageReporter()
         self.concurrency = ConcurrencyTester()
-        
+
     def aggregate_results(self, suite_result: TestSuiteResult):
         self.metrics.total_suites_run += 1
         if suite_result.total_tests > 0:

@@ -33,7 +33,7 @@ class WindowsApplicationManager:
         if action.action_type == DesktopActionType.APP_LAUNCH:
             if not app_name_or_path:
                 raise ValueError("App path or name required for APP_LAUNCH")
-            
+
             def _launch():
                 _ensure_desktop()
                 # Map common names to Windows executables
@@ -59,7 +59,7 @@ class WindowsApplicationManager:
                     if key in app_name_or_path.lower():
                         exe_name = mapped_name
                         break
-                
+
                 app_logger.info(f"WindowsApplicationManager: app_name_or_path={app_name_or_path}, mapped to exe_name={exe_name}")
 
                 # Handle URL navigation with browser
@@ -328,21 +328,21 @@ class WindowsApplicationManager:
                     # fallback to pywinauto if it's an exe that needs hooking
                     pywinauto.Application(backend="uia").start(exe_name)
                     _focus_window(app_name_or_path)
-            
+
             await asyncio.to_thread(_launch)
             # Give the app time to open and focus before subsequent actions (like typing)
             await asyncio.sleep(3.5)
             return True
-            
+
         elif action.action_type == DesktopActionType.APP_CLOSE:
             if not app_name_or_path:
                 raise ValueError("App name required for APP_CLOSE")
-            
+
             def _close():
                 for proc in psutil.process_iter(['name']):
                     if app_name_or_path.lower() in proc.info['name'].lower():
                         proc.terminate()
-            
+
             await asyncio.to_thread(_close)
             return True
         return False
@@ -352,7 +352,7 @@ class WindowsWindowManager:
         window_title = action.payload.get("title")
         if not window_title:
             return False
-            
+
         def _find_window():
             try:
                 # connect to the window by title regex
@@ -362,12 +362,12 @@ class WindowsWindowManager:
             except Exception as e:
                 app_logger.error(f"Window not found: {e}")
                 return None
-                
+
         def _manage():
             dlg = _find_window()
             if not dlg:
                 return False
-                
+
             if action.action_type == DesktopActionType.WINDOW_MINIMIZE:
                 dlg.minimize()
             elif action.action_type == DesktopActionType.WINDOW_MAXIMIZE:
@@ -381,14 +381,14 @@ class WindowsWindowManager:
                 # pywinauto expects rect or move
                 pass # Skipping exact resize/move logic for brevity unless requested
             return True
-            
+
         return await asyncio.to_thread(_manage)
 
 class WindowsMouseController:
     async def execute(self, action: DesktopAction) -> Any:
         x = action.payload.get("x")
         y = action.payload.get("y")
-        
+
         def _mouse_action():
             if action.action_type == DesktopActionType.MOUSE_MOVE:
                 pyautogui.moveTo(x, y)
@@ -406,7 +406,7 @@ class WindowsMouseController:
             elif action.action_type == DesktopActionType.MOUSE_SCROLL:
                 amount = action.payload.get("amount", 0)
                 pyautogui.scroll(amount)
-                
+
         await asyncio.to_thread(_mouse_action)
         return True
 
@@ -417,7 +417,7 @@ class WindowsKeyboardController:
             # Clear any stuck modifier keys
             for mod in ['ctrl', 'shift', 'alt', 'win']:
                 pyautogui.keyUp(mod)
-                
+
             if action.action_type == DesktopActionType.KEYBOARD_TYPE:
                 text = action.payload.get("text", "")
                 pyautogui.write(text, interval=0.05)
@@ -426,7 +426,7 @@ class WindowsKeyboardController:
                 pyautogui.hotkey(*keys)
                 if "enter" in keys:
                     time.sleep(2.5) # Wait for search results or page to load
-                
+
         await asyncio.to_thread(_keyboard_action)
         return True
 
@@ -439,7 +439,7 @@ class WindowsClipboardManager:
                 text = action.payload.get("text", "")
                 pyperclip.copy(text)
                 return True
-                
+
         return await asyncio.to_thread(_clipboard)
 
 class WindowsScreenshotManager:
@@ -455,7 +455,7 @@ class WindowsFilesystemManager:
         path = action.payload.get("path")
         if not path:
             raise ValueError(f"Path is required for {action.action_type}")
-            
+
         def _fs_action():
             if action.action_type == DesktopActionType.FS_CREATE_DIRECTORY:
                 os.makedirs(path, exist_ok=True)
@@ -502,9 +502,9 @@ class WindowsFilesystemManager:
                 return True
             elif action.action_type == DesktopActionType.FS_LIST:
                 return os.listdir(path)
-            
+
             return False
-            
+
         return await asyncio.to_thread(_fs_action)
 
 class WindowsProcessManager:
@@ -533,7 +533,7 @@ from backend.desktop.controllers.registry import AppActionRouter
 class WindowsIntentManager:
     def __init__(self):
         self.router = AppActionRouter()
-        
+
     async def execute(self, action: DesktopAction) -> Any:
         if action.action_type == DesktopActionType.APP_INTENT_EXECUTE:
             app_name = action.payload.get("app")
@@ -541,10 +541,10 @@ class WindowsIntentManager:
             entity = action.payload.get("entity")
             if not app_name or not intent:
                 raise ValueError("app and intent are required for APP_INTENT_EXECUTE")
-                
+
             def _execute_intent():
                 return self.router.execute(app_name, intent, entity)
-                
+
             success = await asyncio.to_thread(_execute_intent)
             if success and self.router.last_output:
                 action.payload["output"] = self.router.last_output

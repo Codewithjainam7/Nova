@@ -34,18 +34,18 @@ class PluginSystem:
         """Discovers, loads, and validates all plugins on startup."""
         start = time.time()
         manifests = await self.manager.loader.discover()
-        
+
         for manifest in manifests:
             success = await self.manager.lifecycle.load(manifest.plugin_id)
             if success:
                 self.metrics.total_plugins_loaded += 1
-                
+
         elapsed = (time.time() - start) * 1000
         self._update_metric("avg_load_latency_ms", elapsed)
 
     async def enable_plugin(self, plugin_id: str):
         await self.manager.lifecycle.enable(plugin_id)
-        
+
     async def disable_plugin(self, plugin_id: str):
         await self.manager.lifecycle.disable(plugin_id)
 
@@ -53,7 +53,7 @@ class PluginSystem:
         """Executes an action within the plugin's sandboxed runtime."""
         payload = payload or {}
         PluginLogger.log_invocation(plugin_id, action, "START")
-        
+
         try:
             result = await self.manager.runtime.invoke(plugin_id, action, payload)
             PluginLogger.log_invocation(plugin_id, action, "SUCCESS")

@@ -29,8 +29,8 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
   const handleConnect = async (id: string, type: string, name: string) => {
     if (type === 'oauth2') {
       try {
-        const res = await fetch(`http://localhost:8000/integrations/${id}/connect`, { 
-          method: 'POST', 
+        const res = await fetch(`http://localhost:8000/integrations/${id}/connect`, {
+          method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({})
         });
@@ -73,7 +73,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
             className="bg-[#1a1a1a] border border-white/10 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden"
           >
             <div className="p-6 relative">
-              <button 
+              <button
                 onClick={onClose}
                 className="absolute top-4 right-4 text-white/50 hover:text-white transition-colors"
               >
@@ -97,7 +97,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                 <div className="text-xs font-semibold text-white/40 uppercase tracking-wider mb-2">
                   Recommended Integrations
                 </div>
-                
+
                 {recommended.map(int => (
                   <div key={int.id} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/5 hover:border-white/10 transition-colors">
                     <div className="flex items-center space-x-3">
@@ -108,9 +108,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
                       )}
                       <span className="text-white font-medium">{int.name}</span>
                     </div>
-                    
+
                     {!int.connected && (
-                      <button 
+                      <button
                         onClick={() => handleConnect(int.id, int.type, int.name)}
                         className="px-3 py-1.5 rounded-lg bg-blue-500 hover:bg-blue-600 text-white text-xs font-medium transition-colors"
                       >
@@ -122,7 +122,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({ isOpen, onClos
               </div>
 
               <div className="mt-8">
-                <button 
+                <button
                   onClick={onClose}
                   className="w-full py-3 rounded-xl bg-white text-black font-semibold flex items-center justify-center space-x-2 hover:bg-white/90 transition-colors"
                 >

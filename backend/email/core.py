@@ -15,10 +15,10 @@ class EmailLogger:
 class EmailCache:
     def __init__(self):
         self._cache = {}
-        
+
     def get(self, key: str) -> Optional[Any]:
         return self._cache.get(key)
-        
+
     def set(self, key: str, value: Any):
         self._cache[key] = value
 
@@ -37,11 +37,11 @@ class EmailExecutor:
     async def execute(self, action: EmailAction) -> Any:
         start = time.time()
         EmailLogger.log_action(action, "START")
-        
+
         if not self.manager.permissions.check(action):
             self.metrics.failed_actions += 1
             raise PermissionError(f"Action {action.action_type.name} denied by permission level {self.manager.permissions.level.name}")
-            
+
         try:
             # Handle AI/Workflow specific actions
             if action.action_type.name == "COMPOSE_AI":
@@ -54,10 +54,10 @@ class EmailExecutor:
                 if not adapter:
                     raise ValueError(f"No adapter found for provider {action.provider.name}")
                 result = await adapter.execute(action)
-                
+
             EmailLogger.log_action(action, "SUCCESS")
             self.metrics.total_actions += 1
-            
+
             elapsed = (time.time() - start) * 1000
             if action.action_type.name == "READ":
                 self._update_metric("avg_read_latency_ms", elapsed)
@@ -65,7 +65,7 @@ class EmailExecutor:
                 self._update_metric("avg_send_latency_ms", elapsed)
             elif action.action_type.name in ["COMPOSE_AI", "SUMMARIZE_THREAD"]:
                 self._update_metric("avg_ai_latency_ms", elapsed)
-                
+
             return result
         except Exception as e:
             EmailLogger.log_action(action, f"FAILED: {str(e)}")

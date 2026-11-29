@@ -19,7 +19,7 @@ class IntentDetector:
     def detect_intent(self, query: str) -> Intent:
         # A real implementation would parse the LLM output
         app_logger.debug(f"Detecting intent for query: {query}")
-        
+
         # Simple heuristic for testing
         query_lower = query.lower()
         if "open" in query_lower or "launch" in query_lower:

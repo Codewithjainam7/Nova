@@ -3,7 +3,7 @@ from backend.verification.schema import VerificationLevel
 
 class VerificationPolicy:
     """Defines which strategies to run based on the VerificationLevel."""
-    
+
     @staticmethod
     def get_required_strategies(level: VerificationLevel) -> List[str]:
         if level == VerificationLevel.NONE:

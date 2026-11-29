@@ -35,7 +35,7 @@ class VerificationManager:
         Handles recovery rules based on failure types.
         """
         self.metrics.total_verifications += 1
-        
+
         # Prevent infinite loops in retry
         if context.retry_count >= context.max_retries:
             return VerificationReport(
@@ -51,16 +51,16 @@ class VerificationManager:
 
         reports = await self.pipeline.run(context)
         VerificationLogger.log_result(reports)
-        
+
         # Aggregate logic: If ANY strategy fails, the entire verification fails.
         overall_status = VerificationStatus.SUCCESS
         lowest_conf = 1.0
         failure_reasons = []
         recovery_suggestions = []
-        
+
         for r in reports:
             lowest_conf = min(lowest_conf, r.confidence)
-            
+
             if r.status == VerificationStatus.FAILED:
                 overall_status = VerificationStatus.FAILED
                 failure_reasons.append(r.failure_reason)
@@ -68,7 +68,7 @@ class VerificationManager:
                     recovery_suggestions.append(r.recovery_suggestion)
             elif r.status == VerificationStatus.UNKNOWN and overall_status == VerificationStatus.SUCCESS:
                 overall_status = VerificationStatus.UNKNOWN
-                
+
         # Recovery Rules (Recovery Suggestion / Escalate)
         if overall_status == VerificationStatus.FAILED:
             self.metrics.failed_verifications += 1
@@ -77,7 +77,7 @@ class VerificationManager:
                 self.metrics.retries_requested += 1
             else:
                 overall_status = VerificationStatus.MANUAL_CONFIRMATION
-        
+
         return VerificationReport(
             execution_id=context.execution_id,
             task_id=context.task_id,

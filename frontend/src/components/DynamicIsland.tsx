@@ -74,7 +74,7 @@ export interface ThemeConfig {
   accentClass: string;
 }
 
-export const THEMES: Record<PaletteThemeKey, ThemeConfig> = {
+const THEMES: Record<PaletteThemeKey, ThemeConfig> = {
   rgb: { key: 'rgb', name: 'Chroma RGB Wave', color: '#00dfd8', accentClass: 'text-cyan-400' },
   pink: { key: 'pink', name: 'Sakura Pink', color: '#f472b6', accentClass: 'text-rose-400' },
   cyan: { key: 'cyan', name: 'Cyber Cyan', color: '#22d3ee', accentClass: 'text-cyan-400' },
@@ -86,7 +86,7 @@ export const THEMES: Record<PaletteThemeKey, ThemeConfig> = {
   silver: { key: 'silver', name: 'Ice Titanium', color: '#e2e8f0', accentClass: 'text-slate-200' },
 };
 
-export const THEME_KEYS: PaletteThemeKey[] = ['rgb', 'pink', 'cyan', 'purple', 'emerald', 'amber', 'orange', 'crimson', 'silver'];
+const THEME_KEYS: PaletteThemeKey[] = ['rgb', 'pink', 'cyan', 'purple', 'emerald', 'amber', 'orange', 'crimson', 'silver'];
 
 export const DynamicIsland: React.FC = () => {
   const { islandState, setIslandState, activeHeadsUp, setActiveHeadsUp } = useNovaStore();
@@ -98,7 +98,7 @@ export const DynamicIsland: React.FC = () => {
   const [recentResponse, setRecentResponse] = useState<string | null>(null);
   const [currentTime, setCurrentTime] = useState('');
   const [isPinned, setIsPinned] = useState(false);
-  
+
   // Autonomous Incoming Message & Heads-Up Quick-Reply States
   const [replyDraft, setReplyDraft] = useState('');
   const [isEditingReply, setIsEditingReply] = useState(false);
@@ -118,7 +118,7 @@ export const DynamicIsland: React.FC = () => {
       setIsEditingReply(false);
     }
   }, [activeHeadsUp]);
-  
+
   // Media State & High-Precision Audio Sync Clock (Declared FIRST to avoid TDZ ReferenceError)
   const [currentMedia, setCurrentMedia] = useState<MediaTrack | null>(null);
   const [playbackPos, setPlaybackPos] = useState<number>(0);
@@ -341,23 +341,27 @@ export const DynamicIsland: React.FC = () => {
     };
   }, []);
 
+  const mediaStatus = currentMedia?.status;
+  const mediaDuration = currentMedia?.duration ?? 0;
+  const mediaTitle = currentMedia?.title;
+
   // Smooth 100ms client-side playback ticker for fluid scrubber progress (Continuous sub-second glide)
   useEffect(() => {
-    if (!currentMedia || currentMedia.status !== 'playing') return;
+    if (!mediaTitle || mediaStatus !== 'playing') return;
     const ticker = setInterval(() => {
       const now = Date.now();
-      if (lastSyncRef.current && lastSyncRef.current.title === currentMedia.title) {
+      if (lastSyncRef.current && lastSyncRef.current.title === mediaTitle) {
         const elapsed = (now - lastSyncRef.current.ts) / 1000;
         const currentCalculatedPos = lastSyncRef.current.pos + elapsed;
-        if (currentMedia.duration > 0 && currentCalculatedPos >= currentMedia.duration) {
-          setPlaybackPos(currentMedia.duration);
+        if (mediaDuration > 0 && currentCalculatedPos >= mediaDuration) {
+          setPlaybackPos(mediaDuration);
         } else {
           setPlaybackPos(currentCalculatedPos);
         }
       }
     }, 100);
     return () => clearInterval(ticker);
-  }, [currentMedia?.status, currentMedia?.duration, currentMedia?.title]);
+  }, [mediaStatus, mediaDuration, mediaTitle]);
 
   // Poll Real Hardware Telemetry (psutil + nvidia-smi + windows display + phone)
   useEffect(() => {

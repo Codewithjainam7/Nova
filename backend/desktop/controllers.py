@@ -9,7 +9,7 @@ class MouseController:
     async def click(self, button: str = "left"):
         app_logger.debug(f"Mouse clicked: {button}")
         await asyncio.sleep(0.01)
-        
+
     async def scroll(self, amount: int):
         app_logger.debug(f"Mouse scrolled: {amount}")
         await asyncio.sleep(0.01)
