@@ -13,7 +13,7 @@ const getCameraStreamWithTimeout = async (timeoutMs = 2800): Promise<MediaStream
     return null;
   }
   const req = navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' },
+    video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
     audio: false,
   });
   const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));

@@ -17,9 +17,11 @@ export const useHandGestures = () => {
   });
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
   const landmarkerRef = useRef<HandLandmarker | null>(null);
   const isRunningRef = useRef(false);
   const lastVideoTimeRef = useRef(-1);
+  const camInitLockRef = useRef(false);
 
   const predict = useCallback(() => {
     const video = videoRef.current;
@@ -71,28 +73,36 @@ export const useHandGestures = () => {
     }
   }, []);
 
-  const initVision = useCallback(async () => {
-    try {
-      const vision = await FilesetResolver.forVisionTasks(
-        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
-      );
-      const landmarker = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: {
-          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-          delegate: "GPU"
-        },
-        runningMode: "VIDEO",
-        numHands: 1,
-        minHandDetectionConfidence: 0.5,
-        minHandPresenceConfidence: 0.5,
-        minTrackingConfidence: 0.5
-      });
-      landmarkerRef.current = landmarker;
+  const stopCameraStream = useCallback(() => {
+    isRunningRef.current = false;
+    gestureStateRef.current.isActive = false;
+    delete (window as any).__adaCaptureCameraFrame;
+    delete (window as any).__adaGetCameraStream;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+      videoRef.current = null;
+    }
+  }, []);
 
-      // Start webcam cleanly (prefer HD if supported, never reject dark night rooms)
+  const startCameraStream = useCallback(async () => {
+    if (camInitLockRef.current || streamRef.current || !landmarkerRef.current || document.hidden) {
+      return;
+    }
+    camInitLockRef.current = true;
+    try {
+      // Start shared MediaFoundation webcam stream only while foregrounded
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" }
       });
+      if (document.hidden) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      streamRef.current = stream;
       (window as any).__adaGetCameraStream = () => stream;
 
       const video = document.createElement('video');
@@ -104,6 +114,7 @@ export const useHandGestures = () => {
       videoRef.current = video;
 
       video.addEventListener('loadeddata', () => {
+        if (streamRef.current !== stream) return;
         isRunningRef.current = true;
         (window as any).__adaCaptureCameraFrame = () => {
           try {
@@ -136,26 +147,75 @@ export const useHandGestures = () => {
         };
         predict();
       });
-
     } catch (err) {
-      console.error("Error initializing hand gestures:", err);
+      console.error("Error acquiring camera for hand gestures:", err);
+    } finally {
+      camInitLockRef.current = false;
     }
   }, [predict]);
 
+  const initVision = useCallback(async () => {
+    try {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.3/wasm"
+      );
+      const landmarker = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: {
+          modelAssetPath: "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+          delegate: "GPU"
+        },
+        runningMode: "VIDEO",
+        numHands: 1,
+        minHandDetectionConfidence: 0.5,
+        minHandPresenceConfidence: 0.5,
+        minTrackingConfidence: 0.5
+      });
+      landmarkerRef.current = landmarker;
+      if (document.hasFocus() && !document.hidden) {
+        await startCameraStream();
+      }
+    } catch (err) {
+      console.error("Error initializing hand gestures:", err);
+    }
+  }, [startCameraStream]);
+
   useEffect(() => {
     initVision();
-    return () => {
-      isRunningRef.current = false;
-      delete (window as any).__adaCaptureCameraFrame;
-      delete (window as any).__adaGetCameraStream;
-      if (videoRef.current && videoRef.current.srcObject) {
-        (videoRef.current.srcObject as MediaStream).getTracks().forEach(t => t.stop());
+
+    let blurTimer: ReturnType<typeof setTimeout> | null = null;
+    const handleVisibilityOrFocus = () => {
+      if (blurTimer) {
+        clearTimeout(blurTimer);
+        blurTimer = null;
       }
-      if (landmarkerRef.current) {
-        landmarkerRef.current.close();
+      if (document.hidden || !document.hasFocus()) {
+        // Release background webcam handle cleanly when user switches to Chrome/Meet or other video apps
+        blurTimer = setTimeout(() => {
+          if (document.hidden || !document.hasFocus()) {
+            stopCameraStream();
+          }
+        }, 1200);
+      } else {
+        startCameraStream();
       }
     };
-  }, [initVision]);
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('blur', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      if (blurTimer) clearTimeout(blurTimer);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('blur', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      stopCameraStream();
+      if (landmarkerRef.current) {
+        landmarkerRef.current.close();
+        landmarkerRef.current = null;
+      }
+    };
+  }, [initVision, startCameraStream, stopCameraStream]);
 
   return gestureStateRef;
 };

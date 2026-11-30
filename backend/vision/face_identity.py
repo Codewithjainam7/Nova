@@ -1094,14 +1094,18 @@ class FaceIdentityEngine:
                 self._live_cap = None
 
         valid_cached = None
-        if (not keep_open) and self._latest_frame_bytes and (time.time() - self._latest_frame_ts) < 5.0:
+        if self._latest_frame_bytes and (time.time() - self._latest_frame_ts) < 5.0:
             cached = self._decode_image(self._latest_frame_bytes)
             if cached is not None and float(cached.mean()) >= 3.0 and float(cached.std()) >= 1.5:
                 valid_cached = cached
-                # Use fresh HD frontend frame immediately when there's no glowing saturated phone blowout
+                # Prefer fresh non-black frontend WebRTC frames so Windows FrameServer stays shared cleanly
                 sat_c = float((cached >= 220).all(axis=2).mean())
                 p97_c = float(np.percentile(cached, 97))
-                if cached.shape[1] >= 960 and sat_c < 0.008 and not (float(cached.mean()) < 105.0 and p97_c >= 210.0):
+                if keep_open or (
+                    cached.shape[1] >= 960
+                    and sat_c < 0.008
+                    and not (float(cached.mean()) < 105.0 and p97_c >= 210.0)
+                ):
                     self._last_capture_brackets = [cached]
                     return cached
             elif cached is not None:
@@ -1110,50 +1114,23 @@ class FaceIdentityEngine:
                 )
 
         if sys.platform == "win32":
-            attempts = (
-                (cv2.CAP_DSHOW, True),
-                (cv2.CAP_MSMF, True),
-                (cv2.CAP_MSMF, False),
-                (cv2.CAP_ANY, False),
-            )
+            # Prefer shared MediaFoundation FrameServer cleanly; never call cap.set() so system camera quality stays untouched
+            attempts = (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY)
         else:
-            attempts = ((cv2.CAP_ANY, True), (cv2.CAP_ANY, False))
+            attempts = (cv2.CAP_ANY,)
 
         diag_notes: List[str] = []
-        for backend_flag, request_hd in attempts:
+        for backend_flag in attempts:
             cap = None
-            orig_ae = None
-            orig_exp = None
-            exp_modified = False
-
-            def _restore_exposure(c):
-                if exp_modified and orig_ae is not None and orig_exp is not None:
-                    try:
-                        c.set(cv2.CAP_PROP_AUTO_EXPOSURE, orig_ae)
-                        c.set(cv2.CAP_PROP_EXPOSURE, orig_exp)
-                        c.read()
-                    except Exception:
-                        pass
-
             try:
                 cap = cv2.VideoCapture(camera_index, backend_flag)
                 if not cap or not cap.isOpened():
                     diag_notes.append(f"flag={backend_flag}:not_opened")
                     continue
-                if request_hd:
-                    try:
-                        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 1280)
-                        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 720)
-                    except Exception:
-                        pass
-                try:
-                    orig_ae = cap.get(cv2.CAP_PROP_AUTO_EXPOSURE)
-                    orig_exp = cap.get(cv2.CAP_PROP_EXPOSURE)
-                except Exception:
-                    orig_ae, orig_exp = None, None
 
                 best_frame = None
                 best_brightness = -1.0
+                black_frames = 0
                 consecutive_fails = 0
                 for _ in range(max(1, warmup_frames)):
                     try:
@@ -1163,6 +1140,9 @@ class FaceIdentityEngine:
                     if ok and frm is not None and frm.size > 0:
                         consecutive_fails = 0
                         b = float(frm.mean())
+                        if b < 0.8:
+                            black_frames += 1
+                            continue
                         if best_frame is None or b >= best_brightness:
                             best_frame = frm
                             best_brightness = b
@@ -1173,39 +1153,12 @@ class FaceIdentityEngine:
                     time.sleep(0.04)
 
                 if best_frame is None:
-                    diag_notes.append(f"flag={backend_flag}:no_frames")
+                    reason = "black_frames" if black_frames > 0 else "no_frames"
+                    diag_notes.append(f"flag={backend_flag}:{reason}")
                     continue
 
-                brackets: List[np.ndarray] = [best_frame]
-                saturated_frac = float((best_frame >= 220).all(axis=2).mean())
-                p97 = float(np.percentile(best_frame, 97))
-                if saturated_frac >= 0.008 or (float(best_frame.mean()) < 105.0 and p97 >= 210.0):
-                    base_exp = int(round(orig_exp)) if (orig_exp is not None and -13.0 <= orig_exp <= -1.0) else -6
-                    try:
-                        cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
-                        exp_modified = True
-                        for target_exp in (max(-12, base_exp - 2), max(-12, base_exp - 4)):
-                            if target_exp >= base_exp:
-                                continue
-                            if not cap.set(cv2.CAP_PROP_EXPOSURE, float(target_exp)):
-                                continue
-                            low_frm = None
-                            for _ in range(4):
-                                time.sleep(0.03)
-                                try:
-                                    ok_b, cand_b = cap.read()
-                                except Exception:
-                                    ok_b, cand_b = False, None
-                                if ok_b and cand_b is not None and cand_b.size > 0:
-                                    low_frm = cand_b
-                            if low_frm is not None and int(low_frm.max()) >= 28 and float(low_frm.mean()) >= 1.2:
-                                brackets.append(low_frm)
-                    except Exception as be:
-                        app_logger.debug(f"[FaceIdentity] Low-exposure bracket skipped: {be}")
-
-                self._last_capture_brackets = brackets
+                self._last_capture_brackets = [best_frame]
                 if keep_open:
-                    _restore_exposure(cap)
                     with self._live_cam_lock:
                         if self._live_cap is not None and self._live_cap is not cap:
                             try:
@@ -1220,7 +1173,6 @@ class FaceIdentityEngine:
                 diag_notes.append(f"flag={backend_flag}:err={e}")
             finally:
                 if cap is not None:
-                    _restore_exposure(cap)
                     try:
                         cap.release()
                     except Exception:

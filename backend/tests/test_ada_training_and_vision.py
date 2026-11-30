@@ -879,6 +879,59 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
             await ada_main.websocket_chat(ws_island)
             self.assertFalse(any(m.get("is_greeting") for m in ws_island.sent))
 
+    def test_capture_webcam_rejects_black_frames_and_prefers_msmf_on_windows(self):
+        import cv2
+
+        black_frm = np.zeros((240, 320, 3), dtype=np.uint8)
+        bright_frm = np.full((240, 320, 3), 90, dtype=np.uint8)
+        attempted_flags = []
+
+        class _FakeShutterCap:
+            def __init__(self, idx, flag):
+                attempted_flags.append(flag)
+                self._flag = flag
+                self._open = True
+                self.set_calls = []
+
+            def isOpened(self):
+                return self._open
+
+            def set(self, *args):
+                self.set_calls.append(args)
+                return True
+
+            def get(self, *args):
+                return 0.0
+
+            def read(self):
+                # MSMF returns pitch-black frame (0.0); DSHOW fallback yields valid frame
+                if self._flag == cv2.CAP_MSMF:
+                    return (True, black_frm)
+                return (True, bright_frm)
+
+            def release(self):
+                self._open = False
+
+        created_caps = []
+
+        def _make_cap(idx, flag):
+            c = _FakeShutterCap(idx, flag)
+            created_caps.append(c)
+            return c
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            eng = FaceIdentityEngine(gallery_path=Path(tmpd) / "g.json", sync_profile=False, watch_dirs=[])
+            with patch("backend.vision.face_identity.sys.platform", "win32"), \
+                 patch("cv2.VideoCapture", side_effect=_make_cap):
+                out = eng.capture_webcam_frame(warmup_frames=2, keep_open=False)
+
+        self.assertIsNotNone(out)
+        self.assertGreater(float(out.mean()), 50.0)
+        self.assertEqual(attempted_flags[0], cv2.CAP_MSMF)
+        self.assertIn(cv2.CAP_DSHOW, attempted_flags)
+        # Never mutate hardware camera exposure/gain/resolution settings
+        self.assertTrue(all(len(c.set_calls) == 0 for c in created_caps))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
