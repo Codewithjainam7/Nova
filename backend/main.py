@@ -61,6 +61,15 @@ async def lifespan(app: FastAPI):
     from backend.core.environment import is_cloud_mode
     cloud_mode = is_cloud_mode()
 
+    # Wire shared AIProviderManager into MemoryEngine consolidator for semantic summarization
+    try:
+        from backend.memory.core import MemoryEngine
+        mem_engine = di_container.resolve(MemoryEngine)
+        if mem_engine and getattr(mem_engine, "consolidator", None):
+            mem_engine.consolidator.provider_manager = provider_manager
+    except Exception as me:
+        app_logger.debug(f"Memory consolidator provider wiring notice: {me}")
+
     if not cloud_mode:
         # Start Auto-ADB Scanner (Local mode only)
         try:
@@ -69,6 +78,13 @@ async def lifespan(app: FastAPI):
             app.state.zeroconf_tuple = start_auto_adb(DeviceManager())
         except Exception as e:
             app_logger.error(f"Failed to start Auto-ADB: {e}")
+
+        # Start Real-Time Phone Notification Watcher (WhatsApp/Telegram/Instagram/SMS -> Dynamic Island)
+        try:
+            from backend.devices.notification_watcher import notification_watcher
+            notification_watcher.start(events_manager=events_ws_manager, interval_seconds=5.0)
+        except Exception as nw_err:
+            app_logger.warning(f"Failed to start Notification Watcher: {nw_err}")
 
         # Start Autonomous "Hey ADA" Wake Word Engine (Local mode only)
         try:
@@ -183,6 +199,11 @@ async def lifespan(app: FastAPI):
     # Shutdown Sequence
     app_logger.info("Initiating ADA Runtime Shutdown...")
     try:
+        from backend.devices.notification_watcher import notification_watcher
+        await notification_watcher.stop()
+    except Exception:
+        pass
+    try:
         from backend.cloud.tunnel import tunnel_manager
         tunnel_manager.stop_tunnel()
     except Exception:
@@ -288,6 +309,82 @@ async def get_tiered_memory():
         "user_profile": tiered_memory.read_user_profile(),
         "system_facts": tiered_memory.read_system_facts()
     }
+
+def _serialize_memory_item(item) -> Dict[str, Any]:
+    return {
+        "id": item.memory_id,
+        "type": item.memory_type.value if hasattr(item.memory_type, "value") else str(item.memory_type),
+        "content": item.content,
+        "importance": round(float(getattr(item, "importance", 1.0)), 2),
+        "created_at": item.created_at.isoformat() if getattr(item, "created_at", None) else "",
+        "metadata": getattr(item, "metadata", {}) or {},
+    }
+
+@app.get("/api/memory/items")
+async def list_or_search_memory_items(q: str = "", limit: int = 30):
+    """Lists recent memories or performs semantic vector search over ChromaDB + SQLite."""
+    from backend.memory.core import MemoryEngine
+    from backend.memory.schema import MemoryQuery
+    mem_engine = di_container.resolve(MemoryEngine)
+    if not mem_engine:
+        return {"status": "ok", "items": [], "mode": "unavailable"}
+
+    safe_limit = max(1, min(int(limit), 100))
+    query_clean = (q or "").strip()
+    if query_clean:
+        mem_q = MemoryQuery(query_text=query_clean, top_k=safe_limit, min_similarity=0.20)
+        items = await mem_engine.search(mem_q)
+        # Supplement with exact substring matches from SQLite if vector recall returned fewer
+        if len(items) < safe_limit:
+            seen_ids = {it.memory_id for it in items}
+            q_low = query_clean.lower()
+            for candidate in mem_engine.store.get_all():
+                if candidate.memory_id not in seen_ids and q_low in (candidate.content or "").lower():
+                    items.append(candidate)
+                    seen_ids.add(candidate.memory_id)
+                if len(items) >= safe_limit:
+                    break
+        return {"status": "ok", "mode": "semantic_search", "items": [_serialize_memory_item(it) for it in items]}
+
+    all_items = mem_engine.store.get_all()
+    all_items.sort(key=lambda it: getattr(it, "created_at", 0), reverse=True)
+    return {"status": "ok", "mode": "recent", "items": [_serialize_memory_item(it) for it in all_items[:safe_limit]]}
+
+class MemoryItemCreatePayload(BaseModel):
+    content: str
+    memory_type: str = "SEMANTIC_MEMORY"
+    importance: float = 0.8
+
+@app.post("/api/memory/items")
+async def create_memory_item(payload: MemoryItemCreatePayload):
+    from backend.memory.core import MemoryEngine
+    from backend.memory.schema import MemoryItem, MemoryType
+    mem_engine = di_container.resolve(MemoryEngine)
+    text = (payload.content or "").strip()
+    if not text:
+        return {"status": "error", "message": "Memory content is required."}
+    try:
+        mtype = MemoryType(payload.memory_type)
+    except Exception:
+        mtype = MemoryType.SEMANTIC_MEMORY
+    item = MemoryItem(memory_type=mtype, content=text, importance=max(0.0, min(1.0, float(payload.importance))))
+    await mem_engine.add(item)
+    return {"status": "ok", "item": _serialize_memory_item(item)}
+
+@app.delete("/api/memory/items/{memory_id}")
+async def delete_memory_item(memory_id: str):
+    from backend.memory.core import MemoryEngine
+    mem_engine = di_container.resolve(MemoryEngine)
+    await mem_engine.forget(memory_id)
+    return {"status": "ok", "deleted": memory_id}
+
+@app.post("/api/memory/consolidate")
+async def consolidate_memory_endpoint():
+    from backend.memory.core import MemoryEngine
+    mem_engine = di_container.resolve(MemoryEngine)
+    mem_engine.consolidator.provider_manager = provider_manager
+    summary = await mem_engine.run_maintenance()
+    return summary or {"status": "ok"}
 
 @app.get("/auth/{service_id}/callback")
 async def oauth_callback(service_id: str, code: str):
@@ -560,6 +657,13 @@ async def scan_phone_endpoint():
     summary = dm.execute_action("scan_phone", "")
     return {"status": "ok", "summary": summary}
 
+@app.post("/api/devices/arm-wireless")
+async def arm_wireless_adb_endpoint():
+    """Arms ADB TCP/IP port 5555 on an attached USB phone and discovers its Wi-Fi endpoint."""
+    from backend.devices.core import DeviceManager
+    dm = DeviceManager()
+    return await asyncio.to_thread(dm.arm_wireless_adb)
+
 @app.get("/api/vision/faces")
 async def list_faces_endpoint():
     from backend.vision.face_identity import face_identity
@@ -635,6 +739,33 @@ async def stop_live_vision_endpoint():
     from backend.vision.face_identity import face_identity
     released = await asyncio.to_thread(face_identity.stop_live_webcam)
     return {"status": "ok", "released": released}
+
+class ScreenAnalyzePayload(BaseModel):
+    question: str = "What is currently on my screen?"
+    source: str = "desktop"
+    image_base64: Optional[str] = None
+
+@app.post("/api/vision/screen/analyze")
+async def analyze_screen_endpoint(payload: Optional[ScreenAnalyzePayload] = None):
+    """Captures desktop or connected phone screen and answers using Multimodal Vision AI + WinRT OCR."""
+    import base64
+    from backend.vision.screen_vision import analyze_screen_question
+    from backend.devices.core import DeviceManager
+
+    req_data = payload or ScreenAnalyzePayload()
+    img_bytes = None
+    if req_data.image_base64:
+        b64 = req_data.image_base64.split(",", 1)[1] if "," in req_data.image_base64 else req_data.image_base64
+        img_bytes = base64.b64decode(b64)
+
+    dm = DeviceManager() if req_data.source == "phone" else None
+    return await analyze_screen_question(
+        question=req_data.question,
+        source=req_data.source,
+        image_bytes=img_bytes,
+        provider_manager=provider_manager,
+        device_manager=dm,
+    )
 
 @app.get("/api/missions")
 async def get_missions():
@@ -1489,6 +1620,41 @@ async def dismiss_incoming_message(payload: dict = None):
         events_manager=events_ws_manager
     )
     return res
+
+@app.post("/api/messaging/poll")
+async def poll_phone_notifications(include_existing: bool = False):
+    """Polls connected Android phone notifications once and forwards any new message to Dynamic Island."""
+    from backend.devices.notification_watcher import notification_watcher
+    from backend.devices.messaging import messaging_hub
+    fresh = await asyncio.to_thread(
+        notification_watcher.poll_once,
+        None,
+        False if include_existing else None,
+    )
+    dispatched = []
+    for item in fresh:
+        msg = await messaging_hub.receive_message(
+            sender=item["sender"],
+            platform=item["platform"],
+            message=item["message"],
+            events_manager=events_ws_manager,
+        )
+        dispatched.append(msg.dict())
+    return {"status": "ok", "count": len(dispatched), "messages": dispatched}
+
+@app.get("/api/messaging/watcher/status")
+async def notification_watcher_status():
+    from backend.devices.notification_watcher import notification_watcher
+    return notification_watcher.get_status()
+
+@app.post("/api/messaging/watcher/toggle")
+async def toggle_notification_watcher(payload: dict = None):
+    from backend.devices.notification_watcher import notification_watcher
+    enabled = payload.get("enabled") if isinstance(payload, dict) and "enabled" in payload else (not notification_watcher.enabled)
+    notification_watcher.enabled = bool(enabled)
+    if notification_watcher.enabled and not notification_watcher._running:
+        notification_watcher.start(events_manager=events_ws_manager, interval_seconds=5.0)
+    return notification_watcher.get_status()
 
 @app.get("/api/system/media/current")
 async def get_current_system_media():

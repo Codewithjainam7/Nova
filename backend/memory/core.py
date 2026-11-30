@@ -67,7 +67,7 @@ class MemoryEngine:
         self.retriever = MemoryRetriever(self.store, self.cache, self.embedder, self.ranker)
 
         self.summarizer = MemorySummarizer()
-        self.consolidator = MemoryConsolidator(self.store, self.summarizer)
+        self.consolidator = MemoryConsolidator(self.store, self.summarizer, embedder=self.embedder)
         self.cleaner = MemoryCleaner(self.store, self.cache, self.policy)
 
     async def add(self, item: MemoryItem):
@@ -98,5 +98,6 @@ class MemoryEngine:
 
     async def run_maintenance(self):
         """Called periodically to consolidate and clean memory."""
-        await self.consolidator.consolidate()
+        summary = await self.consolidator.consolidate()
         await self.cleaner.clean()
+        return summary

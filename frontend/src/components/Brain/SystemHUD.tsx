@@ -4,8 +4,9 @@ import {
   Cpu, HardDrive, Wifi, Shield, Radio, Sparkles, Terminal, Mic,
   Sliders, Smartphone, FolderSync, Calendar, FileText, Keyboard,
   Zap, CheckCircle2, Save, Activity, Volume2, Folder, Download, Image,
-  ChevronLeft, ChevronRight, Camera
+  ChevronLeft, ChevronRight, Camera, Database
 } from 'lucide-react';
+import { MemoryExplorer } from '../Memory/MemoryExplorer';
 import { useWidgetStore } from '../../store/useWidgetStore';
 import { useNovaStore } from '../../store/useNovaStore';
 import { useNovaWebSocket } from '../../contexts/NovaWebSocket';
@@ -210,6 +211,7 @@ export const SystemHUD: React.FC = () => {
   // Responsive sidebar drawer states (collapsible for all screen resolutions)
   const [isLeftCollapsed, setIsLeftCollapsed] = useState(false);
   const [isRightCollapsed, setIsRightCollapsed] = useState(false);
+  const [isMemoryOpen, setIsMemoryOpen] = useState(false);
 
   useEffect(() => {
     setTempNote(scratchpadNote);
@@ -377,6 +379,15 @@ export const SystemHUD: React.FC = () => {
                 ? (liveRecognizedNames.length > 0 ? `LIVE: ${liveRecognizedNames.join(', ')}` : 'LIVE: ON')
                 : 'LIVE VISION'}
             </span>
+          </button>
+
+          <button
+            onClick={() => setIsMemoryOpen(true)}
+            title="Open Semantic Memory Explorer"
+            className="px-2.5 sm:px-3 py-1.5 rounded-xl bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/50 text-blue-100 hover:text-white text-[11px] sm:text-xs font-hud tracking-wider transition-all flex items-center gap-1.5 shadow-[0_0_14px_rgba(59,130,246,0.25)] cursor-pointer active:scale-95"
+          >
+            <Database className="w-3.5 h-3.5 text-blue-300" />
+            <span className="font-bold hidden sm:inline">MEMORY</span>
           </button>
 
           <button
@@ -738,6 +749,8 @@ export const SystemHUD: React.FC = () => {
       <div className="absolute top-2 right-2 w-7 h-7 sm:w-9 sm:h-9 border-t-2 border-r-2 border-cyan-400/80 pointer-events-none" />
       <div className="absolute bottom-2 left-2 w-7 h-7 sm:w-9 sm:h-9 border-b-2 border-l-2 border-cyan-400/80 pointer-events-none" />
       <div className="absolute bottom-2 right-2 w-7 h-7 sm:w-9 sm:h-9 border-b-2 border-r-2 border-cyan-400/80 pointer-events-none" />
+
+      <MemoryExplorer isOpen={isMemoryOpen} onClose={() => setIsMemoryOpen(false)} />
 
     </div>
   );

@@ -57,14 +57,25 @@ class GeminiProvider(ProviderInterface):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
-        # We use asyncio.to_thread because the google.genai sdk is mostly sync,
-        # but it supports async client. Let's use the async client if available or wrap it.
-        # Actually, genai.Client provides aio support.
-        response = await self.client.aio.models.generate_content(
-            model=request.model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash"),
-            contents=contents,
-            config=config
-        )
+        # Use async client; fall back cleanly to gemini-2.5-flash if configured preview model is unavailable
+        target_model = request.model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
+        try:
+            response = await self.client.aio.models.generate_content(
+                model=target_model,
+                contents=contents,
+                config=config
+            )
+        except Exception as e:
+            err_low = str(e).lower()
+            if target_model != "gemini-2.5-flash" and any(k in err_low for k in ("not found", "404", "not supported", "invalid")):
+                target_model = "gemini-2.5-flash"
+                response = await self.client.aio.models.generate_content(
+                    model=target_model,
+                    contents=contents,
+                    config=config
+                )
+            else:
+                raise
 
         usage = UsageMetrics()
         if hasattr(response, 'usage_metadata') and response.usage_metadata:
@@ -76,7 +87,7 @@ class GeminiProvider(ProviderInterface):
             content=response.text,
             usage=usage,
             provider_used=self.provider_type,
-            model_used=request.model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
+            model_used=target_model
         )
 
     async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamingToken, None]:

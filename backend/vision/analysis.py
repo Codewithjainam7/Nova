@@ -1,12 +1,69 @@
 import asyncio
 import io
+import shutil
+import numpy as np
+import cv2
 import pytesseract
 from PIL import Image
 from backend.vision.schema import VisionResult, VisionBoundingBox
 from backend.core.logger import app_logger
 
 class OCRManager:
+    async def _extract_winrt(self, image_data: bytes) -> VisionResult:
+        """Runs native Windows.Media.Ocr (WinRT) via winsdk with zero external binary dependencies."""
+        import winsdk.windows.media.ocr as wocr
+        import winsdk.windows.graphics.imaging as wimg
+        import winsdk.windows.security.cryptography as wcrypt
+
+        def _prep_bgra():
+            pil_img = Image.open(io.BytesIO(image_data)).convert("RGBA")
+            rgba = np.asarray(pil_img, dtype=np.uint8)
+            bgra = np.ascontiguousarray(rgba[..., [2, 1, 0, 3]])
+            return bgra.tobytes(), int(pil_img.width), int(pil_img.height)
+
+        raw_bytes, width, height = await asyncio.to_thread(_prep_bgra)
+        buf = wcrypt.CryptographicBuffer.create_from_byte_array(raw_bytes)
+        sbmp = wimg.SoftwareBitmap.create_copy_from_buffer(
+            buf,
+            wimg.BitmapPixelFormat.BGRA8,
+            width,
+            height,
+            wimg.BitmapAlphaMode.PREMULTIPLIED,
+        )
+        engine = wocr.OcrEngine.try_create_from_user_profile_languages()
+        if engine is None:
+            raise RuntimeError("Windows OCR recognizer language unavailable")
+        result = await engine.recognize_async(sbmp)
+
+        boxes = []
+        lines_text = []
+        for line in result.lines:
+            lines_text.append(line.text)
+            for word in line.words:
+                rect = word.bounding_rect
+                if word.text and rect.width > 0 and rect.height > 0:
+                    boxes.append(
+                        VisionBoundingBox(
+                            x=int(round(rect.x)),
+                            y=int(round(rect.y)),
+                            width=int(round(rect.width)),
+                            height=int(round(rect.height)),
+                            confidence=0.95,
+                            text_content=word.text,
+                            label="text",
+                        )
+                    )
+        full_text = "\n".join(lines_text).strip() or (result.text or "").strip()
+        return VisionResult(full_text=full_text, boxes=boxes)
+
     async def extract(self, image_data: bytes) -> VisionResult:
+        if not shutil.which("tesseract"):
+            try:
+                app_logger.debug("Extracting text via native Windows WinRT OCR")
+                return await self._extract_winrt(image_data)
+            except Exception as win_err:
+                app_logger.warning(f"Windows WinRT OCR unavailable ({win_err}); falling back to Tesseract")
+
         app_logger.debug("Extracting text via OCR (Tesseract)")
 
         def _run_tesseract():
@@ -43,9 +100,6 @@ class OCRManager:
                 raise
 
         return await asyncio.to_thread(_run_tesseract)
-
-import cv2
-import numpy as np
 
 class ElementDetector:
     async def detect(self, image_data: bytes) -> VisionResult:

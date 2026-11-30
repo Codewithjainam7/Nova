@@ -86,6 +86,48 @@ def is_face_greet_query(query: str) -> bool:
     return False
 
 
+def parse_face_enroll_query(query: str) -> Optional[Dict[str, str]]:
+    """Extracts target person name, role, and honorific from voice/text face enrollment requests."""
+    raw = (query or "").strip()
+    if not raw:
+        return None
+    patterns = [
+        r"(?:remember|save|enroll|register|store)\s+(?:this\s+(?:person|face|sir|ma'?am|friend)|me)\s+as\s+(.+?)(?:[.!?]+$|$)",
+        r"(?:enroll|register|save)\s+face\s+(?:for|of|as)\s+(.+?)(?:[.!?]+$|$)",
+        r"(?:this\s+is)\s+(.+?)(?:,?\s+(?:remember|save)\s+(?:him|her|them|this\s+face)|[.!?]+$|$)",
+    ]
+    matched_raw = None
+    is_self = bool(re.search(r"\bremember\s+me\s+as\b", raw, re.IGNORECASE))
+    for idx, pat in enumerate(patterns):
+        m = re.search(pat, raw, re.IGNORECASE)
+        if m and (idx < 2 or "remember" in raw.lower() or "save" in raw.lower()):
+            matched_raw = m.group(1).strip(" .,!?\"'")
+            break
+    if not matched_raw:
+        return None
+
+    # Clean trailing filler like "please", "on camera", "in gallery"
+    cleaned = re.sub(r"\b(?:please|fast|quickly|on\s+camera|in\s+gallery|right\s+now)\b", "", matched_raw, flags=re.IGNORECASE).strip(" ,.-")
+    if not cleaned:
+        return None
+
+    low = cleaned.lower()
+    if is_self or low in ("me", "boss", "jainam", "jainam jain"):
+        role = "owner"
+        honorific = "Boss"
+        name = "Jainam" if is_self and low in ("me", "boss") else cleaned.title()
+    elif re.search(r"\b(sir|maam|ma'am|mam|prof|professor|dr)\b", low):
+        role = "sir"
+        honorific = re.sub(r"\bmaam\b", "Ma'am", cleaned, flags=re.IGNORECASE).title().replace("Ma'Am", "Ma'am")
+        name = honorific
+    else:
+        role = "friend"
+        honorific = cleaned.title()
+        name = honorific
+
+    return {"name": name, "role": role, "honorific": honorific}
+
+
 def _format_name_list(names: List[str]) -> str:
     clean = [n for n in names if n]
     if len(clean) <= 1:
@@ -1047,6 +1089,52 @@ class FaceIdentityEngine:
             "total_samples": len(people[key]["embeddings"]),
         }
 
+    def enroll_from_camera(
+        self,
+        name: str,
+        role: str = "friend",
+        honorific: str = "",
+        notes: str = "",
+        sample_count: int = 2,
+    ) -> Dict[str, Any]:
+        """Captures live frames from webcam and permanently enrolls the visible person."""
+        frames: List[np.ndarray] = []
+        for idx in range(max(1, min(sample_count, 3))):
+            frm = self.capture_webcam_frame(warmup_frames=6 if idx == 0 else 2, keep_open=False)
+            if frm is not None and float(frm.mean()) >= 1.5:
+                frames.append(frm)
+            if idx + 1 < sample_count:
+                time.sleep(0.15)
+
+        if not frames:
+            return {
+                "status": "no_camera",
+                "message": "I couldn't get a clear camera frame to enroll this face. Check that camera access is active and lighting is visible.",
+            }
+
+        res = self.enroll_person(name=name, images=frames, role=role, honorific=honorific, notes=notes)
+        if res.get("status") != "ok":
+            return res
+
+        # Persist a clean reference JPEG in known_faces/ so filename-sync preserves it across restarts
+        try:
+            ref_dir = self.watch_dirs[0] if self.watch_dirs else DEFAULT_KNOWN_FACES_DIR
+            os.makedirs(ref_dir, exist_ok=True)
+            base_label = re.sub(r'[<>:"/\\|?*]', "", res.get("honorific") or res.get("name") or name).strip() or "person"
+            if role.lower() == "owner":
+                base_label = res.get("name") or "Jainam"
+            candidate = ref_dir / f"{base_label}.jpg"
+            suffix_idx = 2
+            while candidate.exists():
+                candidate = ref_dir / f"{base_label} ({suffix_idx}).jpg"
+                suffix_idx += 1
+            cv2.imwrite(str(candidate), frames[0])
+            res["saved_photo"] = str(candidate)
+        except Exception as e:
+            app_logger.debug(f"[FaceIdentity] Could not save reference photo: {e}")
+
+        return res
+
     def stop_live_webcam(self) -> bool:
         """Releases any persistent warm OpenCV live capture handle cleanly."""
         with self._live_cam_lock:
@@ -1297,9 +1385,10 @@ class FaceIdentityEngine:
 
             sorted_vals = sorted(person_scores.values(), reverse=True)
             second_score = sorted_vals[1] if len(sorted_vals) > 1 else -1.0
-            if used_aux:
+            strict_margin = score_threshold >= 0.42
+            if used_aux or strict_margin:
                 matched_ok = best_key is not None and (
-                    (best_score >= max(score_threshold, 0.42) and (len(sorted_vals) == 1 or (best_score - second_score) >= 0.08))
+                    (best_score >= max(score_threshold, 0.42) and (len(sorted_vals) == 1 or (best_score - second_score) >= 0.10))
                     or best_score >= 0.50
                 )
             else:
@@ -1443,7 +1532,18 @@ class FaceIdentityEngine:
                 "greeting": build_person_greeting([], 0),
             }
 
-        best_res = self._match_frame_once(frame_bgr, gallery, score_threshold)
+        # Ambient dim-room guard: tighten match threshold in continuous live mode when scene has no bright phone highlight
+        effective_threshold = score_threshold
+        if not allow_rotation:
+            try:
+                ambient_mean = float(frame_bgr.mean())
+                ambient_p97 = float(np.percentile(frame_bgr, 97))
+                if ambient_mean < 24.0 and ambient_p97 < 190.0:
+                    effective_threshold = max(score_threshold, 0.44)
+            except Exception:
+                pass
+
+        best_res = self._match_frame_once(frame_bgr, gallery, effective_threshold)
         best_frame = frame_bgr
         best_rot = "0deg"
 

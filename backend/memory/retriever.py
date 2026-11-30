@@ -20,21 +20,25 @@ class MemoryRetriever:
         # 1. Embed query
         query_embedding = await self.embedder.embed(query.query_text)
 
-        # 2. Vector Search
-        results = await self.store.search(query, query_embedding)
+        # 2. Vector Search with real cosine similarity scores
+        if hasattr(self.store, "search_with_scores"):
+            scored_pairs = await self.store.search_with_scores(query, query_embedding)
+            results = [item for item, _ in scored_pairs]
+            base_scores = [sim for _, sim in scored_pairs]
+        else:
+            results = await self.store.search(query, query_embedding)
+            base_scores = [0.75] * len(results)
 
         if not results:
             return []
 
-        # 3. Update access times
+        # 3. Update access times cleanly
         now = datetime.now()
         for item in results:
             item.last_accessed_at = now
             await self.store.update(item)
 
-        # 4. Rank
-        # For prototype, assume search returns a perfect match score array (mocked 1.0s)
-        base_scores = [1.0] * len(results)
+        # 4. Hybrid Ranking using actual vector similarities, recency, and importance
         ranked = self.ranker.rank(results, base_scores)
 
         # 5. Top K

@@ -57,17 +57,19 @@ class MemoryStore:
         except Exception:
             pass
 
-    async def search(self, query: MemoryQuery, query_embedding: List[float]) -> List[MemoryItem]:
-        """Hybrid Search: Vector search -> Hydrate from SQLite."""
-        matched_ids = await self.chroma.search(query, query_embedding)
-
+    async def search_with_scores(self, query: MemoryQuery, query_embedding: List[float]) -> List[tuple]:
+        """Hybrid Search returning (MemoryItem, cosine_similarity) pairs hydrated from SQLite."""
+        matched = await self.chroma.search_with_scores(query, query_embedding)
         results = []
-        for mem_id in matched_ids:
+        for mem_id, sim in matched:
             item = self.sqlite.get_memory_metadata(mem_id)
             if item:
-                results.append(item)
-
+                results.append((item, sim))
         return results
+
+    async def search(self, query: MemoryQuery, query_embedding: List[float]) -> List[MemoryItem]:
+        """Hybrid Search: Vector search -> Hydrate from SQLite."""
+        return [item for item, _ in await self.search_with_scores(query, query_embedding)]
 
     def get_all(self) -> List[MemoryItem]:
         return self.sqlite.get_all_memory_metadata()

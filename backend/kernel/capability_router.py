@@ -95,14 +95,74 @@ class CapabilityRouter:
             task.action_metadata["execution_output"] = json.dumps(res.get("result", res), indent=2)
             return res.get("status") == "SUCCESS"
 
-        # 0.75 Vision Identity & Camera Greeting (handles heuristic + LLM camera/face intents cleanly)
+        # 0.75 Vision Tasks: Screen Vision Q&A, Voice Enrollment, and Biometric Face Greeting
         is_vision_face_task = (
             "vision" in tools
             or app_name in ("vision", "camera", "webcam")
-            or any(k in intent for k in ("identify_and_greet", "recognize_face", "identify_faces", "detect_faces", "face", "camera"))
+            or any(k in intent for k in ("analyze_screen", "enroll_face", "identify_and_greet", "recognize_face", "identify_faces", "detect_faces", "face", "camera"))
             or any(k in desc_lower for k in ("camera feed", "detect face", "recognize face", "identify people", "re-check camera"))
         )
         if is_vision_face_task:
+            if intent == "analyze_screen":
+                try:
+                    from backend.vision.screen_vision import analyze_screen_question
+                    from backend.core.di import di_container
+                    from backend.providers.core import AIProviderManager
+                    pm = di_container.resolve(AIProviderManager)
+                    if pm:
+                        pm.bootstrap()
+                    src = str(meta.get("source") or "desktop").lower().strip()
+                    question = str(meta.get("entity") or task.description)
+                    res = await analyze_screen_question(
+                        question=question,
+                        source=src,
+                        provider_manager=pm,
+                        device_manager=self.device_manager,
+                    )
+                    task.action_metadata["execution_output"] = res.get("answer", "Could not inspect screen.")
+                    return res.get("status") == "ok"
+                except Exception as se:
+                    app_logger.error(f"Screen vision failed: {se}")
+                    task.action_metadata["execution_output"] = f"Unable to inspect screen right now: {se}"
+                    return False
+
+            if intent == "enroll_face":
+                try:
+                    import asyncio, json, time
+                    from backend.vision.face_identity import face_identity
+
+                    frame_stale = (not face_identity._latest_frame_bytes) or ((time.time() - face_identity._latest_frame_ts) > 1.5)
+                    if frame_stale:
+                        try:
+                            from backend.main import events_ws_manager
+                            if events_ws_manager.active_connections:
+                                await events_ws_manager.broadcast(json.dumps({"type": "CAPTURE_CAMERA_FRAME"}))
+                                await asyncio.sleep(0.35)
+                        except Exception:
+                            pass
+
+                    target_name = str(meta.get("entity") or "").strip()
+                    target_role = str(meta.get("role") or "friend").strip()
+                    target_honorific = str(meta.get("honorific") or target_name).strip()
+                    res = await asyncio.to_thread(
+                        face_identity.enroll_from_camera,
+                        target_name,
+                        role=target_role,
+                        honorific=target_honorific,
+                    )
+                    if res.get("status") == "ok":
+                        task.action_metadata["execution_output"] = (
+                            f"Done, Boss — I enrolled {res.get('honorific', target_name)} into my face gallery "
+                            f"({res.get('total_samples', 1)} sample(s) saved)."
+                        )
+                        return True
+                    task.action_metadata["execution_output"] = res.get("message", "Could not detect a clear face to enroll.")
+                    return False
+                except Exception as ee:
+                    app_logger.error(f"Voice face enrollment failed: {ee}")
+                    task.action_metadata["execution_output"] = f"Face enrollment failed: {ee}"
+                    return False
+
             try:
                 import asyncio, json, time
                 from backend.vision.face_identity import face_identity
@@ -167,7 +227,7 @@ class CapabilityRouter:
                 return self.device_manager.pair(ip_port, code)
             else:
                 # Default messaging platform is ALWAYS WhatsApp if not specified
-                if intent in ["send_file", "scan_phone", "transfer_file", "get_battery", "lock_phone", "unlock_phone", "play_media"]:
+                if intent in ["send_file", "scan_phone", "transfer_file", "get_battery", "lock_phone", "unlock_phone", "play_media", "arm_wireless"]:
                     pass
                 elif intent in ["send_message", "message"] or any(k in desc_lower for k in ["msg", "message", "send"]):
                     if not task.action_metadata.get("app") or task.action_metadata.get("app", "").lower() in ["messaging", "default", "none", "phone"]:

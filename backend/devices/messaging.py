@@ -57,14 +57,15 @@ class MessagingHub:
 
         if self.provider_manager:
             try:
-                from backend.providers.schema import GenerationRequest, ProviderType
+                from backend.providers.schema import GenerationRequest, Message, Role, CognitiveDomain
                 req = GenerationRequest(
-                    prompt=prompt,
-                    provider_type=ProviderType.OPENROUTER,
+                    messages=[Message(role=Role.USER, content=prompt)],
+                    cognitive_domain=CognitiveDomain.SOCIAL_SYNTHESIS,
                     max_tokens=60,
-                    temperature=0.6
+                    temperature=0.6,
+                    timeout=5.0,
                 )
-                resp = await self.provider_manager.generate(req)
+                resp = await asyncio.wait_for(self.provider_manager.generate(req), timeout=5.5)
                 if resp and resp.content:
                     draft = resp.content.strip().strip('"').strip("'")
                     if draft:
@@ -161,12 +162,12 @@ class MessagingHub:
         try:
             from backend.devices.core import DeviceManager
             dm = DeviceManager()
-            # Send message command
-            res = dm.execute_command(
+            res = await asyncio.to_thread(
+                dm.execute_action,
                 "send_message",
-                contact=target_msg.sender,
+                target_msg.sender,
                 message=reply_text,
-                app=target_msg.platform
+                app=target_msg.platform,
             )
             dispatch_result = str(res)
             app_logger.info(f"[MessagingHub] DeviceManager dispatch result: {dispatch_result}")

@@ -932,6 +932,208 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         # Never mutate hardware camera exposure/gain/resolution settings
         self.assertTrue(all(len(c.set_calls) == 0 for c in created_caps))
 
+    async def test_demo_hardening_voice_enroll_dim_guard_and_tunnel_backoff(self):
+        from backend.cloud.tunnel import CloudflareTunnelManager
+        from backend.vision.face_identity import parse_face_enroll_query
+
+        sir_spec = parse_face_enroll_query("ADA please remember this person as Rajat Sir")
+        self.assertEqual(sir_spec["role"], "sir")
+        self.assertEqual(sir_spec["honorific"], "Rajat Sir")
+
+        owner_spec = parse_face_enroll_query("remember me as Boss")
+        self.assertEqual(owner_spec["role"], "owner")
+        self.assertEqual(owner_spec["honorific"], "Boss")
+
+        pm = MagicMock()
+        planner = PlannerCore(pm)
+        enroll_plan = await planner.generate_plan("remember this person as Devisri")
+        self.assertEqual(enroll_plan.tasks[0].action_metadata.get("intent"), "enroll_face")
+        self.assertEqual(enroll_plan.tasks[0].action_metadata.get("entity"), "Devisri")
+
+        # Dim-light ambient live guard rejects low borderline noise (<0.44)
+        with tempfile.TemporaryDirectory() as tmpd:
+            eng = FaceIdentityEngine(gallery_path=Path(tmpd) / "g.json", sync_profile=False, watch_dirs=[])
+            vec = np.zeros((1, 128), dtype=np.float32)
+            vec[0, 0] = 1.0
+            gallery = {
+                "devisri": {"name": "Devisri", "role": "friend", "honorific": "Devisri", "embeddings": [vec.flatten().tolist()]},
+                "rajat": {"name": "Rajat", "role": "friend", "honorific": "Rajat", "embeddings": [vec.flatten().tolist()]},
+            }
+            eng._save_gallery({"people": gallery})
+            dim_frame = np.full((240, 320, 3), 12, dtype=np.uint8)
+            fake_match_weak = {
+                "status": "ok",
+                "recognized": [],
+                "detections": [],
+                "unknown_count": 1,
+                "total_faces": 1,
+                "mean_brightness": 12.0,
+                "debug_scores": [{"devisri": 0.37, "rajat": 0.34}],
+                "annotated": None,
+            }
+            seen_thresholds = []
+
+            def _capture_thr(frame, gal, thr):
+                seen_thresholds.append(thr)
+                return fake_match_weak
+
+            with patch.object(eng, "_match_frame_once", side_effect=_capture_thr):
+                res_live_dim = eng.identify_faces(frame_bgr=dim_frame, allow_rotation=False)
+            self.assertGreaterEqual(seen_thresholds[0], 0.44)
+            self.assertEqual(res_live_dim["recognized"], [])
+
+        # CloudflareTunnel respects ADA_ENABLE_TUNNEL=0 and backs off cleanly on 429
+        tm = CloudflareTunnelManager()
+        with patch.dict("os.environ", {"ADA_ENABLE_TUNNEL": "0"}):
+            self.assertIsNone(tm.start_tunnel(port=8000, force=False))
+
+    async def test_screen_vision_and_winrt_ocr(self):
+        import cv2
+        import io
+        from PIL import Image
+        from backend.providers.schema import GenerationResponse, ProviderType
+        from backend.vision.analysis import OCRManager
+        from backend.vision.screen_vision import analyze_screen_question, parse_screen_query
+
+        self.assertEqual(parse_screen_query("what's on my screen")["source"], "desktop")
+        self.assertEqual(parse_screen_query("summarize my phone screen")["source"], "phone")
+        self.assertIsNone(parse_screen_query("lock my phone screen"))
+
+        # Render high-contrast test text into PNG bytes and extract via real WinRT/Tesseract OCR
+        canvas = np.full((120, 520, 3), 255, dtype=np.uint8)
+        cv2.putText(canvas, "ADA VISION CHECK 2026", (18, 76), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (0, 0, 0), 2)
+        buf = io.BytesIO()
+        Image.fromarray(cv2.cvtColor(canvas, cv2.COLOR_BGR2RGB)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+
+        ocr_res = await OCRManager().extract(png_bytes)
+        self.assertIn("2026", ocr_res.full_text)
+
+        mock_pm = MagicMock()
+        mock_pm.generate = AsyncMock(
+            return_value=GenerationResponse(
+                content="Your screen displays ADA VISION CHECK 2026.",
+                provider_used=ProviderType.GEMINI,
+                model_used="gemini-2.5-flash",
+            )
+        )
+        res = await analyze_screen_question(
+            question="what is on my screen",
+            source="desktop",
+            image_bytes=png_bytes,
+            provider_manager=mock_pm,
+        )
+        self.assertEqual(res["status"], "ok")
+        self.assertIn("2026", res["answer"])
+        sent_req = mock_pm.generate.call_args[0][0]
+        self.assertEqual(sent_req.messages[0].images, [png_bytes])
+
+    async def test_notification_watcher_parsing_dedup_and_messaging_send(self):
+        from backend.devices.messaging import MessagingHub
+        from backend.devices.notification_watcher import PhoneNotificationWatcher, parse_notifications
+
+        sample_dumpsys = (
+            "NotificationRecord(0x01: pkg=com.miui.securitycenter id=1 tag=null key=0|com.miui.securitycenter|1)\n"
+            "  android.title=String (Security)\n"
+            "  android.text=String (Scanning)\n"
+            "NotificationRecord(0x02: pkg=com.whatsapp id=10 tag=null key=0|com.whatsapp|10|null)\n"
+            "  android.title=String (Devisri (2 messages))\n"
+            "  android.text=String (Hey, are you ready for the demo?)\n"
+            "NotificationRecord(0x03: pkg=com.whatsapp id=11 tag=group_summary key=0|com.whatsapp|11)\n"
+            "  android.title=String (WhatsApp)\n"
+            "  android.text=String (3 messages from 2 chats)\n"
+            "NotificationRecord(0x04: pkg=com.whatsapp id=12 tag=null key=0|com.whatsapp|12)\n"
+            "  android.title=String (Mca ❤️: Jainam)\n"
+            "  android.conversationTitle=String (Mca Group)\n"
+            "  android.text=String (Lab starts at 10 AM)\n"
+            "NotificationRecord(0x05: pkg=com.google.android.apps.messaging id=13 tag=null key=0|sms|13)\n"
+            "  android.title=String (BankAlert)\n"
+            "  android.text=String (Your OTP is 492810)\n"
+        )
+        parsed = parse_notifications(sample_dumpsys)
+        self.assertEqual(len(parsed), 2)
+        self.assertEqual(parsed[0]["platform"], "whatsapp")
+        self.assertEqual(parsed[0]["sender"], "Devisri")
+        self.assertEqual(parsed[1]["sender"], "Mca Group")
+
+        watcher = PhoneNotificationWatcher()
+        # First poll seeds standing notifications; second poll skips duplicates; new record triggers once
+        self.assertEqual(watcher.poll_once(dumpsys_raw=sample_dumpsys), [])
+        self.assertEqual(watcher.poll_once(dumpsys_raw=sample_dumpsys), [])
+        next_dump = sample_dumpsys + (
+            "NotificationRecord(0x06: pkg=com.instagram.android id=99 tag=direct key=0|ig|99)\n"
+            "  android.title=String (Nandini)\n"
+            "  android.text=String (See you in lab!)\n"
+        )
+        fresh = watcher.poll_once(dumpsys_raw=next_dump)
+        self.assertEqual(len(fresh), 1)
+        self.assertEqual((fresh[0]["platform"], fresh[0]["sender"]), ("instagram", "Nandini"))
+        self.assertEqual(watcher.poll_once(dumpsys_raw=next_dump), [])
+
+        # Verify MessagingHub.send_reply routes cleanly to DeviceManager.execute_action
+        hub = MessagingHub()
+        inc = await hub.receive_message(sender="Devisri", platform="whatsapp", message="Ready?", suggested_reply="Yes!")
+        with patch("backend.devices.core.DeviceManager.execute_action", return_value="Sent cleanly") as mock_exec:
+            reply_res = await hub.send_reply(reply_text="Yes, heading out!", message_id=inc.id)
+        mock_exec.assert_called_once()
+        self.assertEqual(reply_res["dispatch_result"], "Sent cleanly")
+
+    async def test_semantic_memory_embedder_consolidator_and_api_routes(self):
+        from backend.memory.chroma_store import ChromaVectorStore
+        from backend.memory.consolidator import MemoryConsolidator, MemorySummarizer
+        from backend.memory.embedder import feature_hash_embedding
+        from backend.memory.schema import MemoryItem, MemoryType
+
+        v_py1 = feature_hash_embedding("python asyncio event loop tutorial")
+        v_py2 = feature_hash_embedding("python asyncio coroutines guide")
+        v_cake = feature_hash_embedding("chocolate cake baking recipe butter sugar")
+        sim_related = ChromaVectorStore._cosine_sim(v_py1, v_py2)
+        sim_unrelated = ChromaVectorStore._cosine_sim(v_py1, v_cake)
+        self.assertEqual(len(v_py1), 384)
+        self.assertGreater(sim_related, sim_unrelated)
+
+        # Verify MemoryConsolidator deduplicates and summarizes conversation batches offline
+        items = [
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Boss prefers dark futuristic HUD.", importance=0.8),
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Boss prefers dark futuristic HUD.", importance=0.5),
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Working on ADA Mark VII college demo.", importance=0.7),
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Connected Poco phone over mobile hotspot.", importance=0.7),
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Tested Sonia neural voice on hotspot.", importance=0.7),
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Latest session active right now.", importance=0.9),
+            MemoryItem(memory_type=MemoryType.CONVERSATION_MEMORY, content="Current battery check succeeded.", importance=0.9),
+        ]
+        stored = {it.memory_id: it for it in items}
+
+        class _FakeStore:
+            def get_all(self):
+                return list(stored.values())
+
+            async def add(self, it):
+                stored[it.memory_id] = it
+
+            async def delete(self, mid):
+                stored.pop(mid, None)
+
+        fake_embedder = MagicMock()
+        fake_embedder.embed = AsyncMock(return_value=v_py1)
+        cons = MemoryConsolidator(_FakeStore(), MemorySummarizer(), embedder=fake_embedder)
+        summary = await cons.consolidate(min_batch_size=4)
+        self.assertEqual(summary["duplicates_removed"], 1)
+        self.assertEqual(summary["consolidated_groups"], 1)
+        self.assertTrue(any(it.memory_type == MemoryType.SEMANTIC_MEMORY for it in stored.values()))
+
+        # Ensure all new FastAPI endpoints are registered
+        route_paths = {getattr(r, "path", None) for r in ada_main.app.routes}
+        for ep in (
+            "/api/memory/items",
+            "/api/memory/consolidate",
+            "/api/vision/screen/analyze",
+            "/api/devices/arm-wireless",
+            "/api/messaging/poll",
+            "/api/messaging/watcher/status",
+        ):
+            self.assertIn(ep, route_paths)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

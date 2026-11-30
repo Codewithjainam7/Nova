@@ -22,7 +22,7 @@ class ProviderSelector:
         elif domain == CognitiveDomain.DEEP_PLANNING:
             priority = [ProviderType.GROQ, ProviderType.OPENROUTER, ProviderType.GEMINI]
         elif domain == CognitiveDomain.VISION:
-            priority = [ProviderType.OPENROUTER, ProviderType.GEMINI]
+            priority = [ProviderType.GEMINI, ProviderType.OPENROUTER]
         else:
             # Default: Groq for speed if available, then OpenRouter, then Gemini
             priority = [ProviderType.GROQ, ProviderType.OPENROUTER, ProviderType.GEMINI, ProviderType.OLLAMA, ProviderType.MOCK]

@@ -104,20 +104,41 @@ class ChromaVectorStore:
             return
         self.collection.delete(ids=[memory_id])
 
-    async def search(self, query: MemoryQuery, query_embedding: List[float]) -> List[str]:
-        if not self.collection:
-            return list(self._fallback_store.keys())[:query.top_k]
+    @staticmethod
+    def _cosine_sim(a: List[float], b: Optional[List[float]]) -> float:
+        if not a or not b or len(a) != len(b):
+            return 0.0
+        dot = sum(x * y for x, y in zip(a, b))
+        na = sum(x * x for x in a) ** 0.5
+        nb = sum(y * y for y in b) ** 0.5
+        if na <= 1e-12 or nb <= 1e-12:
+            return 0.0
+        return dot / (na * nb)
 
-        where_filter = {}
+    async def search_with_scores(self, query: MemoryQuery, query_embedding: List[float]) -> List[tuple]:
+        if not self.collection:
+            scored = []
+            for mem_id, item in self._fallback_store.items():
+                if query.memory_types and item.memory_type not in query.memory_types:
+                    continue
+                sim = self._cosine_sim(query_embedding, item.embedding)
+                if sim >= query.min_similarity:
+                    scored.append((mem_id, sim))
+            scored.sort(key=lambda x: x[1], reverse=True)
+            return scored[:query.top_k]
+
+        clauses = []
         if query.memory_types:
             if len(query.memory_types) == 1:
-                where_filter = {"memory_type": query.memory_types[0].value}
+                clauses.append({"memory_type": query.memory_types[0].value})
             else:
-                where_filter = {"$or": [{"memory_type": t.value} for t in query.memory_types]}
+                clauses.append({"$or": [{"memory_type": t.value} for t in query.memory_types]})
 
         for k, v in query.metadata_filter.items():
             if isinstance(v, (str, int, float)):
-                where_filter[f"meta_{k}"] = v
+                clauses.append({f"meta_{k}": v})
+
+        where_filter = clauses[0] if len(clauses) == 1 else ({"$and": clauses} if len(clauses) > 1 else {})
 
         kwargs = {
             "query_embeddings": [query_embedding],
@@ -129,13 +150,15 @@ class ChromaVectorStore:
 
         results = self.collection.query(**kwargs)
 
-        matched_ids = []
-        if results and results["ids"]:
+        matched: List[tuple] = []
+        if results and results.get("ids"):
             for id_list, distance_list in zip(results["ids"], results["distances"]):
                 for i, mem_id in enumerate(id_list):
-                    distance = distance_list[i]
-                    similarity = 1.0 - distance
+                    similarity = max(0.0, 1.0 - float(distance_list[i]))
                     if similarity >= query.min_similarity:
-                        matched_ids.append(mem_id)
+                        matched.append((mem_id, similarity))
 
-        return matched_ids
+        return matched
+
+    async def search(self, query: MemoryQuery, query_embedding: List[float]) -> List[str]:
+        return [mem_id for mem_id, _ in await self.search_with_scores(query, query_embedding)]

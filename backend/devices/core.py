@@ -814,6 +814,9 @@ class DeviceManager:
 
     def execute_action(self, intent: str, entity: str, **kwargs) -> str:
         """Executes a semantic action on the primary connected device."""
+        if intent == "arm_wireless":
+            return self.arm_wireless_adb().get("message", "Wireless ADB check completed.")
+
         active_devices = self.get_connected_devices()
 
         if not active_devices:
@@ -1312,3 +1315,43 @@ class DeviceManager:
                 return f"Failed to unlock phone: {e}"
 
         return f"Unknown intent: {intent}"
+
+    def arm_wireless_adb(self) -> Dict[str, Any]:
+        """Enables ADB over TCP/IP port 5555 on an attached USB Android phone and connects wirelessly."""
+        usb_devices = [d for d in self.get_connected_devices(auto_discover=False) if ":" not in d]
+        if not usb_devices:
+            wireless = [d for d in self.get_connected_devices(auto_discover=True) if ":" in d]
+            if wireless:
+                return {"status": "ok", "message": f"Wireless ADB already active on {wireless[0]}.", "device": wireless[0]}
+            return {"status": "error", "message": "No USB Android device detected to arm wireless ADB."}
+
+        usb_id = usb_devices[0]
+        try:
+            res = subprocess.run([self.adb_path, "-s", usb_id, "tcpip", "5555"], capture_output=True, text=True, timeout=8)
+            if res.returncode != 0:
+                return {"status": "error", "message": (res.stderr or res.stdout or "tcpip 5555 failed").strip()}
+            time.sleep(1.0)
+            discovered = self.discover_and_reconnect()
+            wireless_id = next((d for d in discovered if ":" in d), None)
+            return {
+                "status": "ok",
+                "usb_device": usb_id,
+                "wireless_device": wireless_id,
+                "message": f"Armed ADB port 5555 on {usb_id}" + (f" and linked {wireless_id}." if wireless_id else "."),
+            }
+        except Exception as e:
+            return {"status": "error", "message": f"Failed to arm wireless ADB: {e}"}
+
+    def capture_phone_screenshot(self) -> Optional[bytes]:
+        """Captures PNG screenshot bytes directly from the connected Android phone via ADB."""
+        active = self.get_connected_devices()
+        if not active:
+            return None
+        target = active[0]
+        try:
+            proc = subprocess.run([self.adb_path, "-s", target, "exec-out", "screencap", "-p"], capture_output=True, timeout=10)
+            if proc.returncode == 0 and proc.stdout and proc.stdout.startswith(b"\x89PNG"):
+                return proc.stdout
+        except Exception as e:
+            app_logger.warning(f"Phone screencap failed on {target}: {e}")
+        return None

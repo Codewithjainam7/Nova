@@ -83,10 +83,24 @@ class DesktopExecutor:
 
                     # Vision/OCR Verification fallback if native hooks fail
                     if success and action.payload.get("verify_ocr"):
-                        expected_text = action.payload.get("verify_ocr")
-                        # Placeholder for actual Vision API call
-                        app_logger.info(f"[OCR Verification] Verifying screen contains: {expected_text}")
-                        # if expected_text not in ocr_result: raise VerificationError
+                        expected_text = str(action.payload.get("verify_ocr")).strip()
+                        if expected_text:
+                            try:
+                                from backend.vision.capture import ScreenCaptureManager
+                                from backend.vision.analysis import OCRManager
+                                import asyncio
+                                png_bytes = await asyncio.to_thread(ScreenCaptureManager().capture_full_screen, 1)
+                                ocr_res = await OCRManager().extract(png_bytes)
+                                matched = expected_text.lower() in (ocr_res.full_text or "").lower()
+                                app_logger.info(
+                                    f"[OCR Verification] Expected '{expected_text}' -> matched={matched} (chars={len(ocr_res.full_text or '')})"
+                                )
+                                if action.payload.get("strict_verify_ocr") and not matched:
+                                    raise RuntimeError(f"OCR verification did not observe '{expected_text}' on screen")
+                            except Exception as ocr_err:
+                                if action.payload.get("strict_verify_ocr"):
+                                    raise
+                                app_logger.warning(f"[OCR Verification] Non-fatal OCR notice: {ocr_err}")
 
                     if success:
                         DesktopLogger.log_action(action, "SUCCESS")

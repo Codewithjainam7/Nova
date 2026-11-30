@@ -529,6 +529,72 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
                 tasks=[task]
             )
 
+        # 0.055. Voice-Triggered Biometric Face Enrollment & Screen Vision Q&A Fast-Path
+        from backend.vision.face_identity import parse_face_enroll_query
+        enroll_spec = parse_face_enroll_query(query)
+        if enroll_spec:
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description=f"Enroll {enroll_spec['honorific']} from camera into biometric gallery",
+                required_tools=["vision"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": "vision",
+                    "intent": "enroll_face",
+                    "entity": enroll_spec["name"],
+                    "role": enroll_spec["role"],
+                    "honorific": enroll_spec["honorific"],
+                },
+            )
+            return Plan(
+                plan_id=str(uuid.uuid4()),
+                intent=Intent(primary_intent=IntentType.SYSTEM_MANAGEMENT, confidence=0.99, raw_query=query),
+                goal=Goal(primary_goal=f"Enroll face profile for {enroll_spec['honorific']}"),
+                tasks=[task],
+            )
+
+        from backend.vision.screen_vision import parse_screen_query
+        screen_spec = parse_screen_query(query)
+        if screen_spec:
+            src = screen_spec["source"]
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description=f"Inspect and analyze active {src} screen using Vision AI",
+                required_tools=["vision"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": "vision",
+                    "intent": "analyze_screen",
+                    "source": src,
+                    "entity": screen_spec["question"],
+                },
+            )
+            return Plan(
+                plan_id=str(uuid.uuid4()),
+                intent=Intent(primary_intent=IntentType.SYSTEM_MANAGEMENT, confidence=0.99, raw_query=query),
+                goal=Goal(primary_goal=f"Analyze {src} screen"),
+                tasks=[task],
+            )
+
+        if any(k in q for k in ("arm wireless adb", "enable wireless adb", "prep wireless adb", "setup wireless adb")):
+            task = Task(
+                task_id=str(uuid.uuid4()),
+                description="Arm Android ADB over Wi-Fi port 5555",
+                required_tools=["device"],
+                risk=RiskLevel.LOW,
+                action_metadata={
+                    "app": "phone",
+                    "intent": "arm_wireless",
+                    "entity": "",
+                },
+            )
+            return Plan(
+                plan_id=str(uuid.uuid4()),
+                intent=Intent(primary_intent=IntentType.SYSTEM_MANAGEMENT, confidence=0.99, raw_query=query),
+                goal=Goal(primary_goal="Enable wireless ADB on connected phone"),
+                tasks=[task],
+            )
+
         # 0.06. Visual Person Identification & Camera Greeting Fast-Path
         from backend.vision.face_identity import is_face_greet_query
         if is_face_greet_query(q):
