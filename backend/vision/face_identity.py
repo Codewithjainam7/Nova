@@ -5,7 +5,9 @@ for fast offline face enrollment and multi-person recognition at system startup
 or on-demand voice command ("who is here", "greet my sir").
 """
 
+import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -290,6 +292,67 @@ def parse_person_filename(path: Union[str, Path]) -> Optional[Dict[str, str]]:
         "role": role,
         "honorific": honorific,
     }
+
+
+_VIRTUAL_CAMERA_RE = re.compile(
+    r"\b(windows virtual camera|virtual camera|virtual webcam|vcam|link to windows|phone link|cross device|"
+    r"droidcam|iriun|epoccam|ivcam|obs[\s-]*virtual|snap camera|manycam|splitcam|youcam|chromacam|reincubate)\b",
+    re.IGNORECASE,
+)
+_WIN_VIDEO_DEV_CACHE: Tuple[float, List[str]] = (0.0, [])
+
+
+def _enumerate_windows_video_devices() -> List[str]:
+    """Lists Windows video capture friendly names cleanly via WinRT without opening any camera."""
+    if sys.platform != "win32":
+        return []
+    global _WIN_VIDEO_DEV_CACHE
+    now = time.time()
+    cached_ts, cached_names = _WIN_VIDEO_DEV_CACHE
+    if cached_names and (now - cached_ts) < 30.0:
+        return list(cached_names)
+
+    def _query_sync() -> List[str]:
+        from winsdk.windows.devices.enumeration import DeviceClass, DeviceInformation
+
+        async def _gather() -> List[str]:
+            devs = await DeviceInformation.find_all_async(DeviceClass.VIDEO_CAPTURE)
+            return [str(getattr(d, "name", "") or "") for d in devs]
+
+        return asyncio.run(_gather())
+
+    names: List[str] = []
+    try:
+        try:
+            asyncio.get_running_loop()
+            in_loop = True
+        except RuntimeError:
+            in_loop = False
+        if in_loop:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                names = pool.submit(_query_sync).result(timeout=4.0)
+        else:
+            names = _query_sync()
+    except Exception:
+        return []
+
+    _WIN_VIDEO_DEV_CACHE = (now, list(names))
+    return names
+
+
+def _resolve_physical_camera_index(camera_index: int = 0) -> Optional[int]:
+    """Ensures Windows virtual/phone-link cameras are never auto-opened by OpenCV."""
+    if sys.platform != "win32":
+        return camera_index
+    names = _enumerate_windows_video_devices()
+    if not names:
+        return camera_index
+    if 0 <= camera_index < len(names) and not _VIRTUAL_CAMERA_RE.search(names[camera_index] or ""):
+        return camera_index
+    for idx, name in enumerate(names):
+        if name and not _VIRTUAL_CAMERA_RE.search(name):
+            return idx
+    return None
 
 
 class FaceIdentityEngine:
@@ -1202,6 +1265,18 @@ class FaceIdentityEngine:
                 )
 
         if sys.platform == "win32":
+            resolved_idx = _resolve_physical_camera_index(camera_index)
+            if resolved_idx is None:
+                app_logger.info("[FaceIdentity] Only virtual/phone cameras detected; skipping OpenCV capture.")
+                if valid_cached is not None:
+                    self._last_capture_brackets = [valid_cached]
+                    return valid_cached
+                return None
+            if resolved_idx != camera_index:
+                app_logger.info(
+                    f"[FaceIdentity] Remapping camera index {camera_index} -> {resolved_idx} to avoid virtual/phone camera."
+                )
+            camera_index = resolved_idx
             # Prefer shared MediaFoundation FrameServer cleanly; never call cap.set() so system camera quality stays untouched
             attempts = (cv2.CAP_MSMF, cv2.CAP_DSHOW, cv2.CAP_ANY)
         else:

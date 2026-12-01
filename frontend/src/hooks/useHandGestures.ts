@@ -1,5 +1,6 @@
 import { useEffect, useRef, useCallback } from 'react';
 import { HandLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
+import { acquirePhysicalCameraStream, isVirtualOrPhoneCameraLabel } from '../utils/camera';
 
 interface GestureState {
   isActive: boolean;
@@ -22,6 +23,7 @@ export const useHandGestures = () => {
   const isRunningRef = useRef(false);
   const lastVideoTimeRef = useRef(-1);
   const camInitLockRef = useRef(false);
+  const lastCamFailAtRef = useRef(0);
 
   const predict = useCallback(() => {
     const video = videoRef.current;
@@ -89,19 +91,35 @@ export const useHandGestures = () => {
   }, []);
 
   const startCameraStream = useCallback(async () => {
-    if (camInitLockRef.current || streamRef.current || !landmarkerRef.current || document.hidden) {
+    const now = Date.now();
+    if (
+      camInitLockRef.current ||
+      streamRef.current ||
+      !landmarkerRef.current ||
+      document.hidden ||
+      !document.hasFocus() ||
+      now - lastCamFailAtRef.current < 2500
+    ) {
       return;
     }
     camInitLockRef.current = true;
     try {
-      // Start shared MediaFoundation webcam stream only while foregrounded
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" }
+      // Pin physical integrated/USB webcam cleanly; never open Windows Virtual Camera / Link to Windows
+      const stream = await acquirePhysicalCameraStream({
+        width: 1280,
+        height: 720,
+        shouldCancel: () => document.hidden || !document.hasFocus() || !landmarkerRef.current,
       });
-      if (document.hidden) {
+      if (!stream) {
+        lastCamFailAtRef.current = Date.now();
+        return;
+      }
+      const activeLabel = stream.getVideoTracks()[0]?.label || '';
+      if (document.hidden || !document.hasFocus() || isVirtualOrPhoneCameraLabel(activeLabel)) {
         stream.getTracks().forEach((t) => t.stop());
         return;
       }
+      lastCamFailAtRef.current = 0;
       streamRef.current = stream;
       (window as any).__adaGetCameraStream = () => stream;
 
@@ -123,7 +141,7 @@ export const useHandGestures = () => {
             const canvas = document.createElement('canvas');
             canvas.width = v.videoWidth;
             canvas.height = v.videoHeight;
-            const ctx = canvas.getContext('2d');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
             if (!ctx) return null;
             ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
             // Sample center & corner patches so dim night rooms are accepted while unrendered all-zero frames are skipped

@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { speakResponse, isAdaSpeaking } from '../../hooks/useVoiceRecognition';
 import { useWidgetStore } from '../../store/useWidgetStore';
+import { acquirePhysicalCameraStream, isVirtualOrPhoneCameraLabel } from '../../utils/camera';
 
 interface LiveVisionHUDProps {
   isOpen: boolean;
@@ -8,22 +9,16 @@ interface LiveVisionHUDProps {
   onRecognizedGreeting?: (greeting: string) => void;
 }
 
-const getCameraStreamWithTimeout = async (timeoutMs = 2800): Promise<MediaStream | null> => {
-  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-    return null;
-  }
-  const req = navigator.mediaDevices.getUserMedia({
-    video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
-    audio: false,
+const getCameraStreamWithTimeout = async (
+  timeoutMs = 2800,
+  shouldCancel?: () => boolean,
+): Promise<MediaStream | null> =>
+  acquirePhysicalCameraStream({
+    width: 1280,
+    height: 720,
+    timeoutMs,
+    shouldCancel,
   });
-  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs));
-  try {
-    return await Promise.race([req, timeout]);
-  } catch (err) {
-    console.warn('[ADA LiveVision] getUserMedia fallback to backend optics:', err);
-    return null;
-  }
-};
 
 const captureNonBlankFrame = (vid: HTMLVideoElement): string | null => {
   if (!vid || vid.readyState < 2 || !vid.videoWidth || !vid.videoHeight || vid.paused || vid.ended) {
@@ -34,7 +29,7 @@ const captureNonBlankFrame = (vid: HTMLVideoElement): string | null => {
   const targetH = Math.max(1, Math.round((vid.videoHeight / vid.videoWidth) * targetW));
   canvas.width = targetW;
   canvas.height = targetH;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
 
   ctx.drawImage(vid, 0, 0, targetW, targetH);
@@ -100,14 +95,19 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
           const getExisting = (window as any).__adaGetCameraStream;
           if (typeof getExisting === 'function') {
             const existing = getExisting();
-            if (existing && existing.getVideoTracks().some((t: MediaStreamTrack) => t.readyState === 'live')) {
+            if (
+              existing &&
+              existing
+                .getVideoTracks()
+                .some((t: MediaStreamTrack) => t.readyState === 'live' && !isVirtualOrPhoneCameraLabel(t.label))
+            ) {
               stream = existing;
             }
           }
         } catch {}
 
         if (!stream) {
-          const freshStream = await getCameraStreamWithTimeout(1400);
+          const freshStream = await getCameraStreamWithTimeout(1400, () => cancelled);
           if (freshStream) {
             if (cancelled) {
               freshStream.getTracks().forEach((t) => t.stop());

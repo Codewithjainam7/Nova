@@ -1134,6 +1134,28 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(ep, route_paths)
 
+    def test_resolve_physical_camera_skips_link_to_windows_virtual_camera(self):
+        from backend.vision.face_identity import _resolve_physical_camera_index
+
+        with patch("backend.vision.face_identity.sys.platform", "win32"):
+            with patch(
+                "backend.vision.face_identity._enumerate_windows_video_devices",
+                return_value=["POCO X6 Neo 5G (Windows Virtual Camera)", "Integrated Camera (04f2:b7b9)"],
+            ):
+                self.assertEqual(_resolve_physical_camera_index(0), 1)
+
+            with patch(
+                "backend.vision.face_identity._enumerate_windows_video_devices",
+                return_value=["POCO X6 Neo 5G (Windows Virtual Camera)"],
+            ):
+                self.assertIsNone(_resolve_physical_camera_index(0))
+                with tempfile.TemporaryDirectory() as tmpd:
+                    eng = FaceIdentityEngine(gallery_path=Path(tmpd) / "g.json", sync_profile=False, watch_dirs=[])
+                    with patch("cv2.VideoCapture") as mock_vc:
+                        out = eng.capture_webcam_frame(warmup_frames=1, keep_open=False)
+                        self.assertIsNone(out)
+                        mock_vc.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
