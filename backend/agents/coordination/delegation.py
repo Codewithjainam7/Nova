@@ -12,6 +12,7 @@ from backend.agents.coordination.schema import (
     DelegationTask,
     MissionRecord,
     MissionStatus,
+    PermissionLevel,
     VerificationBlock,
     parse_untrusted_agent_result,
 )
@@ -133,10 +134,51 @@ class DelegationCoordinator:
             self.mission_store.record_specialist_report(mission, rejected)
             return rejected
 
+        is_unattended = bool((context or {}).get("unattended", (task.inputs or {}).get("unattended", False)))
+        if is_unattended and task.requested_permission_level >= PermissionLevel.LEVEL_4_CRITICAL:
+            blocked_unattended = AgentResultSchema(
+                mission_id=mission.mission_id,
+                task_id=task.task_id,
+                agent=target_id.upper(),
+                status=MissionStatus.BLOCKED.value,
+                summary="Blocked: Level 4 critical/destructive operations are forbidden during unattended execution.",
+                verification=VerificationBlock(passed=False, evidence=["Unattended Level 4 critical guard triggered."]),
+                approval_required=False,
+                permission_level=task.requested_permission_level,
+            )
+            self.mission_store.record_specialist_report(mission, blocked_unattended)
+            self.mission_store.add_checkpoint(
+                mission,
+                status=MissionStatus.BLOCKED,
+                actor="ada",
+                note=blocked_unattended.summary,
+                risk_tier="CONFIRM",
+            )
+            return blocked_unattended
+
         if (
             self.registry.requires_human_approval(target_id, task.requested_permission_level)
             and not self._has_user_approval(mission, task.task_id)
         ):
+            inputs = task.inputs or {}
+            exact_action = str(
+                inputs.get("service") or inputs.get("command") or inputs.get("target") or inputs.get("path") or task.description
+            ).strip()
+            expected_impact = f"Agent {target_id.upper()} requests {task.requested_permission_level.name} access."
+            readonly_precheck = None
+
+            if target_id == "wesker":
+                try:
+                    from backend.security.capability_registry import capability_registry
+                    from backend.agents.specialists.wesker import WESKERSpecialist
+                    cap_id = str(inputs.get("capability_id") or "").strip().lower()
+                    cap = capability_registry.get(cap_id) if cap_id else capability_registry.find_by_intent(task.intent)
+                    if cap:
+                        expected_impact = cap.expected_impact
+                    readonly_precheck = WESKERSpecialist._build_readonly_precheck()
+                except Exception:
+                    pass
+
             existing_pending = next(
                 (a for a in mission.approval_requests if a.task_id == task.task_id and a.status == "pending"),
                 None,
@@ -147,18 +189,27 @@ class DelegationCoordinator:
                     task_id=task.task_id,
                     requested_by_agent=target_id,
                     permission_level=task.requested_permission_level,
-                    action_description=task.description,
-                    expected_impact=f"Agent {target_id.upper()} requests {task.requested_permission_level.name} access.",
+                    action_description=exact_action,
+                    expected_impact=expected_impact,
                 )
                 self.mission_store.stage_approval_request(mission, appr)
+
+            evidence_list = ["Awaiting human approval gate."]
+            if readonly_precheck:
+                evidence_list.insert(0, f"Read-only pre-check: {readonly_precheck}")
 
             pending_res = AgentResultSchema(
                 mission_id=mission.mission_id,
                 task_id=task.task_id,
                 agent=target_id.upper(),
                 status=MissionStatus.AWAITING_APPROVAL.value,
-                summary=f"Paused for explicit user approval ({task.requested_permission_level.name}).",
-                verification=VerificationBlock(passed=False, evidence=["Awaiting human approval gate."]),
+                summary=f"Paused for explicit user approval ({task.requested_permission_level.name}). Action: {exact_action}. Impact: {expected_impact}",
+                findings=[{
+                    "exact_action": exact_action,
+                    "expected_impact": expected_impact,
+                    "readonly_precheck": readonly_precheck,
+                }],
+                verification=VerificationBlock(passed=False, evidence=evidence_list),
                 approval_required=True,
                 next_action="Approve or reject the pending elevated request via ADA.",
                 permission_level=task.requested_permission_level,

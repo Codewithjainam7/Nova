@@ -128,6 +128,7 @@ class ADAOrchestrator:
         needs_sys = any(k in low for k in (
             "diagnostic", "process", "port", "disk", "storage", "cpu", "ram",
             "gpu", "service", "powershell", "cmd", "secret", "health", "git status",
+            "startup", "dev env", "python --version", "node --version", "restart nova",
         ))
         needs_ops = any(k in low for k in (
             "research", "compare", "document", "report", "project", "organize",
@@ -135,18 +136,50 @@ class ADAOrchestrator:
         ))
 
         if needs_sys:
-            intent = "run_command" if "powershell" in low or "cmd" in low else "system_diagnostics"
+            if "secret" in low:
+                sys_intent = "secret_scan"
+                sys_tools = [ToolScope.SECURITY_AUDIT]
+            elif "startup" in low:
+                sys_intent = "startup_audit"
+                sys_tools = [ToolScope.SECURITY_AUDIT]
+            elif "port" in low:
+                sys_intent = "port_audit"
+                sys_tools = [ToolScope.WINDOWS_READONLY]
+            elif "process" in low:
+                sys_intent = "process_audit"
+                sys_tools = [ToolScope.WINDOWS_READONLY]
+            elif "dev env" in low or "python --version" in low or "node --version" in low:
+                sys_intent = "dev_env_audit"
+                sys_tools = [ToolScope.WINDOWS_READONLY]
+            elif "restart nova" in low:
+                sys_intent = "restart_nova_service"
+                sys_tools = [ToolScope.WINDOWS_SERVICE_ALLOWLIST]
+            elif "powershell" in low or "cmd" in low or "git status" in low:
+                sys_intent = "run_command"
+                sys_tools = [ToolScope.WINDOWS_READONLY]
+            else:
+                sys_intent = "system_diagnostics"
+                sys_tools = [ToolScope.WINDOWS_READONLY]
+
+            sys_inputs = {"scope": mission.objective, "workspace": mission.workspace}
+            if sys_intent == "run_command" and "git status" in low:
+                sys_inputs["command"] = "git status"
+
             tasks.append(
                 DelegationTask(
                     mission_id=mission.mission_id,
-                    title="System diagnostics check",
+                    title=f"WESKER {sys_intent.replace('_', ' ')}",
                     description=mission.objective,
                     target_agent=AgentId.WESKER,
-                    intent=intent,
-                    required_tools=[ToolScope.WINDOWS_READONLY],
-                    requested_permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
-                    inputs={"scope": mission.objective},
-                    acceptance_criteria=["Diagnostics output and exit verification captured."],
+                    intent=sys_intent,
+                    required_tools=sys_tools,
+                    requested_permission_level=(
+                        PermissionLevel.LEVEL_2_ROUTINE
+                        if sys_intent == "restart_nova_service"
+                        else PermissionLevel.LEVEL_1_READ_ONLY
+                    ),
+                    inputs=sys_inputs,
+                    acceptance_criteria=["Diagnostics output and verification captured."],
                 )
             )
 
