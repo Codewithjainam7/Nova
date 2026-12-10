@@ -453,6 +453,20 @@
         </div>
 
         <div class="card">
+          <div class="card-title">Remote Mission Control &amp; Away Mode</div>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <div id="away-status-line" style="font-size: 12px; color: #94a3b8;">Checking Away Mode...</div>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn-action" style="flex: 1;" onclick="toggleAwayMode(true)">🌙 Enable Away Mode</button>
+              <button class="btn-action" style="flex: 1;" onclick="toggleAwayMode(false)">☀️ Disable Away</button>
+            </div>
+            <button class="btn-action" onclick="refreshRemoteControl()">🔄 Sync Missions &amp; Approvals</button>
+            <div id="remote-missions-list" style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;"></div>
+            <div id="remote-approvals-list" style="display: flex; flex-direction: column; gap: 8px; font-size: 12px;"></div>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-title">Phone ↔ PC Universal Clipboard</div>
           <div style="display: flex; flex-direction: column; gap: 10px;">
             <input type="text" class="chat-input" id="clip-sync-input" placeholder="Paste phone text/link to push to PC..." autocomplete="off">
@@ -849,9 +863,130 @@
       } catch (e) {}
     };
 
+    window.toggleAwayMode = async function(enable) {
+      try {
+        const res = await fetch(enable ? '/api/away-mode/enable' : '/api/away-mode/disable', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ note: 'Remote mobile control' })
+        });
+        if (res.ok) await refreshRemoteControl();
+      } catch (e) {}
+    };
+
+    window.remoteMissionAction = async function(missionId, action) {
+      try {
+        await fetch('/api/missions/' + encodeURIComponent(missionId) + '/' + action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Remote mobile user action' })
+        });
+        await refreshRemoteControl();
+      } catch (e) {}
+    };
+
+    window.remoteResolveApproval = async function(approvalId, missionId, kind, approved) {
+      try {
+        await fetch('/api/approvals/' + encodeURIComponent(approvalId) + '/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ approved: approved, mission_id: missionId || null, kind: kind || null, resolved_by: 'mobile_remote' })
+        });
+        await refreshRemoteControl();
+      } catch (e) {}
+    };
+
+    window.refreshRemoteControl = async function() {
+      try {
+        const [awR, mR, apR] = await Promise.all([
+          fetch('/api/away-mode'),
+          fetch('/api/missions'),
+          fetch('/api/approvals')
+        ]);
+        if (awR.ok) {
+          const d = await awR.json();
+          const aw = d.away_mode || {};
+          document.getElementById('away-status-line').innerText =
+            (aw.enabled ? '🌙 AWAY MODE ACTIVE — ' : '☀️ Normal Mode — ') + (aw.local_pc_notice || '');
+        }
+        if (mR.ok) {
+          const d = await mR.json();
+          const list = document.getElementById('remote-missions-list');
+          list.replaceChildren();
+          const items = (d.missions || []).slice(0, 5);
+          if (!items.length) {
+            const empty = document.createElement('div');
+            empty.style.color = '#64748b';
+            empty.textContent = 'No active missions.';
+            list.appendChild(empty);
+          } else {
+            items.forEach(function(m) {
+              const card = document.createElement('div');
+              card.style.cssText = 'padding:8px;border:1px solid rgba(255,255,255,.1);border-radius:10px;';
+              const title = document.createElement('div');
+              title.style.cssText = 'font-weight:700;color:#e2e8f0;';
+              title.textContent = String(m.objective || '');
+              const meta = document.createElement('div');
+              meta.style.cssText = 'color:#94a3b8;font-size:11px;margin:4px 0;';
+              meta.textContent = String(m.mission_id || '') + ' • ' + String(m.status || '');
+              const row = document.createElement('div');
+              row.style.cssText = 'display:flex;gap:6px;';
+              const pauseBtn = document.createElement('button');
+              pauseBtn.className = 'btn-action';
+              pauseBtn.style.cssText = 'padding:6px 10px;font-size:11px;';
+              pauseBtn.textContent = 'Pause';
+              pauseBtn.addEventListener('click', function() { window.remoteMissionAction(m.mission_id, 'pause'); });
+              const cancelBtn = document.createElement('button');
+              cancelBtn.className = 'btn-action btn-lock';
+              cancelBtn.style.cssText = 'padding:6px 10px;font-size:11px;';
+              cancelBtn.textContent = 'Cancel';
+              cancelBtn.addEventListener('click', function() { window.remoteMissionAction(m.mission_id, 'cancel'); });
+              row.appendChild(pauseBtn);
+              row.appendChild(cancelBtn);
+              card.appendChild(title);
+              card.appendChild(meta);
+              card.appendChild(row);
+              list.appendChild(card);
+            });
+          }
+        }
+        if (apR.ok) {
+          const d = await apR.json();
+          const list = document.getElementById('remote-approvals-list');
+          list.replaceChildren();
+          const items = (d.pending || []).slice(0, 5);
+          items.forEach(function(ap) {
+            const card = document.createElement('div');
+            card.style.cssText = 'padding:8px;border:1px solid rgba(245,158,11,.35);border-radius:10px;';
+            const desc = document.createElement('div');
+            desc.style.cssText = 'font-weight:700;color:#fbbf24;';
+            desc.textContent = String(ap.description || '');
+            const row = document.createElement('div');
+            row.style.cssText = 'display:flex;gap:6px;margin-top:6px;';
+            const okBtn = document.createElement('button');
+            okBtn.className = 'btn-action';
+            okBtn.style.cssText = 'padding:6px 10px;font-size:11px;';
+            okBtn.textContent = 'Approve';
+            okBtn.addEventListener('click', function() { window.remoteResolveApproval(ap.approval_id, ap.mission_id || '', ap.kind || '', true); });
+            const noBtn = document.createElement('button');
+            noBtn.className = 'btn-action btn-lock';
+            noBtn.style.cssText = 'padding:6px 10px;font-size:11px;';
+            noBtn.textContent = 'Reject';
+            noBtn.addEventListener('click', function() { window.remoteResolveApproval(ap.approval_id, ap.mission_id || '', ap.kind || '', false); });
+            row.appendChild(okBtn);
+            row.appendChild(noBtn);
+            card.appendChild(desc);
+            card.appendChild(row);
+            list.appendChild(card);
+          });
+        }
+      } catch (e) {}
+    };
+
     setInterval(pollTelemetry, 3500);
     pollTelemetry();
     window.fetchVolume();
+    window.refreshRemoteControl();
   </script>
 </body>
 </html>

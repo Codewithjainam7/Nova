@@ -3,7 +3,7 @@ import os
 import json
 from datetime import datetime
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, List, Optional
 from backend.core.logger import app_logger
 from backend.providers.core import AIProviderManager
 from backend.providers.schema import GenerationRequest, Message, Role, CognitiveDomain
@@ -153,12 +153,17 @@ class BriefingEngine:
             slot = "evening"
         return f"System online. Good {slot}, Boss. All local subsystems are nominal. What are we working on today?"
 
-    async def generate_comprehensive_briefing(self, audit_log=None, routine=None) -> str:
-        """
-        Generates a full executive Jarvis morning or status briefing when requested by user.
-        Includes local time, grounded ActionAuditLog & RoutineTracker metrics,
-        device status, overnight missions, and greeting.
-        """
+    async def collect_grounded_snapshot(
+        self,
+        audit_log=None,
+        routine=None,
+        mission_store=None,
+        call_mgr=None,
+        event_bus=None,
+        away_mgr=None,
+        perm_mgr=None,
+    ) -> Dict[str, Any]:
+        """Collects strictly observed metrics, missions, approvals, verified deadlines, and events."""
         now = datetime.now()
         hour = now.hour
         day_str = now.strftime("%A, %B %d, %Y")
@@ -173,10 +178,10 @@ class BriefingEngine:
         else:
             salutation = "Good evening, Boss."
 
-        # Device connection check
         device_status = "Phone bridge is in standby (no wireless device attached)."
         try:
             from backend.devices.core import DeviceManager
+
             dm = DeviceManager()
             devs = dm.get_connected_devices()
             if devs and len(devs) > 0:
@@ -184,14 +189,16 @@ class BriefingEngine:
         except Exception as de:
             app_logger.debug(f"Device status check notice: {de}")
 
-        # Grounded productivity stats from ActionAuditLog & RoutineTracker
         productivity_line = ""
+        audit_stats: Dict[str, Any] = {}
         try:
             from backend.database.action_log import action_audit_log
             from backend.memory.routine_tracker import routine_tracker
+
             alog = audit_log or action_audit_log
             rt = routine or routine_tracker
             stats = alog.get_daily_stats(hours=24.0)
+            audit_stats = stats
             rstats = rt.get_routine_stats()
             top_apps = sorted((rstats.get("frequent_apps") or {}).items(), key=lambda x: -x[1])[:3]
             apps_txt = ", ".join(a for a, _ in top_apps) if top_apps else "none logged yet"
@@ -203,7 +210,7 @@ class BriefingEngine:
         except Exception as pe:
             app_logger.debug(f"Briefing stats collection skipped: {pe}")
 
-        # Mission reports
+        # Legacy overnight workspace summary
         missions_summary = ""
         index_file = REPORTS_DIR / "missions_index.json"
         if os.path.exists(index_file):
@@ -216,37 +223,252 @@ class BriefingEngine:
             except Exception:
                 pass
 
+        completed_work: List[Dict[str, Any]] = []
+        pending_missions: List[Dict[str, Any]] = []
+        blocked_tasks: List[Dict[str, Any]] = []
+        awaiting_decisions: List[Dict[str, Any]] = []
+        mission_deadlines: List[Dict[str, Any]] = []
+
+        try:
+            from backend.agents.coordination import SharedMissionStore
+            from backend.agents.coordination.schema import MissionStatus
+            from backend.core.di import di_container
+
+            store = mission_store or di_container.resolve(SharedMissionStore)
+            if store is not None:
+                for m in store.list_missions(limit=40):
+                    entry = {
+                        "mission_id": m.mission_id,
+                        "objective": m.objective,
+                        "status": m.status.value,
+                        "completion_tier": m.completion_tier.value,
+                        "assigned_agents": list(m.assigned_agents),
+                        "updated_at": m.updated_at,
+                    }
+                    if m.status == MissionStatus.COMPLETED:
+                        completed_work.append(entry)
+                    elif m.status in (MissionStatus.BLOCKED, MissionStatus.FAILED):
+                        entry["error"] = m.error or "Blocked pending resolution"
+                        blocked_tasks.append(entry)
+                    elif m.status == MissionStatus.AWAITING_APPROVAL:
+                        pending_missions.append(entry)
+                    elif m.status != MissionStatus.CANCELLED:
+                        pending_missions.append(entry)
+
+                    if m.deadline and m.status not in (MissionStatus.COMPLETED, MissionStatus.CANCELLED):
+                        mission_deadlines.append({
+                            "source": "mission",
+                            "title": m.objective,
+                            "deadline": m.deadline,
+                            "verified_source": True,
+                        })
+
+                    for ap in m.approval_requests:
+                        if ap.status == "pending":
+                            awaiting_decisions.append({
+                                "kind": "mission_approval",
+                                "approval_id": ap.approval_id,
+                                "mission_id": m.mission_id,
+                                "description": ap.action_description,
+                                "permission_level": ap.permission_level.name,
+                            })
+        except Exception as me:
+            app_logger.debug(f"Briefing three-agent mission check skipped: {me}")
+
+        try:
+            from backend.core.permissions import permission_manager
+
+            pm_inst = perm_mgr or permission_manager
+            for p_item in pm_inst.get_pending():
+                awaiting_decisions.append({
+                    "kind": "action_guard",
+                    "approval_id": p_item.get("confirmation_id"),
+                    "description": p_item.get("prompt"),
+                    "tier": p_item.get("tier"),
+                })
+        except Exception:
+            pass
+
+        important_events: List[Dict[str, Any]] = []
+        verified_calendar_events: List[Dict[str, Any]] = []
+        try:
+            from backend.events import EventPriority, EventSource, nova_event_bus
+
+            ebus = event_bus or nova_event_bus
+            for rec in ebus.list_events(limit=50):
+                ev = rec.event
+                if ev.source == EventSource.CALENDAR and ev.source_verified:
+                    verified_calendar_events.append({
+                        "source": ev.metadata.get("provider", "calendar"),
+                        "title": ev.title,
+                        "start_time": ev.metadata.get("start_time", ""),
+                        "verified_source": True,
+                    })
+                if ev.recommended_priority in (EventPriority.CRITICAL, EventPriority.HIGH):
+                    important_events.append({
+                        "event_id": ev.event_id,
+                        "priority": ev.recommended_priority.value,
+                        "source": ev.source.value,
+                        "title": ev.title,
+                        "summary": ev.summary,
+                        "source_verified": ev.source_verified,
+                        "created_at": ev.created_at,
+                    })
+        except Exception:
+            pass
+
+        recent_calls: List[Dict[str, Any]] = []
+        try:
+            from backend.communication import call_manager
+
+            cm = call_mgr or call_manager
+            for c in cm.list_calls(limit=10):
+                recent_calls.append({
+                    "call_id": c.call_id,
+                    "status": c.status.value,
+                    "priority": c.priority,
+                    "reason": c.reason,
+                    "outcome_summary": c.outcome_summary,
+                })
+        except Exception:
+            pass
+
+        away_info: Dict[str, Any] = {"enabled": False}
+        try:
+            from backend.core.away_mode import away_mode_manager
+
+            aw = away_mgr or away_mode_manager
+            st = aw.get_state()
+            away_info = st.model_dump()
+            for qt in st.queued_tasks:
+                if qt.status == "queued":
+                    awaiting_decisions.append({
+                        "kind": "away_queued_task",
+                        "approval_id": qt.task_id,
+                        "mission_id": qt.mission_id,
+                        "description": qt.description,
+                        "reason": qt.reason,
+                    })
+        except Exception:
+            pass
+
+        upcoming_deadlines = verified_calendar_events + mission_deadlines
+        return {
+            "generated_at": now.isoformat(),
+            "salutation": salutation,
+            "date_str": day_str,
+            "time_str": time_str,
+            "device_status": device_status,
+            "productivity_line": productivity_line,
+            "audit_stats": audit_stats,
+            "missions_summary": missions_summary,
+            "completed_work": completed_work,
+            "pending_missions": pending_missions,
+            "blocked_tasks": blocked_tasks,
+            "upcoming_deadlines": upcoming_deadlines,
+            "calendar_connected": bool(verified_calendar_events),
+            "calendar_notice": (
+                "" if verified_calendar_events else "No verified calendar integration connected; no meeting details invented."
+            ),
+            "awaiting_decisions": awaiting_decisions,
+            "important_events": important_events[:10],
+            "recent_calls": recent_calls[:5],
+            "away_mode": away_info,
+        }
+
+    async def generate_structured_briefing(
+        self,
+        audit_log=None,
+        routine=None,
+        mission_store=None,
+        call_mgr=None,
+        event_bus=None,
+        away_mgr=None,
+        perm_mgr=None,
+    ) -> Dict[str, Any]:
+        """Returns both grounded structured sections (Section 11) and crisp oral executive summary."""
+        snap = await self.collect_grounded_snapshot(
+            audit_log=audit_log,
+            routine=routine,
+            mission_store=mission_store,
+            call_mgr=call_mgr,
+            event_bus=event_bus,
+            away_mgr=away_mgr,
+            perm_mgr=perm_mgr,
+        )
+        summary_text = await self._synthesize_comprehensive_text(snap)
+        return {**snap, "summary": summary_text}
+
+    async def _synthesize_comprehensive_text(self, snap: Dict[str, Any]) -> str:
+        salutation = snap["salutation"]
+        time_str = snap["time_str"]
+        day_str = snap["date_str"]
+        device_status = snap["device_status"]
+        productivity_line = snap["productivity_line"]
+        missions_summary = snap["missions_summary"]
+
+        mission_counts_line = (
+            f"Missions: {len(snap['completed_work'])} completed, "
+            f"{len(snap['pending_missions'])} pending/active, "
+            f"{len(snap['blocked_tasks'])} blocked, "
+            f"{len(snap['awaiting_decisions'])} decision(s) awaiting user."
+        )
+        calendar_line = (
+            f"Upcoming deadlines/meetings ({len(snap['upcoming_deadlines'])}): "
+            + "; ".join(f"{d.get('title')} ({d.get('start_time') or d.get('deadline')})" for d in snap["upcoming_deadlines"][:3])
+            if snap["upcoming_deadlines"]
+            else snap["calendar_notice"]
+        )
+        away_line = "Away Mode is ACTIVE." if snap.get("away_mode", {}).get("enabled") else ""
+
         prompt = (
             f"You are ADA, an elite Jarvis-style AI Operating System.\n"
-            f"Deliver an executive oral briefing to Boss (Jainam) citing ONLY the real facts below.\n"
+            f"Deliver an executive oral briefing to Boss (Jainam) citing ONLY the verified facts below. Never invent meetings or completion results.\n"
             f"Salutation: {salutation}\n"
             f"Time & Date: {time_str} on {day_str}\n"
-            f"Subsystem Status: Cognitive core, desktop controllers, and WebSocket daemons nominal.\n"
             f"Device Link: {device_status}\n"
             f"{productivity_line}\n"
-            f"{missions_summary}\n\n"
+            f"{mission_counts_line}\n"
+            f"{calendar_line}\n"
+            f"{missions_summary}\n"
+            f"{away_line}\n\n"
             f"Task: Synthesize a crisp, 3 to 4 sentence executive briefing referencing only real observed figures. Output only the briefing text."
         )
 
         try:
-            req = GenerationRequest(
-                messages=[Message(role=Role.USER, content=prompt)],
-                cognitive_domain=CognitiveDomain.SOCIAL_SYNTHESIS,
-                temperature=0.6,
-                max_tokens=400
-            )
-            resp = await self.provider_manager.generate(req)
-            content = resp.content.strip().strip('"').strip("'")
-            if content and len(content) > 20:
-                return content
+            if self.provider_manager:
+                req = GenerationRequest(
+                    messages=[Message(role=Role.USER, content=prompt)],
+                    cognitive_domain=CognitiveDomain.SOCIAL_SYNTHESIS,
+                    temperature=0.5,
+                    max_tokens=400,
+                )
+                resp = await self.provider_manager.generate(req)
+                content = resp.content.strip().strip('"').strip("'")
+                if content and len(content) > 20:
+                    return content
         except Exception as e:
             app_logger.warning(f"Comprehensive briefing LLM synthesis failed: {e}")
 
-        # Fallback grounded strictly in observed metrics
         parts = [f"{salutation} It is currently {time_str} on {day_str}.", device_status]
         if productivity_line:
             parts.append(productivity_line)
+        if snap["completed_work"] or snap["pending_missions"] or snap["blocked_tasks"] or snap["awaiting_decisions"]:
+            parts.append(mission_counts_line)
+        if snap["upcoming_deadlines"]:
+            parts.append(calendar_line)
         if missions_summary:
             parts.append(missions_summary)
+        if away_line:
+            parts.append(away_line)
         parts.append("I am standing by for your commands.")
         return " ".join(parts)
+
+    async def generate_comprehensive_briefing(self, audit_log=None, routine=None) -> str:
+        """
+        Generates a full executive Jarvis morning or status briefing when requested by user.
+        Includes local time, grounded ActionAuditLog & RoutineTracker metrics,
+        device status, Three-Agent missions, approvals, verified deadlines, and greeting.
+        """
+        snap = await self.collect_grounded_snapshot(audit_log=audit_log, routine=routine)
+        return await self._synthesize_comprehensive_text(snap)

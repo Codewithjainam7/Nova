@@ -321,6 +321,9 @@ app.include_router(cloud_router)
 from backend.communication.router import router as communication_router
 app.include_router(communication_router)
 
+from backend.routers.mission_control import router as mission_control_router
+app.include_router(mission_control_router)
+
 from fastapi.responses import HTMLResponse
 from backend.cloud.tunnel import get_mobile_hub
 app.get("/mobile", response_class=HTMLResponse)(get_mobile_hub)
@@ -906,33 +909,6 @@ async def analyze_screen_endpoint(payload: Optional[ScreenAnalyzePayload] = None
         provider_manager=provider_manager,
         device_manager=dm,
     )
-
-@app.get("/api/missions")
-async def get_missions():
-    """Returns list of all autonomous background and overnight missions."""
-    from backend.missions.mission_runner import MissionRunner
-    runner = MissionRunner(provider_manager)
-    return {"status": "ok", "missions": runner.get_all_missions()}
-
-@app.get("/api/missions/{mission_id}")
-async def get_mission_detail(mission_id: str):
-    """Returns the full report content and details of a specific mission."""
-    from backend.missions.mission_runner import MissionRunner
-    runner = MissionRunner(provider_manager)
-    m = runner.get_mission_by_id(mission_id)
-    if not m:
-        return {"status": "error", "message": "Mission not found."}
-
-    report_file = m.get("report_file")
-    content = ""
-    if report_file and os.path.exists(report_file):
-        try:
-            with open(report_file, "r", encoding="utf-8") as f:
-                content = f.read()
-        except Exception:
-            content = "Failed to read report file."
-
-    return {"status": "ok", "mission": m, "content": content}
 
 @app.get("/api/briefing")
 async def get_briefing_endpoint(boot: bool = False):
@@ -1929,12 +1905,6 @@ async def rollback_workflow(workflow_id: str, payload: dict = None):
     from backend.kernel.workflow_engine import workflow_engine
     cnt = int((payload or {}).get("count", 1))
     return workflow_engine.rollback_steps(count=cnt, workflow_id=workflow_id)
-
-@app.post("/api/missions/{mission_id}/resume")
-async def resume_mission_endpoint(mission_id: str):
-    from backend.missions.mission_runner import MissionRunner
-    runner = MissionRunner(provider_manager)
-    return await runner.resume_mission(mission_id)
 
 @app.get("/api/macros/status")
 async def macro_recorder_status():

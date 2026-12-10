@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import { MemoryExplorer } from '../Memory/MemoryExplorer';
 import { SettingsModal } from '../Settings/SettingsModal';
+import { MissionControl } from '../Missions/MissionControl';
 import { useWidgetStore } from '../../store/useWidgetStore';
 import { useNovaStore, type FocusMode } from '../../store/useNovaStore';
 import { useNovaWebSocket } from '../../contexts/NovaWebSocket';
@@ -438,7 +439,7 @@ export const SystemHUD: React.FC = () => {
   const navItems: { id: NavSection; label: string; icon: React.ReactNode }[] = [
     { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'cognitive', label: 'Cognitive Core', icon: <Cpu className="w-4 h-4" /> },
-    { id: 'agents', label: 'Agents', icon: <Bot className="w-4 h-4" /> },
+    { id: 'agents', label: 'Mission Control', icon: <Bot className="w-4 h-4" /> },
     { id: 'memory', label: 'Memory Matrix', icon: <Layers className="w-4 h-4" /> },
     { id: 'devices', label: 'Devices', icon: <Smartphone className="w-4 h-4" /> },
     { id: 'processes', label: 'Processes', icon: <Activity className="w-4 h-4" /> },
@@ -448,7 +449,7 @@ export const SystemHUD: React.FC = () => {
 
   const topTabs: { id: NavSection; label: string; icon: React.ReactNode }[] = [
     { id: 'dashboard', label: 'Neural Core', icon: <Cpu className="w-4 h-4" /> },
-    { id: 'agents', label: 'Agents', icon: <Bot className="w-4 h-4" /> },
+    { id: 'agents', label: 'Mission Control', icon: <Bot className="w-4 h-4" /> },
     { id: 'settings', label: 'Settings', icon: <Settings className="w-4 h-4" /> },
     { id: 'memory', label: 'Memory', icon: <Database className="w-4 h-4" /> },
     { id: 'devices', label: 'Network', icon: <Wifi className="w-4 h-4" /> },
@@ -917,7 +918,7 @@ export const SystemHUD: React.FC = () => {
           <div className="flex items-center justify-between mb-5 pb-3.5 border-b border-white/[0.1]">
             <h2 className="text-xl font-semibold tracking-tight text-white">
               {activeNav === 'cognitive' && 'Cognitive Core & Ghost Scribe'}
-              {activeNav === 'agents' && 'Autonomous Workflows & Co-Pilot'}
+              {activeNav === 'agents' && 'Three-Agent Mission Control, Approvals & Away Mode'}
               {activeNav === 'memory' && 'Semantic Memory Matrix & Encrypted Recall'}
               {activeNav === 'devices' && 'Phone Bridge & Universal Clipboard'}
               {activeNav === 'processes' && 'Live Windows Process Monitor'}
@@ -993,9 +994,11 @@ export const SystemHUD: React.FC = () => {
             </div>
           )}
 
-          {/* AGENTS & WORKFLOWS VIEW */}
+          {/* AGENTS, THREE-AGENT MISSION CONTROL & WORKFLOWS VIEW */}
           {activeNav === 'agents' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-6">
+              <MissionControl onToast={showToast} />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="p-5 rounded-2xl bg-black/40 border border-cyan-500/25 space-y-3">
                 <h3 className="text-sm font-bold uppercase text-cyan-300 tracking-wide">Checkpointed Workflows ({workflows.length})</h3>
                 <div className="space-y-2.5 max-h-72 overflow-y-auto cyber-scrollbar">
@@ -1035,6 +1038,7 @@ export const SystemHUD: React.FC = () => {
                     </div>
                   ))}
                 </div>
+              </div>
               </div>
             </div>
           )}

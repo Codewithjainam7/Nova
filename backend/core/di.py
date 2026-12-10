@@ -116,6 +116,14 @@ def bootstrap_di():
     except Exception as ce:
         app_logger.warning(f"Phase 5 communication bootstrap warning: {ce}")
 
+    # Register Phase 6 Away Mode Supervisor
+    try:
+        from backend.core.away_mode import AwayModeManager, away_mode_manager
+
+        di_container.register_singleton(AwayModeManager, away_mode_manager)
+    except Exception as awe:
+        app_logger.warning(f"Phase 6 AwayMode bootstrap warning: {awe}")
+
     # Local-only hardware/desktop/audio engines (skipped cleanly in cloud mode)
     if not is_cloud_mode():
         for mod_path, cls_name in [
