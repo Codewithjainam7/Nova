@@ -189,20 +189,81 @@ def _unwrap_dumpsys_value(raw: str) -> str:
     return val
 
 
-def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> List[Dict[str, str]]:
+def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> List[Dict[str, Any]]:
     """Parses active user-facing notifications from `adb shell dumpsys notification --noredact` output."""
     if not dumpsys_output:
         return []
 
-    records: List[Dict[str, str]] = []
-    cur: Optional[Dict[str, str]] = None
+    records: List[Dict[str, Any]] = []
+    cur: Optional[Dict[str, Any]] = None
     in_public = False
     multiline_field: Optional[str] = None
+    array_mode: Optional[str] = None
+    bundle_buf: Optional[str] = None
+
+    def _clean_msg_text(raw_val: str) -> str:
+        unwrapped = _unwrap_dumpsys_value(raw_val)
+        if not unwrapped:
+            return ""
+        return " ".join(part.strip() for part in unwrapped.splitlines() if part.strip()).strip()
+
+    def _is_valid_line(txt: str, self_name: str = "") -> bool:
+        if not txt:
+            return False
+        low = txt.lower().strip()
+        if any(re.match(pat, low) for pat in _NOISE_TEXT_PATTERNS):
+            return False
+        if low.startswith("you:"):
+            return False
+        if self_name and low == f"{self_name.lower()}:":
+            return False
+        if _SENSITIVE_OTP_RE.search(txt):
+            return False
+        return True
+
+    def _flush_bundle(record: Dict[str, Any], raw_bundle: str):
+        m_txt = re.search(
+            r"(?:^|[\s,{])text=(.*?)(?:,\s*(?:time|timestamp|sender|sender_person|senderPerson|extras|uri|type|dataMimeType|dataUri)=|}\])",
+            raw_bundle,
+            re.DOTALL,
+        )
+        if not m_txt:
+            return
+        msg_txt = _clean_msg_text(m_txt.group(1))
+        if not msg_txt:
+            return
+        m_snd = re.search(
+            r"(?:^|[\s,{])sender=(.*?)(?:,\s*(?:text|time|timestamp|sender_person|senderPerson|extras|uri|type|dataMimeType|dataUri)=|}\])",
+            raw_bundle,
+            re.DOTALL,
+        )
+        msg_sender = _clean_msg_text(m_snd.group(1)) if m_snd else ""
+        self_name = (record.get("self_name") or "You").strip()
+        if msg_sender and msg_sender.lower() in (self_name.lower(), "you"):
+            return
+        if not _is_valid_line(msg_txt, self_name):
+            return
+        conv = (record.get("conversation") or record.get("title") or "").strip()
+        if (
+            record.get("is_group") == "true"
+            and msg_sender
+            and conv
+            and msg_sender.lower() != conv.lower()
+            and not msg_txt.lower().startswith(f"{msg_sender.lower()}:")
+        ):
+            formatted = f"{msg_sender}: {msg_txt}"
+        else:
+            formatted = msg_txt
+        record["messages"].append(formatted)
+        record["msg_fallback"] = formatted
 
     for line in dumpsys_output.splitlines():
         stripped = line.strip()
         if stripped.startswith("NotificationRecord("):
             if cur is not None:
+                if bundle_buf is not None:
+                    _flush_bundle(cur, bundle_buf)
+                    bundle_buf = None
                 records.append(cur)
             pkg_m = re.search(r"\bpkg=([^\s]+)", stripped)
             tag_m = re.search(r"\btag=([^\s]+)", stripped)
@@ -217,14 +278,19 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
                 "sub_text": "",
                 "msg_fallback": "",
                 "conversation": "",
+                "self_name": "",
                 "is_group": "false",
                 "post_time": "",
                 "flags": "",
                 "category": "",
                 "has_progress": "false",
+                "messages": [],
+                "text_lines": [],
             }
             in_public = False
             multiline_field = None
+            array_mode = None
+            bundle_buf = None
             continue
 
         if cur is None:
@@ -232,19 +298,39 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
 
         # Stop current NotificationRecord once global ranking/listener sections begin
         if stripped.startswith(("mRankingUpdate", "NotificationListeners", "ZenModeHelper")):
+            if bundle_buf is not None:
+                _flush_bundle(cur, bundle_buf)
+                bundle_buf = None
             records.append(cur)
             cur = None
             in_public = False
             multiline_field = None
+            array_mode = None
             continue
 
         # Never let redacted lockscreen publicNotification block overwrite real extras
         if stripped.startswith(("publicNotification=", "publicNotification:")):
+            if bundle_buf is not None:
+                _flush_bundle(cur, bundle_buf)
+                bundle_buf = None
             in_public = True
             multiline_field = None
+            array_mode = None
             continue
         if in_public:
             continue
+
+        # Collect ongoing multiline Bundle[{...}] item inside android.messages
+        if bundle_buf is not None:
+            if re.match(r"^\[\d+\]\s+Bundle\[", stripped) or re.match(r"^(?:[A-Za-z_][A-Za-z0-9_.$-]*=|\}\s*$)", stripped):
+                _flush_bundle(cur, bundle_buf)
+                bundle_buf = None
+            else:
+                bundle_buf = f"{bundle_buf}\n{stripped}"
+                if "}]" in stripped:
+                    _flush_bundle(cur, bundle_buf)
+                    bundle_buf = None
+                continue
 
         # Append multiline String (...) continuations cleanly until next dumpsys key
         if multiline_field:
@@ -260,6 +346,32 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
                 if closed:
                     multiline_field = None
                 continue
+
+        # Handle array elements inside android.messages / android.textLines
+        if stripped.startswith("[") and "Bundle[{" in stripped:
+            array_mode = "messages"
+            if "}]" in stripped:
+                _flush_bundle(cur, stripped)
+            else:
+                bundle_buf = stripped
+            continue
+
+        if array_mode == "text_lines":
+            m_arr = re.match(r"^\[\d+\]\s*(.+)$", stripped)
+            if m_arr:
+                line_val = _clean_msg_text(m_arr.group(1))
+                if _is_valid_line(line_val, cur.get("self_name", "")):
+                    cur["text_lines"].append(line_val)
+                continue
+            elif stripped and not re.match(r"^(?:[A-Za-z_][A-Za-z0-9_.$-]*=|\}\s*$)", stripped):
+                continue
+            else:
+                array_mode = None
+
+        if array_mode == "messages" and stripped and not re.match(r"^(?:[A-Za-z_][A-Za-z0-9_.$-]*=|\}\s*$|\[\d+\])", stripped):
+            continue
+        elif array_mode == "messages" and re.match(r"^(?:[A-Za-z_][A-Za-z0-9_.$-]*=|\}\s*$)", stripped):
+            array_mode = None
 
         if stripped.startswith("android.title="):
             raw_v = stripped.split("=", 1)[1]
@@ -280,14 +392,16 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
             cur["sub_text"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
         elif stripped.startswith("android.conversationTitle="):
             cur["conversation"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
+        elif stripped.startswith("android.selfDisplayName="):
+            cur["self_name"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
         elif stripped.startswith("android.isGroupConversation="):
             cur["is_group"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1]).lower()
-        elif stripped.startswith("[") and "text=" in stripped and "Bundle[{" in stripped:
-            m_txt = re.search(r"\btext=(.*?)(?:,\s*(?:time|sender|sender_person|extras|uri|type)=|}\])", stripped)
-            if m_txt:
-                clean_m = _unwrap_dumpsys_value(m_txt.group(1))
-                if clean_m:
-                    cur["msg_fallback"] = clean_m
+        elif stripped.startswith("android.messages="):
+            array_mode = "messages"
+        elif stripped.startswith("android.textLines="):
+            array_mode = "text_lines"
+        elif stripped.startswith("key=") and not cur["key"]:
+            cur["key"] = stripped.split("=", 1)[1].strip()
         elif stripped.startswith("postTime="):
             cur["post_time"] = stripped.split("=", 1)[1].strip()
         elif stripped.startswith("flags="):
@@ -302,9 +416,12 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
             cur["has_progress"] = "true"
 
     if cur is not None:
+        if bundle_buf is not None:
+            _flush_bundle(cur, bundle_buf)
+            bundle_buf = None
         records.append(cur)
 
-    parsed: List[Dict[str, str]] = []
+    parsed: List[Dict[str, Any]] = []
     for rec in records:
         pkg = rec["pkg"]
         platform = _infer_platform(pkg) if include_all_apps else MESSAGING_PACKAGES.get(pkg, "")
@@ -316,23 +433,25 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
             continue
         if _is_ignored_system_or_ongoing(rec, platform):
             continue
+
+        msg_list: List[str] = list(rec.get("messages") or [])
+        if not msg_list and rec.get("text_lines"):
+            msg_list = list(rec["text_lines"])
+
         if not rec["text"]:
             rec["text"] = rec.get("big_text") or rec.get("msg_fallback") or rec.get("sub_text") or ""
-        if not rec["title"] and rec["text"]:
+        if not rec["title"] and (rec["text"] or msg_list):
             rec["title"] = platform.replace("-", " ").title()
 
         title = rec["title"]
         conv = rec["conversation"]
         text = rec["text"]
-        if not text or not (title or conv):
-            continue
 
-        text_low = text.lower().strip()
-        if any(re.match(pat, text_low) for pat in _NOISE_TEXT_PATTERNS):
-            continue
-        if text_low.startswith("you:"):
-            continue
-        if _SENSITIVE_OTP_RE.search(text):
+        if not msg_list and text:
+            if _is_valid_line(text, rec.get("self_name", "")):
+                msg_list = [text]
+
+        if not msg_list or not (title or conv):
             continue
 
         sender = conv or title
@@ -343,13 +462,17 @@ def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> L
         if not sender:
             continue
 
-        sig_raw = f"{platform}|{rec.get('key', '')}|{sender}|{text}"
+        combined_text = "\n".join(msg_list)
+        thread_key = f"{platform}|{rec.get('key', '') or sender}|{sender}"
+        sig_raw = f"{platform}|{rec.get('key', '')}|{sender}|{combined_text}"
         sig = hashlib.sha1(sig_raw.encode("utf-8", errors="replace")).hexdigest()
         parsed.append({
             "signature": sig,
+            "thread_key": thread_key,
             "platform": platform,
             "sender": sender,
-            "message": text,
+            "message": combined_text,
+            "messages": msg_list,
             "pkg": pkg,
         })
 
@@ -411,7 +534,7 @@ class PhoneNotificationWatcher:
         dumpsys_raw: Optional[str] = None,
         seed_initial: Optional[bool] = None,
         force_existing: bool = False,
-    ) -> List[Dict[str, str]]:
+    ) -> List[Dict[str, Any]]:
         """Scans notifications once and returns only genuinely new incoming messages (or all active if force_existing)."""
         raw = dumpsys_raw if dumpsys_raw is not None else self._fetch_dumpsys()
         if not raw:
@@ -482,6 +605,8 @@ class PhoneNotificationWatcher:
                             sender=item["sender"],
                             platform=item["platform"],
                             message=item["message"],
+                            messages=item.get("messages"),
+                            thread_key=item.get("thread_key", ""),
                             pkg=item.get("pkg", ""),
                             source_sig=item.get("signature", ""),
                             events_manager=events_manager,

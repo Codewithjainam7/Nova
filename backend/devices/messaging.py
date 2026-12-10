@@ -2,8 +2,23 @@ import time
 import uuid
 import asyncio
 from typing import Optional, Dict, Any, List
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from backend.core.logger import app_logger
+
+def _merge_message_history(existing: List[str], incoming: List[str], limit: int = 25) -> List[str]:
+    if not existing:
+        return list(incoming[-limit:])
+    if not incoming:
+        return list(existing[-limit:])
+    max_k = min(len(existing), len(incoming))
+    for k in range(max_k, 0, -1):
+        if existing[-k:] == incoming[:k]:
+            return (existing + incoming[k:])[-limit:]
+    merged = list(existing)
+    for msg in incoming:
+        if not merged or merged[-1] != msg:
+            merged.append(msg)
+    return merged[-limit:]
 
 class IncomingMessage(BaseModel):
     id: str
@@ -11,7 +26,9 @@ class IncomingMessage(BaseModel):
     platform: str = "whatsapp"  # whatsapp | telegram | instagram | sms | gmail | discord | app
     pkg: str = ""
     source_sig: str = ""
+    thread_key: str = ""
     message: str
+    messages: List[str] = Field(default_factory=list)
     suggested_reply: str
     timestamp: float
     status: str = "pending"  # pending | sent | dismissed
@@ -97,31 +114,65 @@ class MessagingHub:
         events_manager = None,
         pkg: str = "",
         source_sig: str = "",
+        messages: Optional[List[str]] = None,
+        thread_key: str = "",
     ) -> IncomingMessage:
         """
-        Registers an incoming message, generates an autonomous reply draft,
-        and broadcasts it to the Dynamic Island via WebSocket events.
+        Registers an incoming message (or updates an existing pending conversation stack in-place),
+        generates an autonomous reply draft, and broadcasts it to the Dynamic Island via WebSocket.
         """
-        if not suggested_reply:
-            suggested_reply = await self.draft_reply(sender, platform, message)
+        msg_lines = [str(m).strip() for m in (messages or []) if str(m).strip()]
+        if not msg_lines and message:
+            msg_lines = [ln.strip() for ln in message.splitlines() if ln.strip()] or [message.strip()]
 
-        msg_id = f"msg_{int(time.time())}_{uuid.uuid4().hex[:6]}"
-        inc_msg = IncomingMessage(
-            id=msg_id,
-            sender=sender,
-            platform=platform.lower(),
-            pkg=pkg,
-            source_sig=source_sig,
-            message=message,
-            suggested_reply=suggested_reply,
-            timestamp=time.time(),
-            status="pending"
-        )
+        existing_pending: Optional[IncomingMessage] = None
+        if thread_key:
+            for item in reversed(self.history):
+                if item.status == "pending" and item.thread_key == thread_key:
+                    existing_pending = item
+                    break
 
-        self.active_message = inc_msg
-        self.history.append(inc_msg)
+        if existing_pending is not None:
+            prev_lines = list(existing_pending.messages or ([existing_pending.message] if existing_pending.message else []))
+            merged_lines = _merge_message_history(prev_lines, msg_lines)
+            existing_pending.messages = merged_lines
+            existing_pending.message = "\n".join(merged_lines)
+            if source_sig:
+                existing_pending.source_sig = source_sig
+            existing_pending.timestamp = time.time()
+            existing_pending.suggested_reply = suggested_reply or await self.draft_reply(
+                sender, platform, existing_pending.message
+            )
+            self.active_message = existing_pending
+            inc_msg = existing_pending
+            app_logger.info(
+                f"[MessagingHub] Updated {platform} thread '{sender}' ({len(merged_lines)} msgs): '{merged_lines[-1]}'"
+            )
+        else:
+            combined_msg = "\n".join(msg_lines) if msg_lines else message
+            if not suggested_reply:
+                suggested_reply = await self.draft_reply(sender, platform, combined_msg)
 
-        app_logger.info(f"[MessagingHub] Incoming {platform} message from '{sender}': '{message}' -> Draft: '{suggested_reply}'")
+            msg_id = f"msg_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+            inc_msg = IncomingMessage(
+                id=msg_id,
+                sender=sender,
+                platform=platform.lower(),
+                pkg=pkg,
+                source_sig=source_sig,
+                thread_key=thread_key,
+                message=combined_msg,
+                messages=msg_lines,
+                suggested_reply=suggested_reply,
+                timestamp=time.time(),
+                status="pending"
+            )
+
+            self.active_message = inc_msg
+            self.history.append(inc_msg)
+            app_logger.info(
+                f"[MessagingHub] Incoming {platform} message from '{sender}' ({len(msg_lines)} msgs): '{combined_msg}' -> Draft: '{suggested_reply}'"
+            )
 
         # Broadcast to Dynamic Island WebSocket clients
         if events_manager:
@@ -132,7 +183,7 @@ class MessagingHub:
                     "payload": inc_msg.dict()
                 }
                 await events_manager.broadcast(json.dumps(event_payload))
-                app_logger.info(f"[MessagingHub] Broadcasted INCOMING_MESSAGE to WebSocket clients")
+                app_logger.info("[MessagingHub] Broadcasted INCOMING_MESSAGE to WebSocket clients")
             except Exception as e:
                 app_logger.error(f"[MessagingHub] Failed to broadcast event: {e}")
 

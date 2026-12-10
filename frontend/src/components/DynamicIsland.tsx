@@ -625,6 +625,14 @@ const NotificationCard: React.FC<NotificationCardProps> = ({
   const platformKey = resolvePlatformKey(item.platform, item.pkg || '');
   const brandAccent = BRAND_ACCENTS[platformKey] || BRAND_ACCENTS.app;
   const replyable = isPlatformReplyable(item.platform, item.pkg || '');
+  const msgLines =
+    Array.isArray(item.messages) && item.messages.length > 0
+      ? item.messages.filter((s) => Boolean(s && s.trim()))
+      : (item.message || '')
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean);
+  const hasMultipleMsgs = msgLines.length > 1;
 
   useEffect(() => {
     if (!didMountRef.current) {
@@ -780,9 +788,16 @@ const NotificationCard: React.FC<NotificationCardProps> = ({
 
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2 h-5">
-                      <span className="text-[13.5px] font-semibold text-white tracking-tight truncate leading-none">
-                        {item.sender}
-                      </span>
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[13.5px] font-semibold text-white tracking-tight truncate leading-none">
+                          {item.sender}
+                        </span>
+                        {hasMultipleMsgs && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-white/[0.11] border border-white/[0.09] text-[10px] font-semibold text-white/80 tabular-nums leading-none shrink-0">
+                            {msgLines.length} msgs
+                          </span>
+                        )}
+                      </div>
 
                       <div className="relative h-5 min-w-[24px] flex items-center justify-end shrink-0">
                         <span
@@ -810,14 +825,36 @@ const NotificationCard: React.FC<NotificationCardProps> = ({
                       </div>
                     </div>
 
-                    <p
-                      className={clsx(
-                        'mt-1 text-[12.5px] leading-snug transition-colors duration-200',
-                        isExpanded ? 'text-white/90' : 'text-white/70 truncate'
-                      )}
-                    >
-                      {item.message}
-                    </p>
+                    {hasMultipleMsgs ? (
+                      <div
+                        className="mt-1.5 pl-2.5 border-l-2 flex flex-col gap-1 max-h-[156px] overflow-y-auto ada-thin-scroll pr-1"
+                        style={{ borderColor: brandAccent.border }}
+                      >
+                        {msgLines.map((lineText, lineIdx) => {
+                          const isLatestLine = lineIdx === msgLines.length - 1;
+                          return (
+                            <p
+                              key={`${item.id}-line-${lineIdx}`}
+                              className={clsx(
+                                'text-[12.5px] leading-snug break-words',
+                                isLatestLine ? 'text-white/95 font-medium' : 'text-white/75'
+                              )}
+                            >
+                              {lineText}
+                            </p>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p
+                        className={clsx(
+                          'mt-1 text-[12.5px] leading-snug transition-colors duration-200',
+                          isExpanded ? 'text-white/90' : 'text-white/70 truncate'
+                        )}
+                      >
+                        {msgLines[0] || item.message}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -977,17 +1014,24 @@ export const DynamicIsland: React.FC = () => {
     new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
   );
 
-  // Sync incoming notifications -> Web Audio chime + Notification Center focus
-  const seenQueueIdsRef = useRef<Set<string>>(new Set(notificationQueue.map((n) => n.id)));
+  // Sync incoming notifications (new item or appended message line) -> Web Audio chime + focus
+  const seenQueueSigsRef = useRef<Map<string, string>>(
+    new Map(notificationQueue.map((n) => [n.id, `${n.messages?.length ?? 1}:${n.message}`]))
+  );
   useEffect(() => {
     if (notificationQueue.length === 0) {
-      seenQueueIdsRef.current.clear();
+      seenQueueSigsRef.current.clear();
       setExpandedNotifId(null);
       return;
     }
+    const activeIds = new Set(notificationQueue.map((n) => n.id));
+    for (const id of Array.from(seenQueueSigsRef.current.keys())) {
+      if (!activeIds.has(id)) seenQueueSigsRef.current.delete(id);
+    }
     const newest = notificationQueue[0];
-    if (newest && !seenQueueIdsRef.current.has(newest.id)) {
-      seenQueueIdsRef.current.add(newest.id);
+    const newestSig = newest ? `${newest.messages?.length ?? 1}:${newest.message}` : '';
+    if (newest && seenQueueSigsRef.current.get(newest.id) !== newestSig) {
+      seenQueueSigsRef.current.set(newest.id, newestSig);
       setLastAddedNotifId(newest.id);
       setExpandedNotifId(newest.id);
       playNotifSound('incoming', soundProfile, notifSoundEnabled);
@@ -1844,10 +1888,26 @@ export const DynamicIsland: React.FC = () => {
   const extraCardHeight =
     (pendingConfirm ? 78 : 0) + (proactiveSuggestion ? 78 : 0) + (recentResponse ? 68 : 0);
 
+  const topExtraLines = notificationQueue
+    .slice(0, 3)
+    .reduce((sum, n) => {
+      const count =
+        Array.isArray(n.messages) && n.messages.length > 0
+          ? n.messages.length
+          : (n.message || '').split('\n').filter((s) => s.trim()).length;
+      return sum + Math.max(0, Math.min(count, 6) - 1);
+    }, 0);
+
   const notifBodyEst =
     notificationQueue.length === 0
       ? 425
-      : Math.min(625, 290 + Math.min(notificationQueue.length, 3) * 76 + (expandedNotifId ? 88 : 0));
+      : Math.min(
+          680,
+          298 +
+            Math.min(notificationQueue.length, 3) * 78 +
+            topExtraLines * 20 +
+            (expandedNotifId ? 92 : 0)
+        );
 
   const expandedHeight =
     (showNotifications
@@ -2455,7 +2515,13 @@ export const DynamicIsland: React.FC = () => {
                       ))}
                     </div>
                     <span className="text-[10.5px] font-semibold text-white/90 tabular-nums">
-                      {notificationQueue.length}
+                      {notificationQueue.reduce((sum, n) => {
+                        const cnt =
+                          Array.isArray(n.messages) && n.messages.length > 0
+                            ? n.messages.length
+                            : (n.message || '').split('\n').filter((s) => s.trim()).length;
+                        return sum + Math.max(1, cnt);
+                      }, 0)}
                     </span>
                   </button>
                 )}
@@ -2740,7 +2806,7 @@ export const DynamicIsland: React.FC = () => {
                     </div>
 
                     {notificationQueue.length > 0 ? (
-                      <div className="ada-thin-scroll max-h-[324px] overflow-y-auto -mr-2.5 pr-2.5">
+                      <div className="ada-thin-scroll max-h-[390px] overflow-y-auto -mr-2.5 pr-2.5">
                         {notificationQueue.map((item, idx) => (
                           <NotificationCard
                             key={item.id}

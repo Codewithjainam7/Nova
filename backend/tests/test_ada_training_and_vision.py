@@ -1162,6 +1162,69 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         ig_multi_items = parse_notifications(ig_multi_dump)
         self.assertEqual([item["sender"] for item in ig_multi_items], ["soulCutu", "deviiii♥️"])
 
+        # Multi-message MessagingStyle dumpsys (android.messages=Bundle[]) preserves all unread lines & skips self replies
+        wa_multi_dump = (
+            "NotificationRecord(0x1e: pkg=com.whatsapp id=1 tag=iMQuct key=0|com.whatsapp|1|iMQuct)\n"
+            "  flags=0\n"
+            "  extras={\n"
+            "    android.title=String (Devisri ☺️)\n"
+            "    android.text=String (Aaj ho jayega pakka)\n"
+            "    android.selfDisplayName=String (You)\n"
+            "    android.isGroupConversation=Boolean (false)\n"
+            "    android.messages=Bundle[] (5)\n"
+            "      [0] Bundle[{sender=Devisri ☺️, text=Ratio, time=1796918143000}]\n"
+            "      [1] Bundle[{sender=Devisri ☺️, text=Thode vedio baaki hai abhi, time=1796918147000}]\n"
+            "      [2] Bundle[{sender=You, text=Checking, time=1796918150000}]\n"
+            "      [3] Bundle[{sender=Devisri ☺️, text=30 min ka 🥹, time=1796918153000}]\n"
+            "      [4] Bundle[{sender=Devisri ☺️, text=Aaj ho jayega pakka, time=1796918159000}]\n"
+            "  }\n"
+            "NotificationRecord(0x1f: pkg=com.google.android.gm id=2 tag=inbox key=0|gm|2)\n"
+            "  flags=SHOW_LIGHTS|AUTO_CANCEL\n"
+            "  extras={\n"
+            "    android.title=String (GitHub)\n"
+            "    android.text=String (2 new notifications)\n"
+            "    android.textLines=CharSequence[] (2)\n"
+            "      [0] CI build passed on main\n"
+            "      [1] PR #12 approved\n"
+            "  }\n"
+        )
+        multi_items = parse_notifications(wa_multi_dump)
+        self.assertEqual(len(multi_items), 2)
+        self.assertEqual(
+            multi_items[0]["messages"],
+            ["Ratio", "Thode vedio baaki hai abhi", "30 min ka 🥹", "Aaj ho jayega pakka"],
+        )
+        self.assertIn("Ratio\nThode vedio baaki hai abhi", multi_items[0]["message"])
+        self.assertEqual(multi_items[1]["messages"], ["CI build passed on main", "PR #12 approved"])
+
+        # Incremental arrivals merge cleanly on the same thread_key and preserve history across sliding windows
+        hub_thread = MessagingHub()
+        m_first = await hub_thread.receive_message(
+            sender=multi_items[0]["sender"],
+            platform="whatsapp",
+            message="Ratio\nThode vedio baaki hai abhi",
+            messages=["Ratio", "Thode vedio baaki hai abhi"],
+            thread_key=multi_items[0]["thread_key"],
+            source_sig="sig_step_1",
+            suggested_reply="Okay!",
+        )
+        m_second = await hub_thread.receive_message(
+            sender=multi_items[0]["sender"],
+            platform="whatsapp",
+            message="Thode vedio baaki hai abhi\n30 min ka 🥹\nAaj ho jayega pakka\nReady now",
+            messages=["Thode vedio baaki hai abhi", "30 min ka 🥹", "Aaj ho jayega pakka", "Ready now"],
+            thread_key=multi_items[0]["thread_key"],
+            source_sig="sig_step_2",
+            suggested_reply="Great!",
+        )
+        self.assertEqual(m_second.id, m_first.id)
+        self.assertEqual(
+            m_second.messages,
+            ["Ratio", "Thode vedio baaki hai abhi", "30 min ka 🥹", "Aaj ho jayega pakka", "Ready now"],
+        )
+        dismissed_thread = await hub_thread.sync_active_signatures({"sig_step_2"})
+        self.assertEqual(dismissed_thread, [])
+
     def test_device_manager_multi_account_handle_strip_and_return_home_lock(self):
         dm = DeviceManager()
         target = "192.168.0.104:33429"

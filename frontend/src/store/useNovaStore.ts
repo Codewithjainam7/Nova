@@ -20,7 +20,9 @@ export interface IncomingMessagePayload {
   sender: string;
   platform: 'whatsapp' | 'telegram' | 'instagram' | 'sms' | 'gmail' | 'discord' | 'slack' | 'snapchat' | 'messenger' | 'app' | string;
   pkg?: string;
+  thread_key?: string;
   message: string;
+  messages?: string[];
   suggested_reply: string;
   timestamp: number;
   status?: string;
@@ -108,10 +110,26 @@ export const useNovaStore = create<NovaState>((set) => ({
 
   enqueueHeadsUp: (headsUp) =>
     set((state) => {
-      const filtered = state.notificationQueue.filter((item) => item.id !== headsUp.id);
-      const nextQueue = [headsUp, ...filtered].slice(0, 25);
+      const existing = state.notificationQueue.find(
+        (item) =>
+          item.id === headsUp.id ||
+          (Boolean(headsUp.thread_key) && item.thread_key === headsUp.thread_key)
+      );
+      const fallbackLines = existing?.messages && existing.messages.length > 0 ? existing.messages : undefined;
+      const mergedPayload: IncomingMessagePayload =
+        headsUp.messages && headsUp.messages.length > 0
+          ? headsUp
+          : fallbackLines
+          ? { ...headsUp, messages: fallbackLines }
+          : headsUp;
+      const filtered = state.notificationQueue.filter(
+        (item) =>
+          item.id !== mergedPayload.id &&
+          !(Boolean(mergedPayload.thread_key) && item.thread_key === mergedPayload.thread_key)
+      );
+      const nextQueue = [mergedPayload, ...filtered].slice(0, 25);
       return {
-        activeHeadsUp: headsUp,
+        activeHeadsUp: mergedPayload,
         notificationQueue: nextQueue,
         // Keep Dynamic Island minimized in pill mode; user opens explicitly on click
         isHeadsUpOpen: state.isHeadsUpOpen,
