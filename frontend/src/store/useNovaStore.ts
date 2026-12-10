@@ -18,11 +18,31 @@ export interface ExecutionStep {
 export interface IncomingMessagePayload {
   id: string;
   sender: string;
-  platform: 'whatsapp' | 'telegram' | 'sms' | 'app';
+  platform: 'whatsapp' | 'telegram' | 'instagram' | 'sms' | 'gmail' | 'discord' | 'slack' | 'snapchat' | 'messenger' | 'app' | string;
+  pkg?: string;
   message: string;
   suggested_reply: string;
   timestamp: number;
   status?: string;
+}
+
+export interface PendingActionConfirm {
+  confirmation_id: string;
+  tier: string;
+  prompt: string;
+  preview?: { folder?: string; count?: number; sample?: string[]; summary?: string };
+}
+
+export type FocusMode = 'normal' | 'gaming' | 'deep_work';
+
+export interface RepetitionSuggestionPayload {
+  suggestion_id: string;
+  pattern_type: string;
+  title: string;
+  message: string;
+  app: string;
+  url?: string;
+  events_count: number;
 }
 
 export type IslandState = 'idle' | 'listening' | 'voice-listening' | 'thinking' | 'executing' | 'browser' | 'desktop' | 'vision' | 'error';
@@ -35,9 +55,20 @@ interface NovaState {
   isStreaming: boolean;
   workspaceData: any;
   activeHeadsUp: IncomingMessagePayload | null;
+  isHeadsUpOpen: boolean;
+  notificationQueue: IncomingMessagePayload[];
+  pendingConfirm: PendingActionConfirm | null;
+  focusMode: FocusMode;
+  proactiveSuggestion: RepetitionSuggestionPayload | null;
 
   // Actions
+  setProactiveSuggestion: (sug: RepetitionSuggestionPayload | null) => void;
+  setFocusMode: (mode: FocusMode) => void;
+  setPendingConfirm: (conf: PendingActionConfirm | null) => void;
   setActiveHeadsUp: (headsUp: IncomingMessagePayload | null) => void;
+  enqueueHeadsUp: (headsUp: IncomingMessagePayload) => void;
+  setHeadsUpOpen: (open: boolean) => void;
+  dismissHeadsUp: (id?: string) => void;
   addMessage: (msg: Message) => void;
   updateLastMessage: (content: string) => void;
   replaceLastMessage: (content: string) => void;
@@ -57,8 +88,49 @@ export const useNovaStore = create<NovaState>((set) => ({
   isStreaming: false,
   workspaceData: null,
   activeHeadsUp: null,
+  isHeadsUpOpen: false,
+  notificationQueue: [],
+  pendingConfirm: null,
+  focusMode: 'normal',
+  proactiveSuggestion: null,
 
-  setActiveHeadsUp: (headsUp) => set({ activeHeadsUp: headsUp }),
+  setProactiveSuggestion: (sug) => set({ proactiveSuggestion: sug }),
+  setFocusMode: (mode) => set({ focusMode: mode }),
+  setPendingConfirm: (conf) => set({ pendingConfirm: conf }),
+
+  setActiveHeadsUp: (headsUp) =>
+    set({
+      activeHeadsUp: headsUp,
+      isHeadsUpOpen: false,
+      notificationQueue: headsUp ? [headsUp] : [],
+    }),
+
+  enqueueHeadsUp: (headsUp) =>
+    set((state) => {
+      const filtered = state.notificationQueue.filter((item) => item.id !== headsUp.id);
+      const nextQueue = [headsUp, ...filtered].slice(0, 10);
+      return {
+        activeHeadsUp: headsUp,
+        notificationQueue: nextQueue,
+        // Keep Dynamic Island minimized in pill mode; user opens explicitly on click
+        isHeadsUpOpen: state.isHeadsUpOpen,
+      };
+    }),
+
+  setHeadsUpOpen: (open) => set({ isHeadsUpOpen: open }),
+
+  dismissHeadsUp: (id) =>
+    set((state) => {
+      const targetId = id || state.activeHeadsUp?.id;
+      const remaining = targetId
+        ? state.notificationQueue.filter((item) => item.id !== targetId)
+        : [];
+      return {
+        notificationQueue: remaining,
+        activeHeadsUp: remaining.length > 0 ? remaining[0] : null,
+        isHeadsUpOpen: false,
+      };
+    }),
 
   setWorkspaceData: (data) => set({ workspaceData: data }),
 

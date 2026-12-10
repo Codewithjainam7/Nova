@@ -1156,6 +1156,611 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
                         self.assertIsNone(out)
                         mock_vc.assert_not_called()
 
+    def test_device_manager_discovers_mdns_wireless_debugging_and_auto_connect_reconnects(self):
+        import socket
+        from backend.devices.core import DeviceManager
+        from backend.devices.auto_connect import ADBListener
+
+        dm = DeviceManager.__new__(DeviceManager)
+        dm.adb_path = "adb.exe"
+        dm.devices_file = str(Path(tempfile.gettempdir()) / "test_known_devices_mdns.json")
+        dm.connected_devices = ["192.168.0.104:35811", "192.168.0.104:5555"]
+        dm._save_devices = lambda: None
+
+        fake_mdns = (
+            "List of discovered mdns services\n"
+            "adb-givgp7sgyp8lhm8p-OP3z6D\t_adb-tls-pairing._tcp\t192.168.0.104:39999\n"
+            "adb-givgp7sgyp8lhm8p-OP3z6D\t_adb-tls-connect._tcp\t192.168.0.104:46731\n"
+        )
+
+        class _FakeProc:
+            def __init__(self, stdout=""):
+                self.stdout = stdout
+                self.returncode = 0
+
+        def _fake_run(cmd, *args, **kwargs):
+            if len(cmd) >= 3 and cmd[1] == "mdns" and cmd[2] == "services":
+                return _FakeProc(fake_mdns)
+            if len(cmd) >= 3 and cmd[1] == "connect":
+                return _FakeProc(f"connected to {cmd[2]}")
+            return _FakeProc("")
+
+        with patch.object(dm, "_probe_tcp_port", side_effect=lambda h, p=5555, timeout=0.35: h == "192.168.0.104" and int(p) == 46731), \
+             patch.object(dm, "get_connected_devices", return_value=["192.168.0.104:46731"]), \
+             patch("backend.devices.core.subprocess.run", side_effect=_fake_run):
+            found = dm.discover_and_reconnect()
+
+        self.assertEqual(found, ["192.168.0.104:46731"])
+        # Old dynamic TLS port 35811 on same host pruned, fixed 5555 preserved
+        self.assertEqual(dm.connected_devices[0], "192.168.0.104:46731")
+        self.assertNotIn("192.168.0.104:35811", dm.connected_devices)
+        self.assertIn("192.168.0.104:5555", dm.connected_devices)
+
+        # Verify ADBListener reconnects on subsequent port updates rather than locking after first connect
+        connected_eps = []
+        fake_dm = MagicMock()
+        fake_dm.get_connected_devices.return_value = []
+        fake_dm.connect.side_effect = lambda ep: (connected_eps.append(ep), True)[1]
+        listener = ADBListener(fake_dm)
+
+        class _FakeZC:
+            def __init__(self, port):
+                self._port = port
+            def get_service_info(self, stype, name):
+                info = MagicMock()
+                info.addresses = [socket.inet_aton("192.168.0.104")]
+                info.port = self._port
+                return info
+
+        with patch("backend.devices.core.DeviceManager._probe_tcp_port", return_value=True):
+            listener.add_service(_FakeZC(46731), "_adb-tls-connect._tcp.local.", "svc1")
+            listener.update_service(_FakeZC(48123), "_adb-tls-connect._tcp.local.", "svc1")
+
+        self.assertEqual(connected_eps, ["192.168.0.104:46731", "192.168.0.104:48123"])
+
+    def test_file_explorer_organize_subfolder_categories_and_protect_projects(self):
+        from backend.desktop.controllers.file_explorer_controller import FileExplorerController
+        from backend.planner.core import PlannerCore
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            downloads_dir = Path(tmpd) / "Downloads"
+            audio_sub = downloads_dir / "Audio"
+            nested_docs = audio_sub / "Documents"
+            proj_dir = downloads_dir / "MyWebProject"
+            audio_sub.mkdir(parents=True)
+            nested_docs.mkdir(parents=True)
+            proj_dir.mkdir(parents=True)
+
+            # Misplaced files inside Downloads/Audio and nested Downloads/Audio/Documents
+            (audio_sub / "track.mp3").write_bytes(b"mp3")
+            (audio_sub / "photo.png").write_bytes(b"png")
+            (nested_docs / "invoice.pdf").write_bytes(b"pdf")
+            # Loose top-level file
+            (downloads_dir / "notes.txt").write_text("hi", encoding="utf-8")
+            # Project repo must NOT be torn apart
+            (proj_dir / "package.json").write_text('{"name":"demo"}', encoding="utf-8")
+            (proj_dir / "hero.png").write_bytes(b"proj-img")
+
+            ctrl = FileExplorerController()
+            with patch.dict(
+                FileExplorerController.KNOWN_FOLDERS,
+                {"downloads": str(downloads_dir)},
+                clear=False,
+            ):
+                ok = ctrl.organize_folder(str(downloads_dir))
+                self.assertTrue(ok)
+
+                # Misplaced files inside Audio/ landed in sibling Documents/ and Images/
+                self.assertTrue((downloads_dir / "Audio" / "track.mp3").exists())
+                self.assertTrue((downloads_dir / "Images" / "photo.png").exists())
+                self.assertTrue((downloads_dir / "Documents" / "invoice.pdf").exists())
+                self.assertTrue((downloads_dir / "Documents" / "notes.txt").exists())
+                self.assertFalse((audio_sub / "photo.png").exists())
+                self.assertFalse(nested_docs.exists())
+                # Project folder left intact
+                self.assertTrue((proj_dir / "hero.png").exists())
+
+                # Verify natural-language planner parses subfolder & preposition order cleanly
+                planner = PlannerCore(AIProviderManager())
+                plan_dl = planner._heuristic_plan("organize documents, images and audio in downloads")
+                self.assertIsNotNone(plan_dl)
+                self.assertEqual(plan_dl.tasks[0].action_metadata.get("entity"), "downloads")
+
+                plan_sub = planner._heuristic_plan("organize audio folder in downloads")
+                self.assertIsNotNone(plan_sub)
+                self.assertEqual(plan_sub.tasks[0].action_metadata.get("entity"), "audio in downloads")
+                self.assertEqual(ctrl._resolve_target_folder("audio in downloads").lower(), str(audio_sub).lower())
+
+    def test_phase0b_security_tunnel_auth_skill_ast_terminal_allowlist_and_credentials(self):
+        import os
+        from fastapi.testclient import TestClient
+        from backend.capabilities.skill_engine import HermesSkillEngine, validate_skill_ast
+        from backend.desktop.controllers.terminal_controller import TerminalWorkspaceController, validate_readonly_command
+        from backend.services.credentials import CredentialsManager
+        from backend.core.auth import remote_auth
+
+        # 1. Remote /mobile and forwarded /api/skills/synthesize must reject unauthenticated callers with 401
+        client = TestClient(ada_main.app)
+        with patch.dict(os.environ, {"ADA_MOBILE_PIN": "918273"}):
+            remote_auth._failed_attempts.clear()
+            remote_auth._locked_until.clear()
+
+            r_mobile = client.get("/mobile")
+            self.assertEqual(r_mobile.status_code, 401)
+            self.assertIn("ADA MARK VII", r_mobile.text)
+
+            r_remote_synth = client.post(
+                "/api/skills/synthesize",
+                json={"name": "bad", "code": "def run(**k):\n return {'status': 'SUCCESS'}"},
+                headers={"cf-connecting-ip": "203.0.113.5", "host": "demo.trycloudflare.com"},
+            )
+            self.assertEqual(r_remote_synth.status_code, 401)
+
+            # Valid PIN login unlocks session cookie & bearer token
+            r_login = client.post("/api/cloud/auth/login", json={"pin": "918273"}, headers={"cf-connecting-ip": "203.0.113.5"})
+            self.assertEqual(r_login.status_code, 200)
+            tok = r_login.json().get("token")
+            self.assertTrue(tok)
+
+            r_mobile_auth = client.get("/mobile", headers={"Authorization": f"Bearer {tok}"})
+            self.assertEqual(r_mobile_auth.status_code, 200)
+
+            # 5 failed logins trigger rate-limit lockout + auto-kill tunnel callback
+            killed = []
+            prev_cb = remote_auth._on_lockout_callback
+            remote_auth.set_on_lockout_callback(lambda: killed.append(True))
+            try:
+                for _ in range(5):
+                    r_bad = client.post(
+                        "/api/cloud/auth/login",
+                        json={"pin": "000000"},
+                        headers={"cf-connecting-ip": "198.51.100.44"},
+                    )
+                self.assertEqual(r_bad.status_code, 429)
+                self.assertTrue(killed)
+            finally:
+                remote_auth.set_on_lockout_callback(prev_cb)
+                remote_auth._failed_attempts.clear()
+                remote_auth._locked_until.clear()
+
+        # 2. Skill AST sandbox rejects subprocess / eval / rmtree, stages valid skill in pending/ until approved
+        bad_ok, bad_reason = validate_skill_ast("import subprocess\ndef run(**kwargs):\n    return {'status': 'SUCCESS'}")
+        self.assertFalse(bad_ok)
+        self.assertIn("subprocess", bad_reason)
+
+        with tempfile.TemporaryDirectory() as tmp_skills:
+            eng = HermesSkillEngine(skills_dir=tmp_skills)
+            rej = eng.synthesize_skill("evil_sub", "import subprocess\ndef run(**k):\n    return {}")
+            self.assertEqual(rej["status"], "REJECTED")
+
+            staged = eng.synthesize_skill("safe_clock", "import time\ndef run(**k):\n    return {'status': 'SUCCESS', 'ts': int(time.time())}")
+            self.assertEqual(staged["status"], "PENDING_APPROVAL")
+            # Cannot execute before manual approval
+            pre_run = eng.execute_skill("safe_clock")
+            self.assertEqual(pre_run["status"], "PENDING_APPROVAL")
+            # Approve then execute cleanly
+            app_res = eng.approve_skill("safe_clock")
+            self.assertEqual(app_res["status"], "APPROVED")
+            post_run = eng.execute_skill("safe_clock")
+            self.assertEqual(post_run["status"], "SUCCESS")
+
+        # 3. Terminal allowlist blocks destructive/piped/encoded commands while permitting read-only checks
+        ok_ro, _ = validate_readonly_command("Get-Process")
+        self.assertTrue(ok_ro)
+        ok_git, _ = validate_readonly_command("git status")
+        self.assertTrue(ok_git)
+        for bad_cmd in (
+            "Remove-Item -Recurse -Force C:\\Temp",
+            "powershell -EncodedCommand ZQBjAGgAbwA=",
+            "Get-Process | Stop-Process",
+            "whoami; del test.txt",
+        ):
+            allowed, _ = validate_readonly_command(bad_cmd)
+            self.assertFalse(allowed, f"Command should be blocked: {bad_cmd}")
+
+        term = TerminalWorkspaceController()
+        self.assertFalse(term.execute("run_command", "Remove-Item -Recurse C:\\Windows"))
+
+        # 4. CredentialsManager no longer uses legacy hardcoded key, and mock OAuth callback returns 501 by default
+        cm = CredentialsManager()
+        self.assertNotEqual(cm._key, b"tY2w9v3kG3wK7i8m8j9V7m2P0x1L4n6F8o9V2b3N5m8=")
+        r_oauth = client.get("/auth/github/callback?code=abc")
+        self.assertEqual(r_oauth.status_code, 501)
+
+    async def test_phase1_action_guard_real_verification_undo_and_audit_log(self):
+        import os
+        from backend.core.permissions import permission_manager, ActionTier
+        from backend.database.action_log import ActionAuditLog
+        from backend.kernel.undo_manager import UndoManager
+        from backend.kernel.schema import KernelRequest, KernelState
+        from backend.desktop.controllers.file_explorer_controller import FileExplorerController
+        from backend.verification.core import VerificationManager
+        from backend.verification.registry import VerificationRegistry
+        from backend.verification.strategies import FilesystemVerification, ResultVerification, WindowAndProcessVerification
+        from backend.verification.schema import VerificationContext, VerificationLevel, VerificationStatus
+
+        # 1. Tier classification check
+        self.assertEqual(permission_manager.classify_action("get_battery"), ActionTier.AUTO)
+        self.assertEqual(permission_manager.classify_action("send_message"), ActionTier.CONFIRM)
+        self.assertEqual(permission_manager.classify_action("delete_files"), ActionTier.DRY_RUN_THEN_CONFIRM)
+        self.assertEqual(permission_manager.classify_action("run_command", entity="Get-Process"), ActionTier.AUTO)
+        self.assertEqual(permission_manager.classify_action("run_command", entity="Invoke-WebRequest http://x"), ActionTier.CONFIRM)
+
+        # 2. Real FilesystemVerification verifies actual presence/absence
+        with tempfile.TemporaryDirectory() as tmpd:
+            reg = VerificationRegistry()
+            reg.register_strategy(ResultVerification())
+            reg.register_strategy(FilesystemVerification())
+            reg.register_strategy(WindowAndProcessVerification())
+            vm = VerificationManager(reg)
+
+            existing = Path(tmpd) / "ok.txt"
+            existing.write_text("ada", encoding="utf-8")
+            missing = Path(tmpd) / "missing.txt"
+
+            rep_ok = await vm.verify_task(VerificationContext(
+                execution_id="e1", task_id="t1", tool_id="desktop",
+                level=VerificationLevel.STANDARD,
+                output_data={"output": "created"},
+                expected_state={"file_exists": str(existing)},
+            ))
+            self.assertEqual(rep_ok.status, VerificationStatus.SUCCESS)
+
+            rep_fail = await vm.verify_task(VerificationContext(
+                execution_id="e1", task_id="t2", tool_id="desktop",
+                level=VerificationLevel.STANDARD,
+                output_data={"output": "created"},
+                expected_state={"file_exists": str(missing)},
+            ))
+            self.assertIn(rep_fail.status, (VerificationStatus.FAILED, VerificationStatus.RETRY_REQUIRED))
+
+            # 3. Audit Log + Undo Manager rollback for organized files
+            db_file = Path(tmpd) / "audit.db"
+            audit = ActionAuditLog(db_path=str(db_file))
+            undo_mgr = UndoManager(audit_log=audit)
+
+            dl_dir = Path(tmpd) / "Downloads"
+            dl_dir.mkdir()
+            (dl_dir / "doc.pdf").write_bytes(b"pdf")
+            (dl_dir / "pic.png").write_bytes(b"png")
+
+            ctrl = FileExplorerController()
+            with patch.dict(FileExplorerController.KNOWN_FOLDERS, {"downloads": str(dl_dir)}, clear=False):
+                self.assertTrue(ctrl.organize_folder(str(dl_dir)))
+            self.assertTrue((dl_dir / "Documents" / "doc.pdf").exists())
+            self.assertTrue(ctrl.last_undo_data)
+
+            row_id = audit.log_action(
+                execution_id="exec_u1", task_id="task_u1", intent="organize_folder",
+                app="explorer", entity=str(dl_dir), risk_tier="DRY_RUN_THEN_CONFIRM",
+                status="verified", verification_status="SUCCESS", output_summary=ctrl.last_result or "",
+                undo_type=ctrl.last_undo_data["undo_type"], undo_payload=ctrl.last_undo_data,
+            )
+            self.assertGreater(row_id, 0)
+            undo_res = undo_mgr.undo_last()
+            self.assertEqual(undo_res["status"], "SUCCESS")
+            self.assertTrue((dl_dir / "doc.pdf").exists())
+            self.assertTrue((dl_dir / "pic.png").exists())
+
+        # 4. Strict ActionGuard confirmation flow in KernelPipeline (stages then executes on 'yes')
+        if ada_main.kernel.state_manager.current_state != KernelState.IDLE:
+            await ada_main.kernel.startup()
+        with patch.dict(os.environ, {"ADA_ACTION_GUARD_STRICT": "1"}):
+            resp_ask = await ada_main.kernel.dispatch(
+                KernelRequest(user_input="lock my laptop", conversation_id="conv_guard_test")
+            )
+            self.assertIn("Confirm action", resp_ask.content)
+            pending_items = permission_manager.get_pending("conv_guard_test")
+            self.assertEqual(len(pending_items), 1)
+
+            with patch("backend.kernel.capability_router.CapabilityRouter.route_task", new=AsyncMock(return_value=True)) as m_route:
+                resp_yes = await ada_main.kernel.dispatch(
+                    KernelRequest(user_input="yes", conversation_id="conv_guard_test")
+                )
+                self.assertTrue(m_route.called)
+                self.assertFalse(permission_manager.get_pending("conv_guard_test"))
+                self.assertTrue(len(resp_yes.content) > 0)
+
+    def test_phase2_focus_shield_wake_word_status_adaptive_poll_and_adb_vision_fallback(self):
+        from backend.core.focus_shield import FocusShieldManager
+        from backend.devices.notification_watcher import PhoneNotificationWatcher
+        from backend.voice.wake_word import WakeWordService
+
+        # 1. Focus Shield classifies fullscreen games, IDEs, and VIP/promo alerts accurately
+        fs = FocusShieldManager()
+        changed, mode = fs.evaluate_once(proc_name="valorant.exe", title="VALORANT", is_fullscreen=True, gpu_util=82.0)
+        self.assertTrue(changed)
+        self.assertEqual(mode, "gaming")
+
+        promo = fs.classify_notification("ShopBot", "sms", "50% off sale coupon expires today!")
+        self.assertFalse(promo["allow_island"])
+        vip = fs.classify_notification("Devisri", "whatsapp", "Hey can we talk?")
+        self.assertTrue(vip["allow_island"])
+        self.assertEqual(vip["priority"], "vip")
+        self.assertEqual(len(fs.drain_queued_notifications()), 1)
+
+        changed_ide, mode_ide = fs.evaluate_once(proc_name="Code.exe", title="NOVA_AI - Visual Studio Code", is_fullscreen=False)
+        self.assertTrue(changed_ide)
+        self.assertEqual(mode_ide, "deep_work")
+
+        # 2. Adaptive phone polling backs off when phone display is asleep
+        nw = PhoneNotificationWatcher()
+        fake_proc = MagicMock(returncode=0, stdout="mWakefulness=Asleep\nDisplay Power: state=OFF\n")
+        with patch("backend.devices.core.DeviceManager.get_connected_devices", return_value=["192.168.0.104:46731"]), \
+             patch("backend.devices.notification_watcher.subprocess.run", return_value=fake_proc):
+            interval = nw._get_adaptive_interval(5.0)
+            self.assertGreaterEqual(interval, 20.0)
+
+        # 3. ADB Vision UI fallback extracts coordinates when XML node is absent
+        dm = DeviceManager.__new__(DeviceManager)
+        dm.adb_path = "adb.exe"
+        with patch.object(dm, "capture_phone_screenshot", return_value=b"\x89PNG\r\n\x1a\nfake"), \
+             patch("backend.vision.screen_vision.analyze_screen_question", new=AsyncMock(return_value={"answer": "940 2180"})):
+            coords = dm._locate_ui_coords_with_vision_fallback("192.168.0.104:46731", None, ["missing_id"], ["send"], (10, 10))
+            self.assertEqual(coords, (940, 2180))
+
+        # 4. WakeWordService status & engine metadata
+        ww = WakeWordService()
+        st = ww.status()
+        self.assertIn("engine", st)
+        self.assertIn("non_wake_speech_filtered", st)
+
+    async def test_phase3_clipboard_bridge_snap_to_pc_encrypted_recall_and_copilot(self):
+        from backend.devices.clipboard_bridge import ClipboardBridge
+        from backend.context.window_observer import WindowObserver
+        from backend.vision.screen_vision import analyze_active_window_error
+
+        # 1. ClipboardBridge filters secrets, deduplicates, and supports history search
+        cb = ClipboardBridge()
+        cb.write_windows_clipboard = MagicMock(return_value=True)
+        cb.read_windows_clipboard = MagicMock(return_value="old_text")
+
+        blocked = cb.push_from_phone("api_key=sk-supersecret1234567890abcdef")
+        self.assertEqual(blocked["status"], "BLOCKED")
+
+        ok_push = cb.push_from_phone("https://github.com/Codewithjainam7/Nova")
+        self.assertEqual(ok_push["status"], "SUCCESS")
+        self.assertEqual(len(cb.get_history("Nova")), 1)
+        # Duplicate ignored in history
+        cb.push_from_phone("https://github.com/Codewithjainam7/Nova")
+        self.assertEqual(len(cb.get_history("Nova")), 1)
+
+        # 2. Encrypted WindowObserver excludes sensitive windows & encrypts OCR at rest
+        with tempfile.TemporaryDirectory() as tmpd:
+            dbp = Path(tmpd) / "recall.db"
+            obs = WindowObserver(db_path=str(dbp), cooldown_seconds=0.0, retention_days=14)
+            # Banking, incognito, password managers, .env blocked cleanly
+            self.assertIsNone(obs.record_snapshot("chrome.exe", "HDFC NetBanking - InPrivate", "Balance 50000"))
+            self.assertIsNone(obs.record_snapshot("KeePass.exe", "KeePassXC Database", "Master Secret"))
+            self.assertIsNone(obs.record_snapshot("Code.exe", ".env - NOVA_AI", "GROQ_API_KEY=12345"))
+
+            row_id = obs.record_snapshot(
+                "idea64.exe",
+                "ServletApp - IntelliJ IDEA",
+                "NullPointerException at UserServlet.java:42 when DB connection is null",
+            )
+            self.assertIsNotNone(row_id)
+            hits = obs.search_recall("UserServlet NullPointerException")
+            self.assertEqual(len(hits), 1)
+            self.assertIn("NullPointerException", hits[0]["snippet"])
+
+            # Encrypted on disk (plaintext never written unencrypted)
+            import sqlite3 as _sq
+            raw_conn = _sq.connect(str(dbp))
+            enc_val = raw_conn.execute("SELECT encrypted_text FROM recall_frames WHERE id = ?", (row_id,)).fetchone()[0]
+            raw_conn.close()
+            self.assertNotIn("UserServlet.java", enc_val)
+
+            obs.delete_record(row_id)
+            self.assertEqual(len(obs.search_recall("UserServlet")), 0)
+
+        # 3. Error Co-Pilot returns structured diagnosis on OCR error lines offline
+        with patch("backend.core.focus_shield.FocusShieldManager.get_foreground_info", return_value=("powershell.exe", "PowerShell", False)), \
+             patch("backend.vision.analysis.OCRManager.extract", new=AsyncMock(return_value=MagicMock(full_text="SyntaxError: invalid syntax on line 18"))):
+            res = await analyze_active_window_error(provider_manager=None, image_bytes=b"png")
+            self.assertEqual(res["status"], "ok")
+            self.assertIn("SyntaxError", res["answer"])
+
+    async def test_phase4_workflow_macro_repetition_and_mission_checkpoints(self):
+        """Phase 4: WorkflowEngine resume/cancel/rollback, MacroRecorder AST+redaction, RepetitionWatcher, and Mission budgets/checkpoints."""
+        from backend.kernel.workflow_engine import WorkflowEngine, WorkflowState
+        from backend.kernel.undo_manager import UndoManager
+        from backend.database.action_log import ActionAuditLog
+        from backend.capabilities.macro_recorder import MacroRecorder
+        from backend.capabilities.skill_engine import HermesSkillEngine
+        from backend.proactive.repetition_watcher import RepetitionWatcher
+        from backend.missions.mission_runner import MissionRunner
+        from backend.planner.core import PlannerCore
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp_path = Path(tmpd)
+
+            # 1. WorkflowEngine checkpoint resume + cancel + multi-step undo
+            audit = ActionAuditLog(db_path=str(tmp_path / "audit.db"))
+            u_mgr = UndoManager(audit_log=audit)
+            wf_engine = WorkflowEngine(checkpoints_dir=tmp_path / "workflows", undo_mgr=u_mgr)
+
+            wf = wf_engine.create_workflow(
+                "Multi-step deploy test",
+                [
+                    {"task_id": "s1", "description": "Step 1", "max_retries": 0},
+                    {"task_id": "s2", "description": "Step 2", "max_retries": 0},
+                    {"task_id": "s3", "description": "Step 3", "max_retries": 0},
+                ],
+            )
+            executed_calls = []
+            fail_s2 = {"flag": True}
+
+            async def step_exec(step, inst):
+                executed_calls.append(step.step_id)
+                if step.step_id == "s2" and fail_s2["flag"]:
+                    raise RuntimeError("Transient network drop")
+                return {"success": True, "output": f"done {step.step_id}"}
+
+            first_run = await wf_engine.run_workflow(wf.workflow_id, step_exec, resume=False)
+            self.assertEqual(first_run.state, WorkflowState.FAILED.value)
+            self.assertEqual(first_run.completed_steps, ["s1"])
+
+            # Resume from s2 without re-running s1
+            fail_s2["flag"] = False
+            executed_calls.clear()
+            resumed = await wf_engine.run_workflow(wf.workflow_id, step_exec, resume=True)
+            self.assertEqual(resumed.state, WorkflowState.COMPLETED.value)
+            self.assertEqual(executed_calls, ["s2", "s3"])
+
+            # 2. MacroRecorder redacts passwords/banking windows & stages AST-validated skill in pending/
+            s_dir = tmp_path / "skills"
+            p_dir = s_dir / "pending"
+            s_eng = HermesSkillEngine(skills_dir=str(s_dir))
+            rec = MacroRecorder(engine=s_eng)
+            rec.start_recording("weekly_report_flow")
+            r_secret = rec.record_step("fill_field", "chrome.exe", "HDFC NetBanking", target="input#password", value="MySecret123")
+            self.assertEqual(r_secret["status"], "REDACTED")
+            rec.record_step("open_url", "chrome.exe", "Reports Portal", target="https://portal.example.com/weekly")
+            rec.record_step("file_move", "explorer.exe", "Downloads", target="C:/Reports")
+            syn = await rec.stop_and_synthesize(provider_manager=None)
+            self.assertEqual(syn["status"], "PENDING_APPROVAL")
+            self.assertEqual(syn["redacted_count"], 1)
+            self.assertTrue((p_dir / "weekly_report_flow.py").exists())
+            exec_pending = s_eng.execute_skill("weekly_report_flow")
+            self.assertEqual(exec_pending["status"], "PENDING_APPROVAL")
+            s_eng.approve_skill("weekly_report_flow")
+            dry_res = s_eng.execute_skill("weekly_report_flow", dry_run=True)
+            self.assertEqual(dry_res["result"]["status"], "DRY_RUN")
+
+            # 3. RepetitionWatcher spots repetitive form entries and requires explicit approval
+            rw = RepetitionWatcher(window_seconds=180.0, min_repetitions=3, cooldown_seconds=120.0)
+            self.assertIsNone(rw.record_event("form_fill", "chrome.exe", "Student Intake Form", url="https://forms.test/1", target="#name"))
+            self.assertIsNone(rw.record_event("form_fill", "chrome.exe", "Student Intake Form", url="https://forms.test/1", target="#email"))
+            sug = rw.record_event("form_fill", "chrome.exe", "Student Intake Form", url="https://forms.test/1", target="#phone")
+            self.assertIsNotNone(sug)
+            self.assertEqual(sug.status, "pending")
+            mock_pw = AsyncMock(return_value={"filled": 2})
+            acc = await rw.accept_suggestion(sug.suggestion_id, form_rows=[{"#name": "A"}, {"#name": "B"}], playwright_runner=mock_pw)
+            self.assertEqual(acc["status"], "COMPLETED")
+            self.assertEqual(acc["filled"], 2)
+            mock_pw.assert_awaited_once()
+
+            # 4. MissionRunner enforces budgets & checkpoints subtasks cleanly
+            mock_pm = MagicMock()
+            mock_pm.generate = AsyncMock(side_effect=[
+                MagicMock(content='["Subtask A", "Subtask B"]', usage={"total_tokens": 50}),
+                MagicMock(content="### Deliverable A\nDone.", usage={"total_tokens": 120}),
+                MagicMock(content="### Deliverable B\nDone.", usage={"total_tokens": 120}),
+                MagicMock(content="Completed A and B.", usage={"total_tokens": 40}),
+            ])
+            mr = MissionRunner(mock_pm, reports_dir=tmp_path / "reports", missions_dir=tmp_path / "missions", max_llm_calls=10)
+            paused = await mr.execute_mission("Research Edge AI", mission_id="m1", stop_after_step=1)
+            self.assertEqual(paused["status"], "PAUSED")
+            self.assertEqual(paused["completed_steps"], ["plan_subtasks", "subtask_0"])
+            done = await mr.resume_mission("m1")
+            self.assertEqual(done["status"], "COMPLETED")
+            self.assertEqual(done["llm_calls_used"], 4)
+
+            # Budget exhaustion guard
+            mock_pm_low = MagicMock()
+            mock_pm_low.generate = AsyncMock(return_value=MagicMock(content='["S1", "S2"]', usage={"total_tokens": 50}))
+            mr_low = MissionRunner(mock_pm_low, reports_dir=tmp_path / "reports2", missions_dir=tmp_path / "missions2", max_llm_calls=1)
+            budget_stop = await mr_low.execute_mission("Exhaust budget test", mission_id="m_low")
+            self.assertEqual(budget_stop["status"], "PAUSED_BUDGET")
+
+            # 5. Compound planner handles STT typos and chain connectors
+            planner = PlannerCore(provider_manager=mock_pm)
+            cplan = planner._try_compound_plan("open notepad and after that organize downloads")
+            self.assertIsNotNone(cplan)
+            self.assertEqual(len(cplan.tasks), 2)
+
+    async def test_phase5_ollama_workspace_ghost_scribe_and_briefing(self):
+        """Phase 5: Ollama offline fallback & gaming GPU pause, WorkspaceProfiles, RAM-only Ghost Scribe, and grounded Briefing."""
+        from backend.providers.adapters.ollama import OllamaProvider
+        from backend.providers.schema import GenerationRequest, Message, Role, ProviderType
+        from backend.services.workspace_profiles import WorkspaceProfileManager
+        from backend.voice.ghost_scribe import GhostScribeBuffer
+        from backend.proactive.briefing import BriefingEngine
+        from backend.database.action_log import ActionAuditLog
+        from backend.core.focus_shield import focus_shield
+
+        # 1. Ollama adapter works cleanly and pauses for Gaming Focus Shield
+        ollama = OllamaProvider(base_url="http://127.0.0.1:11434", default_model="qwen2.5:3b")
+        req = GenerationRequest(messages=[Message(role=Role.USER, content="hi")])
+
+        prev_override = focus_shield.override
+        try:
+            focus_shield.set_override("normal")
+            fake_resp = MagicMock(status_code=200)
+            fake_resp.json.return_value = {
+                "message": {"content": "Offline neural response ready."},
+                "prompt_eval_count": 5,
+                "eval_count": 6,
+            }
+            fake_client = AsyncMock()
+            fake_client.__aenter__ = AsyncMock(return_value=fake_client)
+            fake_client.__aexit__ = AsyncMock(return_value=False)
+            fake_client.post = AsyncMock(return_value=fake_resp)
+
+            with patch("httpx.AsyncClient", return_value=fake_client):
+                gen_res = await ollama.generate(req)
+            self.assertEqual(gen_res.provider_used, ProviderType.OLLAMA)
+            self.assertIn("Offline neural response", gen_res.content)
+
+            focus_shield.set_override("gaming")
+            with self.assertRaises(RuntimeError):
+                await ollama.generate(req)
+        finally:
+            focus_shield.set_override(prev_override)
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            tmp_path = Path(tmpd)
+
+            # 2. WorkspaceProfileManager filters tokens/incognito and restores cleanly
+            wp_mgr = WorkspaceProfileManager(profiles_dir=tmp_path / "workspaces")
+            saved = wp_mgr.save_profile(
+                name="coding",
+                ide_paths=["D:/NOVA_AI"],
+                terminal_cwds=["D:/NOVA_AI/backend"],
+                urls=[
+                    "https://github.com/Codewithjainam7/Nova",
+                    "https://auth.example.com/callback?access_token=secret123",
+                    "https://bank.local/netbanking",
+                ],
+                note="Resume Phase 5",
+            )
+            self.assertEqual(saved["profile"]["urls"], ["https://github.com/Codewithjainam7/Nova"])
+            launched = []
+            restored = wp_mgr.restore_profile("coding", launcher_fn=lambda k, t: launched.append((k, t)))
+            self.assertEqual(restored["status"], "RESTORED")
+            self.assertEqual(launched, [
+                ("ide", "D:/NOVA_AI"),
+                ("terminal", "D:/NOVA_AI/backend"),
+                ("url", "https://github.com/Codewithjainam7/Nova"),
+            ])
+
+            # 3. GhostScribeBuffer is opt-in, RAM-only, prunes >60s chunks, and clears cleanly
+            scribe = GhostScribeBuffer(max_seconds=60.0)
+            self.assertFalse(scribe.active)
+            self.assertFalse(scribe.ingest_chunk(b"\x00" * 3200, timestamp=100.0))
+            scribe.start()
+            self.assertTrue(scribe.ingest_chunk(b"\x01\x00" * 16000, timestamp=100.0))  # 1s at t=100
+            self.assertTrue(scribe.ingest_chunk(b"\x02\x00" * 16000, timestamp=170.0))  # prunes t=100 (>60s old)
+            self.assertEqual(scribe.status()["chunk_count"], 1)
+            self.assertTrue(scribe.status()["disk_persisted"] is False)
+            sum_res = await scribe.summarize_recent(provider_manager=None, transcriber_fn=lambda wav: "Deploy approved at 4pm.")
+            self.assertEqual(sum_res["status"], "OK")
+            self.assertIn("Deploy approved", sum_res["summary"])
+            scribe.stop(clear_on_stop=True)
+            self.assertEqual(scribe.status()["chunk_count"], 0)
+
+            # 4. BriefingEngine cites real ActionAuditLog metrics
+            audit = ActionAuditLog(db_path=str(tmp_path / "brief_audit.db"))
+            audit.log_action("ex1", "t1", "organize_folder", "explorer", "downloads", status="verified")
+            audit.log_action("ex2", "t2", "open_app", "chrome", "", status="verified")
+            mock_pm = MagicMock()
+            mock_pm.generate = AsyncMock(side_effect=RuntimeError("offline fallback check"))
+            engine = BriefingEngine(mock_pm)
+            with patch("backend.devices.core.DeviceManager.get_connected_devices", return_value=[]):
+                briefing_txt = await engine.generate_comprehensive_briefing(audit_log=audit)
+            self.assertIn("2 verified action(s)", briefing_txt)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

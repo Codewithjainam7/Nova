@@ -51,6 +51,7 @@ class AppActionRouter:
         }
         self.last_output: Optional[str] = None
         self.last_file_path: Optional[str] = None
+        self.last_undo_data: Optional[Dict[str, Any]] = None
 
     def _get_generic_exe(self, app_name: str) -> str:
         app_map = {
@@ -74,6 +75,7 @@ class AppActionRouter:
         app_name_lower = app_name.lower().strip()
         self.last_output = None
         self.last_file_path = None
+        self.last_undo_data = None
 
         # 1. Look for specific dedicated controller
         controller = self.registry.get(app_name_lower)
@@ -105,7 +107,9 @@ class AppActionRouter:
         # 4. Execute the intent
         success = controller.execute(intent, entity)
 
-        # 5. Extract output and generated file path if available
+        # 5. Extract output, generated file path, and undo snapshot if available
+        if hasattr(controller, 'last_undo_data') and controller.last_undo_data:
+            self.last_undo_data = controller.last_undo_data
         if hasattr(controller, 'last_file_path') and controller.last_file_path:
             self.last_file_path = controller.last_file_path
         if hasattr(controller, 'last_output') and controller.last_output:

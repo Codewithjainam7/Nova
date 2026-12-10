@@ -51,10 +51,26 @@ class AIProviderManager:
         except Exception as e:
             app_logger.warning(f"Failed to bootstrap Gemini: {e}")
 
-        # Configure multi-model fallback cascade: OpenRouter <-> Groq <-> Gemini
+        try:
+            ollama_provider = ProviderFactory.create(ProviderType.OLLAMA)
+            self.registry.register_provider(ollama_provider)
+        except Exception as e:
+            app_logger.debug(f"Ollama local adapter skipped: {e}")
+
+        # Configure multi-model fallback cascade: OpenRouter -> Groq -> Gemini -> Ollama (offline local fallback)
         self.fallback_manager.register_fallback(ProviderType.OPENROUTER, ProviderType.GROQ)
         self.fallback_manager.register_fallback(ProviderType.GROQ, ProviderType.GEMINI)
-        self.fallback_manager.register_fallback(ProviderType.GEMINI, ProviderType.OPENROUTER)
+        self.fallback_manager.register_fallback(ProviderType.GEMINI, ProviderType.OLLAMA)
+        self.fallback_manager.register_fallback(ProviderType.OLLAMA, ProviderType.OPENROUTER)
+
+    async def get_ollama_status(self) -> dict:
+        ollama_p = self.registry.get_provider(ProviderType.OLLAMA)
+        if not ollama_p:
+            return {"available": False, "installed_models": [], "paused_for_gaming": False}
+        if hasattr(ollama_p, "get_status"):
+            return await ollama_p.get_status()
+        ok = await ollama_p.check_health()
+        return {"available": ok, "installed_models": []}
 
     def _default_model_for_provider(self, provider_type: ProviderType) -> str:
         import os
@@ -64,6 +80,8 @@ class AIProviderManager:
             return os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.5-flash")
         elif provider_type == ProviderType.OPENROUTER:
             return os.getenv("OPENROUTER_DEFAULT_MODEL", "nvidia/nemotron-3.5-super-vl:free")
+        elif provider_type == ProviderType.OLLAMA:
+            return os.getenv("OLLAMA_DEFAULT_MODEL", "qwen2.5:3b")
         return "default"
 
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
@@ -130,6 +148,16 @@ class AIProviderManager:
                 while fallback_provider and fallback_provider.provider_type in attempted_providers and hops < 4:
                     fallback_provider = self.fallback_manager.get_fallback(fallback_provider.provider_type)
                     hops += 1
+                if fallback_provider and fallback_provider.provider_type not in attempted_providers:
+                    # Skip local Ollama fallback quickly if its daemon isn't running or gaming mode paused it
+                    if fallback_provider.provider_type == ProviderType.OLLAMA:
+                        try:
+                            if not await fallback_provider.check_health():
+                                attempted_providers.add(ProviderType.OLLAMA)
+                                fallback_provider = self.fallback_manager.get_fallback(ProviderType.OLLAMA)
+                        except Exception:
+                            attempted_providers.add(ProviderType.OLLAMA)
+                            fallback_provider = self.fallback_manager.get_fallback(ProviderType.OLLAMA)
                 if fallback_provider and fallback_provider.provider_type not in attempted_providers:
                     app_logger.warning(f"Failing over from {provider.provider_type.value} to {fallback_provider.provider_type.value}")
                     provider = fallback_provider

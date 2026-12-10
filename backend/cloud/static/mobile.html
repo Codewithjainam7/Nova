@@ -442,11 +442,22 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Quick Laptop Actions</div>
+          <div class="card-title">Quick Laptop Actions & Security</div>
           <div style="display: flex; flex-direction: column; gap: 10px;">
             <button class="btn-action btn-lock" onclick="quickSend('lock my laptop')">🔒 Lock Laptop Immediately</button>
             <button class="btn-action" onclick="quickSend('organize my downloads folder')">📂 Tidy Downloads Folder</button>
             <button class="btn-action" onclick="fetchVolume()">🔄 Refresh Volume & Telemetry</button>
+            <button class="btn-action btn-lock" onclick="killTunnel()">🛑 Kill Remote Tunnel</button>
+            <button class="btn-action" onclick="lockMobileSession()">🔐 Lock Session</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Phone ↔ PC Universal Clipboard</div>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            <input type="text" class="chat-input" id="clip-sync-input" placeholder="Paste phone text/link to push to PC..." autocomplete="off">
+            <button class="btn-action" onclick="pushClipboardToPC()">📋 Push Text to PC Clipboard</button>
+            <button class="btn-action" onclick="grabLatestPhoto()">📷 Grab Last Phone Photo + OCR</button>
           </div>
         </div>
       </div>
@@ -795,6 +806,48 @@
         }
       } catch (e) {}
     }
+
+    window.killTunnel = async function() {
+      try {
+        await fetch('/api/cloud/tunnel/stop', { method: 'POST' });
+        alert('Remote Cloudflare tunnel terminated.');
+      } catch (e) {}
+    };
+
+    window.lockMobileSession = async function() {
+      try {
+        await fetch('/api/cloud/auth/logout', { method: 'POST' });
+        location.reload();
+      } catch (e) {}
+    };
+
+    window.pushClipboardToPC = async function() {
+      const inp = document.getElementById('clip-sync-input');
+      const txt = (inp.value || '').trim();
+      if (!txt) return;
+      try {
+        const res = await fetch('/api/devices/clipboard/push', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: txt })
+        });
+        const d = await res.json();
+        alert(d.status === 'SUCCESS' ? 'Synced to Windows Ctrl+V!' : (d.message || 'Clipboard sync error'));
+        if (d.status === 'SUCCESS') inp.value = '';
+      } catch (e) {}
+    };
+
+    window.grabLatestPhoto = async function() {
+      try {
+        const res = await fetch('/api/devices/snap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'photo', extract_ocr: true })
+        });
+        const d = await res.json();
+        alert(d.message || 'Done');
+      } catch (e) {}
+    };
 
     setInterval(pollTelemetry, 3500);
     pollTelemetry();

@@ -11,7 +11,7 @@ class VerificationPolicy:
         if level == VerificationLevel.BASIC:
             return ["ResultVerification"]
         if level == VerificationLevel.STANDARD:
-            return ["ResultVerification", "FilesystemVerification"]
+            return ["ResultVerification", "FilesystemVerification", "WindowAndProcessVerification"]
         if level in [VerificationLevel.STRICT, VerificationLevel.CRITICAL]:
-            return ["ResultVerification", "FilesystemVerification"] # More in a real app
+            return ["ResultVerification", "FilesystemVerification", "WindowAndProcessVerification", "OCRVerification"]
         return []

@@ -430,9 +430,11 @@ class CapabilityRouter:
                 )
                 await self.desktop_engine.perform_action(action)
 
-                # Check if router returned output or generated file path
+                # Check if router returned output, generated file path, or undo metadata
                 if action.payload.get("file_path"):
                     task.action_metadata["created_file_path"] = str(action.payload["file_path"])
+                if action.payload.get("undo_data"):
+                    task.action_metadata["undo_data"] = action.payload["undo_data"]
                 output = action.payload.get("output")
                 if output:
                     task.action_metadata["execution_output"] = str(output)

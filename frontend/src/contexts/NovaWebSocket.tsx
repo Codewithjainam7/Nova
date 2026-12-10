@@ -1,5 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef } from 'react';
 import { useNovaStore } from '../store/useNovaStore';
+import { useWidgetStore } from '../store/useWidgetStore';
+import { stopAdaSpeaking } from '../hooks/useVoiceRecognition';
 
 interface NovaWebSocketContextType {
   sendChat: (message: string) => void;
@@ -135,19 +137,47 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
         switch(data.type) {
           case 'INCOMING_MESSAGE':
             if (data.payload) {
-              useNovaStore.getState().setActiveHeadsUp(data.payload);
-              try {
-                if ((window as any).electronAPI?.setIslandExpanded) {
-                  (window as any).electronAPI.setIslandExpanded(true, 250);
-                }
-              } catch {}
+              // Keep Dynamic Island minimized (show source app icon pill instead of forcing popup window)
+              useNovaStore.getState().enqueueHeadsUp(data.payload);
             }
             break;
           case 'MESSAGE_REPLIED':
           case 'MESSAGE_DISMISSED':
-            useNovaStore.getState().setActiveHeadsUp(null);
+            useNovaStore.getState().dismissHeadsUp(data.payload?.id);
+            break;
+          case 'ACTION_CONFIRM_REQUIRED':
+            if (data.payload) {
+              useNovaStore.getState().setPendingConfirm(data.payload);
+            }
+            break;
+          case 'ACTION_UNDONE':
+            useNovaStore.getState().setPendingConfirm(null);
+            if (data.payload?.message) {
+              setIslandState('idle', data.payload.message);
+            }
+            break;
+          case 'REPETITIVE_TASK_DETECTED':
+            if (data.payload) {
+              useNovaStore.getState().setProactiveSuggestion(data.payload);
+            }
+            break;
+          case 'WAKE_WORD_BARGE_IN':
+            stopAdaSpeaking();
+            setIslandState('voice-listening', 'Listening, Boss...');
+            break;
+          case 'FOCUS_SHIELD_CHANGED':
+            if (data.payload?.mode) {
+              const nextMode = data.payload.mode;
+              useNovaStore.getState().setFocusMode(nextMode);
+              if (nextMode === 'gaming') {
+                // Conserve RTX 3050 GPU & camera resources automatically during fullscreen gaming
+                useWidgetStore.getState().setHandGesturesEnabled(false);
+                useWidgetStore.getState().setLiveVisionOpen(false);
+              }
+            }
             break;
           case 'WAKE_WORD_DETECTED':
+            stopAdaSpeaking();
             try {
               if ((window as any).electronAPI?.setIslandExpanded) {
                 (window as any).electronAPI.setIslandExpanded(true, 300);

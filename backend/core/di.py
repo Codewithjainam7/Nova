@@ -61,8 +61,21 @@ def bootstrap_di():
     provider_manager.bootstrap()
     di_container.register_singleton(AIProviderManager, provider_manager)
 
-    # Initialize Verification dependencies
+    # Initialize Verification dependencies with real strategies
     registry = VerificationRegistry()
+    try:
+        from backend.verification.strategies import (
+            ResultVerification,
+            FilesystemVerification,
+            WindowAndProcessVerification,
+            OCRVerification,
+        )
+        registry.register_strategy(ResultVerification())
+        registry.register_strategy(FilesystemVerification())
+        registry.register_strategy(WindowAndProcessVerification())
+        registry.register_strategy(OCRVerification())
+    except Exception as ve:
+        app_logger.warning(f"Verification strategy bootstrap warning: {ve}")
     verification_manager = VerificationManager(registry)
 
     # Initialize Planner dependencies

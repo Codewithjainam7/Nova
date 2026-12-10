@@ -153,10 +153,11 @@ class BriefingEngine:
             slot = "evening"
         return f"System online. Good {slot}, Boss. All local subsystems are nominal. What are we working on today?"
 
-    async def generate_comprehensive_briefing(self) -> str:
+    async def generate_comprehensive_briefing(self, audit_log=None, routine=None) -> str:
         """
         Generates a full executive Jarvis morning or status briefing when requested by user.
-        Includes local time, system vitals, device status, missions, and greeting.
+        Includes local time, grounded ActionAuditLog & RoutineTracker metrics,
+        device status, overnight missions, and greeting.
         """
         now = datetime.now()
         hour = now.hour
@@ -183,6 +184,25 @@ class BriefingEngine:
         except Exception as de:
             app_logger.debug(f"Device status check notice: {de}")
 
+        # Grounded productivity stats from ActionAuditLog & RoutineTracker
+        productivity_line = ""
+        try:
+            from backend.database.action_log import action_audit_log
+            from backend.memory.routine_tracker import routine_tracker
+            alog = audit_log or action_audit_log
+            rt = routine or routine_tracker
+            stats = alog.get_daily_stats(hours=24.0)
+            rstats = rt.get_routine_stats()
+            top_apps = sorted((rstats.get("frequent_apps") or {}).items(), key=lambda x: -x[1])[:3]
+            apps_txt = ", ".join(a for a, _ in top_apps) if top_apps else "none logged yet"
+            productivity_line = (
+                f"24h Activity: {stats['completed']} verified action(s), "
+                f"{stats['failed']} failed, {stats['undone']} undone (total {stats['total']}). "
+                f"Frequent tools: {apps_txt}."
+            )
+        except Exception as pe:
+            app_logger.debug(f"Briefing stats collection skipped: {pe}")
+
         # Mission reports
         missions_summary = ""
         index_file = REPORTS_DIR / "missions_index.json"
@@ -191,28 +211,28 @@ class BriefingEngine:
                 with open(index_file, "r", encoding="utf-8") as f:
                     missions = json.load(f)
                     if missions:
-                        latest = missions[-1]
-                        missions_summary = f"Latest autonomous deliverable: '{latest.get('mission_id', '')}' saved in workspace."
+                        latest = missions[0]
+                        missions_summary = f"Latest autonomous deliverable: '{latest.get('mission_id', '')}' ({latest.get('status', 'OK')}) saved in workspace."
             except Exception:
                 pass
 
         prompt = (
             f"You are ADA, an elite Jarvis-style AI Operating System.\n"
-            f"Deliver an executive oral briefing to Boss (Jainam).\n"
+            f"Deliver an executive oral briefing to Boss (Jainam) citing ONLY the real facts below.\n"
             f"Salutation: {salutation}\n"
             f"Time & Date: {time_str} on {day_str}\n"
-            f"Subsystem Status: All cognitive neural layers, desktop controllers, and WebSocket daemons are operating at peak performance.\n"
+            f"Subsystem Status: Cognitive core, desktop controllers, and WebSocket daemons nominal.\n"
             f"Device Link: {device_status}\n"
+            f"{productivity_line}\n"
             f"{missions_summary}\n\n"
-            f"Task: Synthesize a crisp, inspiring, 3 to 4 sentence executive Jarvis briefing.\n"
-            f"Format it beautifully, confident, articulate, and ready for his instructions. Output only the briefing text."
+            f"Task: Synthesize a crisp, 3 to 4 sentence executive briefing referencing only real observed figures. Output only the briefing text."
         )
 
         try:
             req = GenerationRequest(
                 messages=[Message(role=Role.USER, content=prompt)],
                 cognitive_domain=CognitiveDomain.SOCIAL_SYNTHESIS,
-                temperature=0.7,
+                temperature=0.6,
                 max_tokens=400
             )
             resp = await self.provider_manager.generate(req)
@@ -222,10 +242,11 @@ class BriefingEngine:
         except Exception as e:
             app_logger.warning(f"Comprehensive briefing LLM synthesis failed: {e}")
 
-        # Fallback
-        return (
-            f"{salutation} It is currently {time_str} on {day_str}. "
-            f"All ADA operating subsystems are running nominally at peak responsiveness. "
-            f"{device_status} "
-            f"I am standing by for your commands."
-        )
+        # Fallback grounded strictly in observed metrics
+        parts = [f"{salutation} It is currently {time_str} on {day_str}.", device_status]
+        if productivity_line:
+            parts.append(productivity_line)
+        if missions_summary:
+            parts.append(missions_summary)
+        parts.append("I am standing by for your commands.")
+        return " ".join(parts)

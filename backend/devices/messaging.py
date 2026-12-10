@@ -8,7 +8,8 @@ from backend.core.logger import app_logger
 class IncomingMessage(BaseModel):
     id: str
     sender: str
-    platform: str = "whatsapp"  # whatsapp | telegram | sms | app
+    platform: str = "whatsapp"  # whatsapp | telegram | instagram | sms | gmail | discord | app
+    pkg: str = ""
     message: str
     suggested_reply: str
     timestamp: float
@@ -92,7 +93,8 @@ class MessagingHub:
         platform: str,
         message: str,
         suggested_reply: Optional[str] = None,
-        events_manager = None
+        events_manager = None,
+        pkg: str = "",
     ) -> IncomingMessage:
         """
         Registers an incoming message, generates an autonomous reply draft,
@@ -106,6 +108,7 @@ class MessagingHub:
             id=msg_id,
             sender=sender,
             platform=platform.lower(),
+            pkg=pkg,
             message=message,
             suggested_reply=suggested_reply,
             timestamp=time.time(),

@@ -20,6 +20,8 @@ subprocess.run = _silent_subprocess_run
 class DeviceManager:
     """Manages connections and commands to external devices (like Android phones via ADB)."""
 
+    _adb_verified: bool = False
+
     def __init__(self):
         self.connected_devices = []
         self.devices_file = os.path.join(os.path.dirname(__file__), "known_devices.json")
@@ -45,9 +47,12 @@ class DeviceManager:
             pass
 
     def _check_adb(self):
+        if DeviceManager._adb_verified:
+            return
         try:
             result = subprocess.run([self.adb_path, "version"], capture_output=True, text=True)
             if result.returncode == 0:
+                DeviceManager._adb_verified = True
                 app_logger.info("ADB found on system.")
             else:
                 app_logger.warning("ADB command returned non-zero. ADB might not be installed.")
@@ -96,11 +101,21 @@ class DeviceManager:
         try:
             app_logger.info(f"Attempting to connect to device at {ip_port}")
             result = subprocess.run([self.adb_path, "connect", ip_port], capture_output=True, text=True, timeout=6)
-            if "connected to" in result.stdout.lower() or "already connected" in result.stdout.lower():
+            out_lower = (result.stdout or "").lower()
+            if ("connected to" in out_lower or "already connected" in out_lower) and "unable to" not in out_lower and "failed" not in out_lower:
                 app_logger.info(f"Successfully connected to {ip_port}")
+                if ":" in ip_port:
+                    host, _, new_port = ip_port.rpartition(":")
+                    # Prune older dead random Wireless Debugging ports on the same host (keep fixed 5555)
+                    if new_port.isdigit() and new_port != "5555":
+                        self.connected_devices = [
+                            d for d in self.connected_devices
+                            if not (d.startswith(f"{host}:") and d.rpartition(":")[2] not in ("5555", new_port))
+                        ]
                 if ip_port in self.connected_devices:
                     self.connected_devices.remove(ip_port)
                 self.connected_devices.insert(0, ip_port)
+                self.connected_devices = self.connected_devices[:8]
                 self._save_devices()
                 return True
             else:
@@ -110,8 +125,27 @@ class DeviceManager:
             app_logger.error(f"ADB connect exception: {e}")
             return False
 
+    def _discover_mdns_endpoints(self) -> List[str]:
+        """Discovers Android 11+ Wireless Debugging endpoints via `adb mdns services`."""
+        endpoints: List[str] = []
+        try:
+            res = subprocess.run([self.adb_path, "mdns", "services"], capture_output=True, text=True, errors="replace", timeout=2.5)
+            if not res.stdout:
+                return endpoints
+            for line in res.stdout.splitlines():
+                m = re.search(r"\b(_adb-tls-connect\._tcp|_adb\._tcp)\s+(\d+\.\d+\.\d+\.\d+):(\d+)\b", line)
+                if m:
+                    ip, port = m.group(2), m.group(3)
+                    if self._is_private_host_ip(ip):
+                        ep = f"{ip}:{port}"
+                        if ep not in endpoints:
+                            endpoints.append(ep)
+        except Exception as e:
+            app_logger.debug(f"mDNS services lookup notice: {e}")
+        return endpoints
+
     def discover_and_reconnect(self) -> list:
-        """Reconnects to reachable known devices or discovers Android devices on Wi-Fi / Mobile Hotspot."""
+        """Reconnects to reachable known devices, mDNS Wireless Debugging, or Wi-Fi / Hotspot TCP/IP 5555."""
         # 1. Try reachable known devices first (skipping unreachable stale IPs in <350ms)
         for dev in list(self.connected_devices):
             if ":" in dev:
@@ -124,7 +158,19 @@ class DeviceManager:
                     if active:
                         return active
 
-        # 2. Collect Windows IPv4 Default Gateways + dynamic private ARP entries (covers 10.x, 172.16-31.x, 192.168.x hotspots)
+        # 2. Android 11+ Wireless Debugging mDNS discovery (_adb-tls-connect._tcp on dynamic ports)
+        for ep in self._discover_mdns_endpoints():
+            host, _, port_str = ep.rpartition(":")
+            port = int(port_str) if port_str.isdigit() else 5555
+            if not self._probe_tcp_port(host, port, timeout=0.5):
+                continue
+            if self.connect(ep):
+                app_logger.info(f"[Auto-Discovery] Connected to Wireless Debugging mDNS device at {ep}")
+                active = self.get_connected_devices(auto_discover=False)
+                if active:
+                    return active
+
+        # 3. Collect Windows IPv4 Default Gateways + dynamic private ARP entries (covers 10.x, 172.16-31.x, 192.168.x hotspots)
         candidates: List[str] = []
         gateway_candidates: List[str] = []
         arp_candidates: List[str] = []
@@ -190,20 +236,30 @@ class DeviceManager:
         return []
 
     def get_connected_devices(self, auto_discover: bool = True) -> list:
+        offline_wireless = []
         try:
-            result = subprocess.run([self.adb_path, "devices"], capture_output=True, text=True)
+            result = subprocess.run([self.adb_path, "devices"], capture_output=True, text=True, timeout=5)
             devices = []
             for line in result.stdout.splitlines()[1:]:
-                if "device" in line and "offline" not in line and "unauthorized" not in line:
-                    parts = line.split('\t')
-                    if len(parts) > 0:
-                        devices.append(parts[0].strip())
+                parts = line.split('\t')
+                if len(parts) >= 2:
+                    serial = parts[0].strip()
+                    state = parts[1].strip().lower()
+                    if state == "device":
+                        devices.append(serial)
+                    elif state == "offline" and ":" in serial:
+                        offline_wireless.append(serial)
             if devices:
                 return devices
         except Exception:
             pass
 
         if auto_discover:
+            for stale in offline_wireless:
+                try:
+                    subprocess.run([self.adb_path, "disconnect", stale], capture_output=True, text=True, timeout=2)
+                except Exception:
+                    pass
             return self.discover_and_reconnect()
         return []
 
@@ -1130,12 +1186,14 @@ class DeviceManager:
                     if not self.ensure_foreground_app(target, package):
                         return "Interrupted: WhatsApp lost focus."
 
-                    # Tap Send Button (prefer live node bounds, fallback coordinates)
+                    # Tap Send Button (prefer cached/live node bounds, then Vision OCR fallback, then coords)
                     ui_send = self.dump_ui(target)
-                    send_node = self.find_node_by_id(ui_send, "com.whatsapp:id/send_container") if ui_send is not None else None
-                    if send_node is None and ui_send is not None:
-                        send_node = self.find_node_by_id(ui_send, "com.whatsapp:id/send")
-                    send_coords = self.get_node_center(send_node) or (988, 2319)
+                    send_coords = self._locate_ui_coords_with_vision_fallback(
+                        target, ui_send,
+                        resource_ids=["com.whatsapp:id/send_container", "com.whatsapp:id/send"],
+                        text_hints=["send"],
+                        default_coords=(988, 2319),
+                    )
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(send_coords[0]), str(send_coords[1])])
                     time.sleep(1.0)
 
@@ -1355,3 +1413,56 @@ class DeviceManager:
         except Exception as e:
             app_logger.warning(f"Phone screencap failed on {target}: {e}")
         return None
+
+    def _locate_ui_coords_with_vision_fallback(
+        self,
+        target: str,
+        ui_root,
+        resource_ids: List[str],
+        text_hints: List[str],
+        default_coords: tuple,
+    ) -> tuple:
+        """
+        Resolves clickable Android UI coordinates safely:
+        1) tries known resource-id selectors from UI XML dump,
+        2) tries content-desc / text hint match in XML,
+        3) falls back to capturing phone screen + Vision/OCR coordinate lookup when app updates break XML IDs,
+        4) returns calibrated default_coords as final fallback.
+        """
+        if ui_root is not None:
+            for rid in resource_ids:
+                node = self.find_node_by_id(ui_root, rid)
+                coords = self.get_node_center(node)
+                if coords:
+                    return coords
+            low_hints = [h.lower() for h in text_hints if h]
+            for node in ui_root.iter("node"):
+                desc = (node.get("content-desc") or "").strip().lower()
+                txt = (node.get("text") or "").strip().lower()
+                if any(h == desc or h == txt for h in low_hints):
+                    coords = self.get_node_center(node)
+                    if coords:
+                        return coords
+
+        # Vision / OCR fallback when uiautomator IDs are missing/broken
+        try:
+            png_bytes = self.capture_phone_screenshot()
+            if png_bytes:
+                from backend.vision.screen_vision import analyze_screen_question
+                import asyncio
+                hint_str = ", ".join(text_hints)
+                prompt = f"Return ONLY two integers `X Y` pixel coordinates for the '{hint_str}' button on this Android screen, or NONE."
+                loop = None
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    pass
+                if loop is None:
+                    res = asyncio.run(analyze_screen_question(prompt, device_type="phone", image_bytes=png_bytes))
+                    m = re.search(r"\b(\d{2,4})[\s,x]+(\d{2,4})\b", str(res.get("answer", "")))
+                    if m:
+                        return int(m.group(1)), int(m.group(2))
+        except Exception as ve:
+            app_logger.debug(f"[DeviceManager] Vision UI fallback notice: {ve}")
+
+        return default_coords

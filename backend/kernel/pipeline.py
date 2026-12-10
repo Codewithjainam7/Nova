@@ -16,6 +16,7 @@ class KernelPipeline:
     def __init__(self, event_bus: KernelEventBus):
         self.event_bus = event_bus
         self._pending_open_files = {}
+        self._pending_confirmations = {}
 
     async def _stream_progress(self, session: KernelSession, message: str):
         """Phase 8: Progress Streaming"""
@@ -88,9 +89,207 @@ class KernelPipeline:
                 user_intent = await voice.manager.stt.transcribe(audio_bytes)
                 app_logger.info(f"Voice transcript: {user_intent}")
 
-            # 1.5. Follow-up Open / Apply Handler for recently created or downloaded files
+            # 1.5. Follow-up ActionGuard Confirm / Reject + Open / Apply Handler + Undo Handler
             conv_key = getattr(request, "conversation_id", None) or "default"
             q_follow = user_intent.lower().strip().rstrip(".!?")
+
+            # Multi-step & single-step reversible Undo fast-path
+            import re as _undo_re
+            multi_undo_m = _undo_re.match(r"^(?:ada\s+)?(?:undo|revert|rollback)\s+(?:the\s+)?last\s+(\d+)\s+steps?$", q_follow)
+            if multi_undo_m or q_follow in {"undo", "undo that", "undo last action", "ada undo that", "revert that", "revert last action"}:
+                from backend.kernel.undo_manager import undo_manager
+                step_cnt = int(multi_undo_m.group(1)) if multi_undo_m else 1
+                undo_res = await asyncio.to_thread(undo_manager.undo_steps, step_cnt)
+                reply_txt = undo_res.get("message", "Undo finished.")
+                await self.event_bus.publish(KernelEventType.ACTION_UNDONE, undo_res)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(
+                    request_id=request.request_id,
+                    session_id=session.session_id,
+                    status=KernelState.COMPLETED,
+                    content=reply_txt,
+                )
+
+            # Phase 4 Fast-Paths: Workflow Control & Macro-to-Skill Recorder
+            if q_follow in {"stop workflow", "cancel workflow", "pause workflow", "ada stop workflow"}:
+                from backend.kernel.workflow_engine import workflow_engine
+                cancelled_wf = workflow_engine.request_cancel()
+                reply_txt = (
+                    f"Stopped workflow checkpoint `{cancelled_wf.workflow_id}`, Boss."
+                    if cancelled_wf
+                    else "No active workflow checkpoint is currently running, Boss."
+                )
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=reply_txt)
+
+            if any(k in q_follow for k in ("learn this workflow", "start recording workflow", "start learning workflow", "record this macro")):
+                from backend.capabilities.macro_recorder import macro_recorder
+                wf_name = q_follow.replace("learn this workflow", "").replace("start recording workflow", "").replace("start learning workflow", "").strip() or "learned_workflow"
+                rec_res = macro_recorder.start_recording(wf_name)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=rec_res.get("message", "Recording started."))
+
+            if any(k in q_follow for k in ("stop learning", "stop recording workflow", "finish learning workflow", "save recorded workflow")):
+                from backend.capabilities.macro_recorder import macro_recorder
+                syn_res = await macro_recorder.stop_and_synthesize(provider_manager=provider_manager)
+                msg = syn_res.get("message") or f"Compiled skill status: {syn_res.get('status')}"
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=msg)
+
+            # Phase 5 Fast-Paths: Workspace Profile Snapshot/Restore & Ghost Scribe
+            if any(k in q_follow for k in ("save my workspace", "save coding workspace", "snapshot my workspace")):
+                from backend.services.workspace_profiles import workspace_profiles
+                wp = workspace_profiles.save_profile(name="coding", capture_live=True)
+                msg = f"Saved coding workspace snapshot ({len(wp['profile'].get('ide_paths', []))} IDE paths, {len(wp['profile'].get('urls', []))} safe URLs), Boss."
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=msg)
+
+            if any(k in q_follow for k in ("restore my dev workspace", "restore my development workspace", "restore my coding workspace", "load my coding setup", "restore workspace")):
+                from backend.services.workspace_profiles import workspace_profiles
+                res_wp = await asyncio.to_thread(workspace_profiles.restore_profile, "coding")
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=res_wp.get("message", "Done."))
+
+            if any(k in q_follow for k in ("start ghost scribe", "arm ghost scribe", "enable ghost scribe")):
+                from backend.voice.ghost_scribe import ghost_scribe
+                ghost_scribe.start()
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content="Ghost Scribe RAM-only 60s audio ring buffer is now active, Boss.")
+
+            if any(k in q_follow for k in ("stop ghost scribe", "clear ghost scribe", "disable ghost scribe")):
+                from backend.voice.ghost_scribe import ghost_scribe
+                ghost_scribe.stop(clear_on_stop=True)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content="Ghost Scribe stopped and RAM audio buffer cleared, Boss.")
+
+            if any(k in q_follow for k in ("what did i just miss", "what did they just say", "summarize recent audio", "ghost scribe summary")):
+                from backend.voice.ghost_scribe import ghost_scribe
+                sc_res = await ghost_scribe.summarize_recent(provider_manager=provider_manager)
+                msg = sc_res.get("summary") or sc_res.get("message") or "No recent audio summary available."
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=msg)
+
+            # Phase 3 Fast-Paths: Snap-to-PC, Find My Phone, Recall Search/Pause, Error Co-Pilot, Clipboard Sync
+            if any(k in q_follow for k in ("grab my last photo", "grab my latest photo", "grab last photo", "grab my latest screenshot", "grab last screenshot")):
+                from backend.devices.clipboard_bridge import clipboard_bridge
+                kind = "screenshot" if "screenshot" in q_follow else "photo"
+                snap_res = await clipboard_bridge.grab_latest_phone_media(kind=kind, extract_ocr=True)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=snap_res.get("message", "Done."))
+
+            if any(k in q_follow for k in ("find my phone", "ring my phone", "where is my phone")):
+                from backend.devices.clipboard_bridge import clipboard_bridge
+                ring_res = await asyncio.to_thread(clipboard_bridge.find_my_phone)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=ring_res.get("message", "Done."))
+
+            if "sync clipboard" in q_follow or "send clipboard to phone" in q_follow:
+                from backend.devices.clipboard_bridge import clipboard_bridge
+                cb_res = await asyncio.to_thread(clipboard_bridge.sync_windows_to_phone)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=cb_res.get("message", "Synced."))
+
+            if "pause recall" in q_follow or "stop recall" in q_follow:
+                from backend.context.window_observer import window_observer
+                window_observer.pause(True)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content="Paused window-change Recall capture, Boss.")
+
+            if "resume recall" in q_follow or "start recall" in q_follow:
+                from backend.context.window_observer import window_observer
+                window_observer.pause(False)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content="Resumed privacy-filtered window-change Recall, Boss.")
+
+            if any(k in q_follow for k in ("what error did i see", "which github repo", "what was i working on earlier", "search recall")):
+                from backend.context.window_observer import window_observer
+                hits = window_observer.search_recall(user_intent, limit=4)
+                if hits:
+                    bullets = "\n".join([f"• [{h['process_name'] or 'app'}] **{h['window_title']}**: {h['snippet'][:140]}" for h in hits])
+                    reply_txt = f"Here is what I found in your encrypted Recall history, Boss:\n\n{bullets}"
+                else:
+                    reply_txt = "No matching Recall snapshots were found for that query yet, Boss."
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=reply_txt)
+
+            if any(k in q_follow for k in ("why is this failing", "fix this error", "what is this error")):
+                from backend.vision.screen_vision import analyze_active_window_error
+                cop = await analyze_active_window_error(provider_manager=provider_manager)
+                ans = cop.get("answer", "Could not detect an error.")
+                if cop.get("copyable_command"):
+                    ans += f"\nCopyable Fix: `{cop['copyable_command']}`"
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=ans)
+
+            # Check pending ActionGuard confirmation
+            from backend.core.permissions import permission_manager, ActionTier
+            pending_conf = self._pending_confirmations.get(conv_key) or self._pending_confirmations.get("_latest")
+            if pending_conf and pending_conf.get("status") == "pending":
+                yes_confirm = q_follow in {"yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "approve", "do it", "go ahead", "send it", "yes send it", "yes delete", "yes proceed"}
+                no_confirm = q_follow in {"no", "nope", "nah", "cancel", "stop", "abort", "dont", "don't", "reject"}
+                if yes_confirm or no_confirm:
+                    resolved = permission_manager.resolve_confirmation(pending_conf["confirmation_id"], approved=yes_confirm, conversation_id=conv_key)
+                    self._pending_confirmations.pop(conv_key, None)
+                    self._pending_confirmations.pop("_latest", None)
+                    if not yes_confirm:
+                        reply_txt = "Understood, Boss. Cancelled that action cleanly."
+                        session.update_state(KernelState.COMPLETED)
+                        await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                        return KernelResponse(
+                            request_id=request.request_id,
+                            session_id=session.session_id,
+                            status=KernelState.COMPLETED,
+                            content=reply_txt,
+                        )
+                    # Execute confirmed staged task immediately
+                    from backend.planner.schema import Task
+                    staged_task = Task(**resolved["task"])
+                    staged_task.action_metadata["_confirmed"] = True
+                    from backend.kernel.capability_router import CapabilityRouter
+                    from backend.devices.core import DeviceManager
+                    cap_r = CapabilityRouter(api_manager=api_manager, browser_engine=browser, desktop_engine=desktop, device_manager=DeviceManager())
+                    ok_exec = await cap_r.route_task(staged_task)
+                    out_txt = staged_task.action_metadata.get("execution_output") or ("Done, Boss." if ok_exec else "Action failed during execution.")
+                    from backend.database.action_log import action_audit_log
+                    undo_meta = staged_task.action_metadata.get("undo_data") or {}
+                    action_audit_log.log_action(
+                        execution_id=session.session_id,
+                        task_id=staged_task.task_id,
+                        intent=str(staged_task.action_metadata.get("intent", "")),
+                        app=str(staged_task.action_metadata.get("app", "")),
+                        entity=str(staged_task.action_metadata.get("entity", "")),
+                        risk_tier=resolved.get("tier", "CONFIRM"),
+                        status="verified" if ok_exec else "failed",
+                        verification_status="SUCCESS" if ok_exec else "FAILED",
+                        output_summary=str(out_txt),
+                        undo_type=undo_meta.get("undo_type"),
+                        undo_payload=undo_meta if undo_meta else None,
+                    )
+                    session.update_state(KernelState.COMPLETED)
+                    await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                    return KernelResponse(
+                        request_id=request.request_id,
+                        session_id=session.session_id,
+                        status=KernelState.COMPLETED,
+                        content=str(out_txt),
+                    )
+
             pending_file = self._pending_open_files.get(conv_key) or self._pending_open_files.get("_latest")
             if pending_file:
                 yes_open = q_follow in {
@@ -310,13 +509,13 @@ class KernelPipeline:
 
                     synth_prompt = (
                         f"You are the Hermes Skill Synthesizer for ADA.\n"
-                        f"The user wants a procedural Python skill for: '{target_topic}'.\n\n"
+                        f"The user wants a safe, sandboxed procedural Python skill for: '{target_topic}'.\n\n"
                         f"RULES:\n"
                         f"1. Generate ONLY valid, standalone Python code defining a single entrypoint function: `def run(**kwargs):`\n"
                         f"2. The function MUST return a dictionary with a key 'status': 'SUCCESS' or 'ERROR', plus any useful data.\n"
-                        f"3. Use standard Python libraries or already installed libraries (os, sys, psutil, time, subprocess, json, math, re, shutil).\n"
-                        f"4. Output ONLY raw Python code. Do not wrap in markdown quotes if possible, or use standard ```python block.\n"
-                        f"5. First line of code should be a docstring explaining the skill name and purpose."
+                        f"3. Use ONLY safe standard/telemetry libraries (`math`, `re`, `json`, `time`, `datetime`, `psutil`, `os.path`, `pathlib`, `shutil.disk_usage`).\n"
+                        f"4. NEVER import or call `subprocess`, `winreg`, `ctypes`, `socket`, `requests`, `shutil.rmtree`, `os.system`, `os.popen`, `os.remove`, `eval`, or `exec`.\n"
+                        f"5. Output ONLY raw Python code. First docstring explains the skill name and purpose."
                     )
 
                     groq_key = os.getenv("GROQ_API_KEY", "").strip()
@@ -362,18 +561,17 @@ class KernelPipeline:
                         skill_name = re.sub(r'[^a-zA-Z0-9_]', '', first_word) or f"skill_{int(time.time())}"
 
                     save_res = skill_engine.synthesize_skill(skill_name, clean_code, description=target_topic)
-                    if save_res.get("status") == "SUCCESS":
-                        test_res = skill_engine.execute_skill(skill_name)
-                        status_str = "verified and passed verification" if test_res.get("status") == "SUCCESS" else "saved with execution warning"
+                    if save_res.get("status") == "PENDING_APPROVAL":
                         final_response_text = (
-                            f"Boss, I have autonomously synthesized procedural skill `{skill_name}`.\n\n"
-                            f"**File:** `backend/skills/{skill_name}.py`\n"
-                            f"**Test Verification:** {status_str}\n\n"
-                            f"**Sample Output:**\n```json\n{json.dumps(test_res.get('result', test_res), indent=2)}\n```\n\n"
-                            f"You can invoke it anytime by saying *'run skill {skill_name}'*."
+                            f"Boss, I synthesized and AST-verified skill `{skill_name}` and staged it for your approval.\n\n"
+                            f"**Pending File:** `backend/skills/pending/{skill_name}.py`\n"
+                            f"**Review Required:** Approve it via `/api/skills/{skill_name}/approve` before its first execution.\n\n"
+                            f"```python\n{clean_code[:1000]}\n```"
                         )
+                    elif save_res.get("status") == "SUCCESS":
+                        final_response_text = f"Boss, synthesized skill `{skill_name}` at `backend/skills/{skill_name}.py`."
                     else:
-                        final_response_text = f"Failed to synthesize skill `{skill_name}`: {save_res.get('message')}"
+                        final_response_text = f"Skill `{skill_name}` was blocked by the security sandbox: {save_res.get('message')}"
 
                 session.update_state(KernelState.COMPLETED)
                 await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
@@ -507,11 +705,27 @@ class KernelPipeline:
             app_logger.info(f"Generated autonomous plan with {len(plan.tasks)} tasks.")
             app_logger.info(f"Planner JSON: {plan.model_dump_json(indent=2)}")
 
-            # Phase 2: Execution Orchestrator & Phase 7: Autonomous Recovery
+            # Phase 2: Execution Orchestrator & Phase 7: Checkpointed Workflow Recovery
             session.update_state(KernelState.EXECUTING)
             await self.event_bus.publish(KernelEventType.EXECUTION_STARTED, session)
 
-            for task in plan.tasks:
+            from backend.kernel.workflow_engine import WorkflowState, workflow_engine
+            wf_instance = None
+            if plan.tasks:
+                wf_instance = workflow_engine.create_workflow(user_intent, plan.tasks, conversation_id=conv_key)
+
+            for step_idx, task in enumerate(plan.tasks):
+                if wf_instance:
+                    disk_wf = workflow_engine.load_workflow(wf_instance.workflow_id)
+                    if disk_wf and disk_wf.cancel_requested:
+                        wf_instance.state = WorkflowState.CANCELLED.value
+                        workflow_engine.save_checkpoint(wf_instance)
+                        execution_context += f"\n[Workflow] Stopped at step {step_idx + 1} by user cancellation."
+                        break
+                    wf_instance.current_step_index = step_idx
+                    wf_instance.state = WorkflowState.RUNNING.value
+                    wf_instance.steps[step_idx].state = WorkflowState.RUNNING.value
+                    workflow_engine.save_checkpoint(wf_instance)
                 tools = [t.lower().strip() for t in task.required_tools]
 
                 # Intercept API Authorization Requirement
@@ -526,12 +740,73 @@ class KernelPipeline:
                         content=response_msg
                     )
 
+                # Phase 1: ActionGuard Tiered Permission Check & Dry-Run Staging
+                meta = task.action_metadata or {}
+                t_intent = str(meta.get("intent", ""))
+                t_app = str(meta.get("app", ""))
+                t_entity = str(meta.get("entity", ""))
+                tier = permission_manager.classify_action(
+                    intent=t_intent,
+                    app=t_app,
+                    entity=t_entity,
+                    tools=tools,
+                    description=task.description,
+                )
+                guard_strict = (
+                    os.getenv("ADA_ACTION_GUARD_STRICT", "0").strip() == "1"
+                    or bool(request.metadata.get("require_confirmation"))
+                )
+                from backend.database.action_log import action_audit_log
+                if guard_strict and permission_manager.enforce_confirmations and tier in (ActionTier.CONFIRM, ActionTier.DRY_RUN_THEN_CONFIRM) and not meta.get("_confirmed"):
+                    preview = permission_manager.build_dry_run_preview(t_intent, t_entity) if tier == ActionTier.DRY_RUN_THEN_CONFIRM else {}
+                    preview_note = f" ({preview.get('summary')})" if preview.get("summary") else ""
+                    prompt_txt = f"Confirm action ({tier.value}): {task.description}{preview_note}. Reply 'Yes' or 'Cancel'."
+                    conf_rec = permission_manager.stage_confirmation(
+                        task_dict=task.model_dump(),
+                        conversation_id=conv_key,
+                        tier=tier,
+                        prompt_text=prompt_txt,
+                        preview=preview,
+                    )
+                    self._pending_confirmations[conv_key] = conf_rec
+                    self._pending_confirmations["_latest"] = conf_rec
+                    action_audit_log.log_action(
+                        execution_id=session.session_id,
+                        task_id=task.task_id,
+                        intent=t_intent,
+                        app=t_app,
+                        entity=t_entity,
+                        risk_tier=tier.value,
+                        status="pending_confirm",
+                        verification_status="PENDING",
+                        output_summary=prompt_txt,
+                    )
+                    await self.event_bus.publish(KernelEventType.ACTION_CONFIRM_REQUIRED, conf_rec)
+                    session.update_state(KernelState.COMPLETED)
+                    await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                    return KernelResponse(
+                        request_id=request.request_id,
+                        session_id=session.session_id,
+                        status=KernelState.COMPLETED,
+                        content=prompt_txt,
+                    )
+
+                audit_row_id = action_audit_log.log_action(
+                    execution_id=session.session_id,
+                    task_id=task.task_id,
+                    intent=t_intent,
+                    app=t_app,
+                    entity=t_entity,
+                    risk_tier=tier.value,
+                    status="attempted",
+                )
+
                 await self._stream_progress(session, f"Executing: {task.description}")
 
                 success = False
-                retries = 3
+                retries = 2
 
-                while retries > 0 and not success:
+                while retries >= 0 and not success:
                     try:
                         desc = task.description.lower()
                         app_logger.info(f"Task dispatch: tools={tools}, desc={task.description}")
@@ -582,18 +857,76 @@ class KernelPipeline:
                         else:
                             raise RuntimeError(f"CapabilityRouter failed to execute task: {task.description}")
 
-                        # Phase 3: Verification Loop
+                        # Phase 3: Real Verification Loop (VerificationManager)
                         await self._stream_progress(session, "Verifying action...")
+                        verify_status_str = "VERIFIED"
                         if verification:
-                            app_logger.info("VerificationEngine: Verified response.")
+                            from backend.verification.schema import VerificationContext, VerificationLevel, VerificationStatus
+                            expected_state = {}
+                            if task.action_metadata.get("created_file_path"):
+                                expected_state["file_exists"] = task.action_metadata["created_file_path"]
+                            if task.action_metadata.get("expected_window_title"):
+                                expected_state["window_title"] = task.action_metadata["expected_window_title"]
+                            if task.action_metadata.get("expected_ocr_text"):
+                                expected_state["expected_ocr_text"] = task.action_metadata["expected_ocr_text"]
+                            v_level = VerificationLevel.STANDARD if expected_state else VerificationLevel.BASIC
+                            v_ctx = VerificationContext(
+                                execution_id=session.session_id,
+                                task_id=task.task_id,
+                                tool_id=",".join(tools) or "kernel",
+                                level=v_level,
+                                input_data=dict(task.action_metadata or {}),
+                                output_data={"output": task.action_metadata.get("execution_output", "completed")},
+                                expected_state=expected_state,
+                                retry_count=(2 - retries),
+                                max_retries=2,
+                            )
+                            v_report = await verification.verify_task(v_ctx)
+                            verify_status_str = v_report.status.value
+                            app_logger.info(f"VerificationManager: task={task.task_id} status={verify_status_str} conf={v_report.confidence}")
+                            if v_report.status in (VerificationStatus.FAILED, VerificationStatus.RETRY_REQUIRED) and retries > 0:
+                                raise RuntimeError(v_report.failure_reason or "Verification failed")
+
+                        undo_meta = task.action_metadata.get("undo_data") or {}
+                        action_audit_log.update_action(
+                            audit_row_id,
+                            status="verified",
+                            verification_status=verify_status_str,
+                            output_summary=str(task.action_metadata.get("execution_output", "")),
+                            undo_type=undo_meta.get("undo_type"),
+                            undo_payload=undo_meta if undo_meta else None,
+                        )
+                        if wf_instance and step_idx < len(wf_instance.steps):
+                            wf_instance.steps[step_idx].state = WorkflowState.COMPLETED.value
+                            wf_instance.steps[step_idx].output = str(task.action_metadata.get("execution_output", ""))
+                            wf_instance.steps[step_idx].undo_data = dict(undo_meta or {})
+                            if wf_instance.steps[step_idx].step_id not in wf_instance.completed_steps:
+                                wf_instance.completed_steps.append(wf_instance.steps[step_idx].step_id)
+                            workflow_engine.save_checkpoint(wf_instance)
                         success = True
                     except Exception as e:
-                        app_logger.error(f"Task {task.task_id} failed: {e}. Retries left: {retries-1}")
+                        app_logger.error(f"Task {task.task_id} failed: {e}. Retries left: {retries}")
                         retries -= 1
-                        if retries == 0:
+                        if retries < 0:
+                            action_audit_log.update_action(
+                                audit_row_id,
+                                status="failed",
+                                verification_status="FAILED",
+                                output_summary=str(e),
+                            )
+                            if wf_instance and step_idx < len(wf_instance.steps):
+                                wf_instance.state = WorkflowState.FAILED.value
+                                wf_instance.steps[step_idx].state = WorkflowState.FAILED.value
+                                wf_instance.steps[step_idx].error = str(e)
+                                wf_instance.error = str(e)
+                                workflow_engine.save_checkpoint(wf_instance)
                             execution_context += f"\n[Error] Task failed after retries: {e}"
                             app_logger.error("Autonomous Recovery failed for task. Aborting pipeline.")
                             raise RuntimeError(f"Automation execution failed: {e}")
+
+            if wf_instance and wf_instance.state not in (WorkflowState.CANCELLED.value, WorkflowState.FAILED.value):
+                wf_instance.state = WorkflowState.COMPLETED.value
+                workflow_engine.save_checkpoint(wf_instance)
 
             # Phase 8 & Final LLM Response
             session.update_state(KernelState.STREAMING)

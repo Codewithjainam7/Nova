@@ -550,6 +550,8 @@ class WindowsIntentManager:
                 action.payload["output"] = self.router.last_output
             if success and self.router.last_file_path:
                 action.payload["file_path"] = self.router.last_file_path
+            if success and self.router.last_undo_data:
+                action.payload["undo_data"] = self.router.last_undo_data
             if not success:
                 app_logger.error(f"Intent {intent} for {app_name} failed to execute.")
             return success

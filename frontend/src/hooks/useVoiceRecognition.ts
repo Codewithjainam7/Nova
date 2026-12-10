@@ -229,6 +229,22 @@ export const isAdaSpeaking = (): boolean =>
     (Date.now() - activeAudioStartedAt < 10000)
   );
 
+export const stopAdaSpeaking = () => {
+  if (activeAudio) {
+    try {
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch {}
+    activeAudio = null;
+    activeAudioStartedAt = 0;
+  }
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {}
+  }
+};
+
 /**
  * ADA Single-Voice Engine:
  * Strictly uses the ADA V2 Studio Neural Voice (nazirlouis/ada_v2 en-GB-SoniaNeural / Kore persona).

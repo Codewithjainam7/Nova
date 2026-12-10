@@ -188,3 +188,107 @@ async def analyze_screen_question(
         "answer": f"I captured the {src} screen, Boss, but couldn't analyze it right now.",
         "ocr_text": "",
     }
+
+
+async def analyze_active_window_error(
+    provider_manager=None,
+    image_bytes: Optional[bytes] = None,
+) -> Dict[str, Any]:
+    """
+    One-hotkey Error Co-Pilot (Alt+E):
+    Captures active window metadata + screenshot, runs WinRT OCR / Vision LLM,
+    and returns concise root cause + copyable fix command (never auto-executes commands).
+    """
+    import json as _json
+    import re as _re
+    from backend.core.focus_shield import focus_shield
+
+    proc, title, _ = await asyncio.to_thread(focus_shield.get_foreground_info)
+    if image_bytes is None:
+        image_bytes = await asyncio.to_thread(capture_screen_bytes, "desktop")
+
+    if not image_bytes:
+        return {
+            "status": "no_screen",
+            "window": title,
+            "process": proc,
+            "answer": "Could not capture the active screen right now.",
+            "copyable_command": "",
+            "ocr_text": "",
+        }
+
+    ocr_text = ""
+    try:
+        ocr_res = await asyncio.wait_for(OCRManager().extract(image_bytes), timeout=5.0)
+        ocr_text = (ocr_res.full_text or "").strip()
+    except Exception:
+        pass
+
+    error_lines = [
+        ln.strip() for ln in ocr_text.splitlines()
+        if any(k in ln.lower() for k in ("error", "exception", "traceback", "failed", "errno", "typeerror", "syntaxerror", "exit code", "fatal"))
+    ]
+    focus_snippet = "\n".join(error_lines[:8]) or ocr_text[:1500]
+
+    prompt = (
+        f"You are ADA's Error Co-Pilot.\n"
+        f"Active App: {proc or 'unknown'} | Window Title: {title or 'unknown'}\n"
+        f"Analyze the visible error on screen cleanly and return ONLY a JSON object with keys:\n"
+        f'  "summary": concise 1-2 sentence explanation of what failed and why,\n'
+        f'  "fix": concise recommended fix,\n'
+        f'  "command": single safe copyable terminal command or code snippet if helpful (else empty string "").\n\n'
+        f"Extracted OCR Error Lines:\n{focus_snippet}"
+    )
+
+    if provider_manager is not None:
+        for ptype in (ProviderType.GEMINI, ProviderType.GROQ, ProviderType.OPENROUTER):
+            try:
+                use_imgs = [image_bytes] if ptype in (ProviderType.GEMINI, ProviderType.OPENROUTER) else []
+                req = GenerationRequest(
+                    messages=[Message(role=Role.USER, content=prompt, images=use_imgs)],
+                    provider_type=ptype,
+                    cognitive_domain=CognitiveDomain.REFLEX,
+                    temperature=0.2,
+                    max_tokens=450,
+                    timeout=14.0,
+                )
+                resp = await asyncio.wait_for(provider_manager.generate(req), timeout=16.0)
+                raw = (resp.content or "").strip() if resp else ""
+                raw_clean = _re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=_re.MULTILINE).strip()
+                if raw_clean:
+                    try:
+                        parsed = _json.loads(raw_clean)
+                        summary = str(parsed.get("summary", "")).strip()
+                        fix = str(parsed.get("fix", "")).strip()
+                        cmd = str(parsed.get("command", "")).strip()
+                        answer = f"{summary} Fix: {fix}".strip() if fix else summary
+                        return {
+                            "status": "ok",
+                            "window": title,
+                            "process": proc,
+                            "answer": answer or raw_clean,
+                            "fix": fix,
+                            "copyable_command": cmd,
+                            "ocr_text": ocr_text[:2000],
+                        }
+                    except Exception:
+                        return {
+                            "status": "ok",
+                            "window": title,
+                            "process": proc,
+                            "answer": raw_clean[:600],
+                            "copyable_command": "",
+                            "ocr_text": ocr_text[:2000],
+                        }
+            except Exception as ce:
+                app_logger.debug(f"[ErrorCoPilot] Provider {ptype.value} fallback: {ce}")
+
+    fallback_msg = error_lines[0] if error_lines else (ocr_text[:260] or "No readable error text found on screen.")
+    return {
+        "status": "ok" if ocr_text else "no_text",
+        "window": title,
+        "process": proc,
+        "answer": f"[{proc or 'Window'}] Visible text/error: {fallback_msg}",
+        "copyable_command": "",
+        "ocr_text": ocr_text[:2000],
+    }

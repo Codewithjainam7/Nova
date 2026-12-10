@@ -44,7 +44,7 @@ let isQuitting = false;
 let backendProcess = null;
 let lastIslandToggle = 0;
 let islandUserCenterX = null;
-let islandUserY = 10;
+let islandUserY = 4;
 let isIslandPinned = false;
 
 const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173';
@@ -176,6 +176,7 @@ function createMainWindow() {
     height: 820,
     minWidth: 900,
     minHeight: 600,
+    frame: false,
     title: 'NOVA AI - ADA',
     icon: path.join(__dirname, '../src-tauri/icons/icon.ico'),
     backgroundColor: '#020409',
@@ -243,10 +244,10 @@ function createMainWindow() {
 function createIslandWindow() {
   const primaryDisplay = screen.getPrimaryDisplay();
   const { width: screenWidth } = primaryDisplay.workAreaSize;
-  const islandWidth = 440;
-  const islandHeight = 64;
+  const islandWidth = 480;
+  const islandHeight = 112;
   const islandX = Math.round((screenWidth - islandWidth) / 2);
-  const islandY = 8;
+  const islandY = 4;
 
   islandWindow = new BrowserWindow({
     width: islandWidth,
@@ -273,6 +274,7 @@ function createIslandWindow() {
   islandWindow.setHasShadow(false);
   islandWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   islandWindow.setAlwaysOnTop(true, 'screen-saver');
+  islandWindow.setIgnoreMouseEvents(true, { forward: true });
 
   loadWindowContent(islandWindow, 'island=true');
 
@@ -329,6 +331,11 @@ function createIslandWindow() {
 
   // Auto-collapse when clicking outside the Island (guarded against focus switch blurs & pin mode)
   islandWindow.on('blur', () => {
+    if (islandWindow && !islandWindow.isDestroyed()) {
+      try {
+        islandWindow.setIgnoreMouseEvents(true, { forward: true });
+      } catch {}
+    }
     if (isIslandPinned) return;
     if (Date.now() - lastIslandToggle < 500) return;
     if (islandWindow && !islandWindow.isDestroyed()) {
@@ -338,6 +345,9 @@ function createIslandWindow() {
 
   islandWindow.once('ready-to-show', () => {
     islandWindow.show();
+    try {
+      islandWindow.setIgnoreMouseEvents(true, { forward: true });
+    } catch {}
   });
 
   setTimeout(() => {
@@ -475,6 +485,23 @@ function registerShortcuts() {
     }
   });
 
+  // One-Hotkey Screen & Error Co-Pilot (Alt+E)
+  try {
+    const regErr = globalShortcut.register('Alt+E', () => {
+      safeLog('[Shortcut] Triggered Error Co-Pilot: Alt+E');
+      if (islandWindow && !islandWindow.isDestroyed()) {
+        if (islandWindow.isMinimized()) islandWindow.restore();
+        islandWindow.show();
+        islandWindow.setAlwaysOnTop(true, isIslandPinned ? 'screen-saver' : 'floating');
+        islandWindow.focus();
+        islandWindow.webContents.send('shortcut-triggered', 'error-copilot');
+      }
+    });
+    safeLog('[Shortcut] Registered Alt+E (Error Co-Pilot):', regErr);
+  } catch (err) {
+    safeLog('[Shortcut] Failed to register Alt+E:', err);
+  }
+
   // Toggle Main Dashboard Window
   const mainKeys = [
     'CommandOrControl+Shift+Space',
@@ -512,6 +539,13 @@ ipcMain.on('island-set-visible', (_event, visible) => {
 
 let collapseTimeout = null;
 
+ipcMain.on('island-set-ignore-mouse', (_event, ignore) => {
+  if (!islandWindow || islandWindow.isDestroyed()) return;
+  try {
+    islandWindow.setIgnoreMouseEvents(!!ignore, { forward: true });
+  } catch {}
+});
+
 ipcMain.on('island-pin', (_event, pinned) => {
   isIslandPinned = !!pinned;
   console.log('[Electron] Dynamic Island pinned state:', isIslandPinned);
@@ -529,9 +563,9 @@ ipcMain.on('island-reset-position', () => {
     const screenWidth = primaryDisplay.workAreaSize.width;
     const currentBounds = islandWindow.getBounds();
     islandUserCenterX = Math.round(screenWidth / 2);
-    islandUserY = 10;
+    islandUserY = 4;
     const targetX = Math.round(islandUserCenterX - (currentBounds.width / 2));
-    islandWindow.setPosition(targetX, 10);
+    islandWindow.setPosition(targetX, 4);
   }
 });
 
@@ -546,22 +580,25 @@ ipcMain.on('island-expand', (_event, expanded, customHeight) => {
   }
 
   const centerX = islandUserCenterX !== null ? islandUserCenterX : Math.round(screenWidth / 2);
-  const currentY = islandUserY !== null ? islandUserY : 10;
+  const currentY = islandUserY !== null ? islandUserY : 4;
 
   if (expanded) {
-    const targetWidth = 560;
-    const targetHeight = (customHeight || 510) + 36;
+    const targetWidth = 604;
+    const targetHeight = (customHeight || 510) + 72;
     const targetX = Math.round(centerX - (targetWidth / 2));
     islandWindow.setBounds({ x: targetX, y: currentY, width: targetWidth, height: targetHeight });
   } else {
     collapseTimeout = setTimeout(() => {
       if (islandWindow && !islandWindow.isDestroyed()) {
-        const targetWidth = 440;
-        const targetHeight = 64;
+        const targetWidth = 480;
+        const targetHeight = 112;
         const targetX = Math.round(centerX - (targetWidth / 2));
         islandWindow.setBounds({ x: targetX, y: currentY, width: targetWidth, height: targetHeight });
+        try {
+          islandWindow.setIgnoreMouseEvents(true, { forward: true });
+        } catch {}
       }
-    }, 220);
+    }, 205);
   }
 });
 
@@ -588,6 +625,25 @@ ipcMain.on('main-show', () => {
 ipcMain.on('main-hide', () => {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.hide();
+  }
+});
+
+ipcMain.on('main-minimize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.minimize();
+  }
+});
+
+ipcMain.on('main-maximize', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+  }
+});
+
+ipcMain.on('main-close', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.close();
   }
 });
 

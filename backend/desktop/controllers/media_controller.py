@@ -58,6 +58,7 @@ class MediaWallpaperController(AppController):
     def __init__(self):
         self.last_output: Optional[str] = None
         self.last_file_path: Optional[str] = None
+        self.last_undo_data: Optional[Dict[str, Any]] = None
         self.user_agent = (
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
             "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -167,8 +168,12 @@ class MediaWallpaperController(AppController):
     def _apply_wallpaper(self, image_path: str) -> bool:
         """Applies desktop wallpaper immediately via Win32 SystemParametersInfoW."""
         try:
+            from backend.kernel.undo_manager import get_current_wallpaper
+            prev_wp = get_current_wallpaper()
             abs_path = os.path.abspath(image_path)
             res = ctypes.windll.user32.SystemParametersInfoW(20, 0, abs_path, 3)
+            if res and prev_wp:
+                self.last_undo_data = {"undo_type": "wallpaper", "previous_wallpaper": prev_wp}
             return bool(res)
         except Exception as e:
             app_logger.warning(f"Wallpaper apply notice: {e}")

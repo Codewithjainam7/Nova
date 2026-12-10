@@ -364,11 +364,14 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
         Skips tightly-coupled single-intent phrases (upload resume to docs, open browser + site, calculator/notepad).
         """
         q_low = query.lower().strip()
+        has_explicit_chain = bool(re.search(r"\b(?:and\s+then|and\s+after\s+that|followed\s+by)\b|;\s*", q_low))
         tight_single_patterns = [
             "devisri", "upload", "powershell and cmd", "power shell and cmd",
-            "open calculator and", "open notepad and", "and keep", "an dkeep",
+            "and keep", "an dkeep",
             "download and install", "and install", "whatsapp", "greet", "who is here"
         ]
+        if not has_explicit_chain:
+            tight_single_patterns.extend(["open calculator and", "open notepad and"])
         if any(p in q_low for p in tight_single_patterns):
             return None
         # Keep "open <browser> and open <web_service>" or "create folder X and open in vs code" atomic
@@ -378,9 +381,14 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
         if re.search(r'\b(?:create|make)\s+(?:a\s+)?(?:new\s+)?(?:folder|directory|project)\b.*\b(?:vs\s*code|vscode)\b', q_low):
             return None
 
+        cleaned_query = re.sub(r"\ban\s+dkeep\b", "and keep", query, flags=re.IGNORECASE)
+        cleaned_query = re.sub(r"\bin\s+bakcgorund\b", "in background", cleaned_query, flags=re.IGNORECASE)
+        cleaned_query = re.sub(r"\borganiz\s+", "organize ", cleaned_query, flags=re.IGNORECASE)
+        cleaned_query = re.sub(r"\bdkeep\b", "keep", cleaned_query, flags=re.IGNORECASE)
+
         clauses = re.split(
-            r'\s*(?:;|\band\s+then\b|,\s*then\b|,\s*and\b|\band\s+also\b|\band\s+(?=(?:open|launch|organize|organise|install|download|calculate|write|create|find|set|lock|check|msg|run)\b))\s*',
-            query.strip(),
+            r'\s*(?:;|\band\s+then\b|\band\s+after\s+that\b|\bfollowed\s+by\b|,\s*then\b|,\s*and\b|\band\s+also\b|\band\s+(?=(?:open|launch|organize|organise|install|download|calculate|write|create|find|set|lock|check|msg|run)\b))\s*',
+            cleaned_query.strip(),
             flags=re.IGNORECASE,
         )
         clauses = [c.strip(" ,.") for c in clauses if c and len(c.strip(" ,.")) >= 3]
@@ -648,20 +656,51 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
             goal = Goal(primary_goal="Recall memory and answer user conversationally")
             return Plan(plan_id=str(uuid.uuid4()), intent=intent, goal=goal, tasks=[])
 
-        # 0.5. Folder Organization Fast-Path (organize, sort, clean downloads/documents/desktop/files/any folder)
-        if any(k in q for k in ["organize", "organise", "clean up", "tidy up"]) or (any(k in q for k in ["sort ", "clean ", "tidy "]) and any(f in q for f in ["download", "document", "desktop", "picture", "video", "file", "folder", "everything", "anything", "all", "dir", "drive"])):
+        # 0.5. Folder Organization Fast-Path (organize, sort, clean downloads/documents/desktop/files/subfolders)
+        if any(k in q for k in ["organize", "organise", "clean up", "tidy up"]) or (any(k in q for k in ["sort ", "clean ", "tidy "]) and any(f in q for f in ["download", "document", "desktop", "picture", "video", "file", "folder", "subfolder", "audio", "everything", "anything", "all", "dir", "drive"])):
             # Check for direct drive path (e.g. C:\... or D:\...)
             path_match = re.search(r'([a-zA-Z]:\\[^"\'\n\r<>|?*]+)', query)
+            sub_root_m = re.search(
+                r'\b([a-z0-9_ -]+?)\s+(?:folder\s+)?(?:in|inside|under|from)\s+(?:my\s+)?(downloads?|documents?|desktop|pictures?|screenshots?|videos?|music)\b',
+                q,
+            )
+            wants_deep = any(k in q for k in ["all subfolder", "including subfolder", "subfolders", "recursiv", "deep clean"])
+
             if path_match:
                 target_folder = path_match.group(1).strip()
+            elif sub_root_m:
+                raw_before_in = sub_root_m.group(1)
+                sub_tok = re.sub(
+                    r'\b(?:organize|organise|clean up|tidy up|sort|clean|tidy|my|the|all|files?|in|inside|from|and)\b',
+                    ' ',
+                    raw_before_in,
+                )
+                sub_tok = re.sub(r'[,\s]+', ' ', sub_tok).strip()
+                root_tok = sub_root_m.group(2)
+                root_norm = root_tok if root_tok.endswith("s") or root_tok in ("desktop", "music") else f"{root_tok}s"
+                # Only treat prefix as an explicit subfolder if it didn't list multiple file types (e.g. "documents, images and audio")
+                multi_list = ("," in raw_before_in or " and " in raw_before_in)
+                if sub_tok and not multi_list and (len(sub_tok.split()) == 1 or "folder" in raw_before_in or "directory" in raw_before_in):
+                    sub_tok_clean = re.sub(r'\b(?:folder|directory)\b', '', sub_tok).strip()
+                    target_folder = f"{sub_tok_clean} in {root_tok}" if sub_tok_clean else root_norm
+                else:
+                    target_folder = root_norm
+            elif re.search(r'\b(?:in|inside|on|under|from)\s+(?:my\s+)?downloads?\b', q):
+                target_folder = "downloads"
+            elif re.search(r'\b(?:in|inside|on|under|from)\s+(?:my\s+)?desktop\b', q):
+                target_folder = "desktop"
+            elif re.search(r'\b(?:in|inside|on|under|from)\s+(?:my\s+)?documents?\b', q):
+                target_folder = "documents"
+            elif re.search(r'\b(?:in|inside|on|under|from)\s+(?:my\s+)?pictures?\b', q):
+                target_folder = "pictures"
             elif "screenshot" in q:
                 target_folder = "screenshots"
+            elif "download" in q:
+                target_folder = "downloads"
             elif "desktop" in q:
                 target_folder = "desktop"
             elif "document" in q:
                 target_folder = "documents"
-            elif "download" in q:
-                target_folder = "downloads"
             elif "picture" in q:
                 target_folder = "pictures"
             elif "video" in q:
@@ -670,6 +709,9 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
                 target_folder = "music"
             else:
                 target_folder = "auto"
+
+            if wants_deep and "[deep]" not in target_folder:
+                target_folder = f"{target_folder} [deep]"
 
             task = Task(
                 task_id=str(uuid.uuid4()),

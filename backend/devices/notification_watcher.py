@@ -15,6 +15,11 @@ MESSAGING_PACKAGES: Dict[str, str] = {
     "com.instagram.android": "instagram",
     "com.google.android.apps.messaging": "sms",
     "com.android.mms": "sms",
+    "com.google.android.gm": "gmail",
+    "com.discord": "discord",
+    "com.Slack": "slack",
+    "com.snapchat.android": "snapchat",
+    "com.facebook.orca": "messenger",
 }
 
 _NOISE_TEXT_PATTERNS = (
@@ -203,26 +208,57 @@ class PhoneNotificationWatcher:
             fresh.append(it)
         return fresh
 
+    def _get_adaptive_interval(self, base_interval: float = 5.0) -> float:
+        """Checks phone screen wakefulness via ADB and slows polling when screen is off to save battery."""
+        try:
+            from backend.devices.core import DeviceManager
+            dm = DeviceManager()
+            devs = dm.get_connected_devices(auto_discover=False)
+            if not devs:
+                return max(base_interval, 12.0)
+            res = subprocess.run(
+                [dm.adb_path, "-s", devs[0], "shell", "dumpsys", "power"],
+                capture_output=True, text=True, timeout=3,
+            )
+            out = res.stdout or ""
+            if "mWakefulness=Asleep" in out or "mWakefulness=Dozing" in out or "Display Power: state=OFF" in out:
+                return max(20.0, base_interval * 4.0)
+        except Exception:
+            pass
+        return base_interval
+
     async def _loop(self, events_manager=None, interval_seconds: float = 5.0):
         from backend.devices.messaging import messaging_hub
-        app_logger.info(f"[NotificationWatcher] Started ADB notification watcher (interval={interval_seconds}s)")
+        from backend.core.focus_shield import focus_shield
+        app_logger.info(f"[NotificationWatcher] Started ADB notification watcher (base_interval={interval_seconds}s)")
         while self._running:
+            sleep_for = interval_seconds
             try:
                 if self.enabled:
                     fresh = await asyncio.to_thread(self.poll_once)
                     for item in fresh:
+                        f_res = focus_shield.classify_notification(
+                            sender=item["sender"],
+                            platform=item["platform"],
+                            message=item["message"],
+                        )
+                        if not f_res.get("allow_island", True):
+                            app_logger.debug(f"[NotificationWatcher] Queued under FocusShield ({focus_shield.mode}): {item['sender']}")
+                            continue
                         self.total_forwarded += 1
                         await messaging_hub.receive_message(
                             sender=item["sender"],
                             platform=item["platform"],
                             message=item["message"],
+                            pkg=item.get("pkg", ""),
                             events_manager=events_manager,
                         )
+                    sleep_for = await asyncio.to_thread(self._get_adaptive_interval, interval_seconds)
             except asyncio.CancelledError:
                 break
             except Exception as e:
                 app_logger.debug(f"[NotificationWatcher] Poll notice: {e}")
-            await asyncio.sleep(interval_seconds)
+            await asyncio.sleep(sleep_for)
         app_logger.info("[NotificationWatcher] Stopped.")
 
     def start(self, events_manager=None, interval_seconds: float = 5.0):

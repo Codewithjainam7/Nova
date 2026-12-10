@@ -81,17 +81,24 @@ class APIManager:
             
             auth_type, enc_access, enc_refresh, enc_api, expires_at = row
             
-            # DECRYPT
-            access_token = self.cred_manager.decrypt(enc_access) if enc_access else None
-            refresh_token = self.cred_manager.decrypt(enc_refresh) if enc_refresh else None
-            api_key = self.cred_manager.decrypt(enc_api) if enc_api else None
+            # DECRYPT safely (stale/rotated keys fail closed as None instead of HTTP 500)
+            try:
+                access_token = self.cred_manager.decrypt(enc_access) if enc_access else None
+                refresh_token = self.cred_manager.decrypt(enc_refresh) if enc_refresh else None
+                api_key = self.cred_manager.decrypt(enc_api) if enc_api else None
+            except Exception as e:
+                app_logger.warning(f"Credentials for {service_name} could not be decrypted cleanly (key changed?): {e}")
+                return None
             
             if auth_type == "oauth2":
                 if expires_at and time.time() > expires_at:
-                    app_logger.info(f"Session expired for {service_name}, refreshing auth...")
-                    # Mock refresh
-                    access_token = "new_mock_token_refreshed"
-                    self._save_credentials(service_name, "oauth2", access_token=access_token, refresh_token=refresh_token, expires_at=time.time() + 3600)
+                    if os.getenv("ADA_ALLOW_MOCK_OAUTH", "0").strip().lower() in ("1", "true", "yes"):
+                        app_logger.info(f"Session expired for {service_name}, refreshing auth (dev mock mode)...")
+                        access_token = "new_mock_token_refreshed"
+                        self._save_credentials(service_name, "oauth2", access_token=access_token, refresh_token=refresh_token, expires_at=time.time() + 3600)
+                    else:
+                        app_logger.warning(f"OAuth2 token expired for {service_name}; re-authentication required.")
+                        return None
                 return {"Authorization": f"Bearer {access_token}"}
             elif auth_type == "api_key":
                 return {"api_key": api_key}

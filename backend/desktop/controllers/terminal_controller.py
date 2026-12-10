@@ -1,32 +1,89 @@
 """
 Safe Terminal & Developer Workspace Controller for ADA.
 Handles creating project folders, opening directories in VS Code,
-running read-only system/network diagnostics, and guarded PowerShell execution.
+running read-only system/network diagnostics, and allowlist-guarded PowerShell execution.
 """
 
 import os
 import re
+import shlex
 import shutil
 import subprocess
-from typing import Optional
+from typing import Optional, Tuple
 import psutil
 from backend.desktop.controllers.base_controller import AppController
 from backend.core.logger import app_logger
 
 
-BLOCKED_DANGEROUS_PATTERNS = [
-    r"\brm\s+-rf\b",
-    r"\bdel\s+/[fsq]",
-    r"\brmdir\s+/s",
-    r"\bformat\s+[a-z]:",
-    r"\bshutdown\b",
-    r"\brestart-computer\b",
-    r"\bstop-computer\b",
-    r"\bremove-item\b.*-recurse.*-force",
-    r"\breg\s+delete\b",
-    r"\bbcdedit\b",
-    r"\bdiskpart\b",
-]
+READONLY_COMMAND_ALLOWLIST = {
+    "get-process",
+    "get-childitem",
+    "get-netipaddress",
+    "get-service",
+    "get-date",
+    "get-uptime",
+    "get-computerinfo",
+    "get-volume",
+    "get-disk",
+    "get-location",
+    "dir",
+    "ls",
+    "pwd",
+    "whoami",
+    "hostname",
+    "ipconfig",
+    "systeminfo",
+    "ver",
+    "echo",
+}
+
+READONLY_TOOL_SUBCOMMANDS = {
+    "git": {"status", "log", "branch", "diff", "show", "rev-parse"},
+    "python": {"--version", "-v", "-V"},
+    "py": {"--version", "-V"},
+    "node": {"--version", "-v"},
+    "npm": {"--version", "-v"},
+    "adb": {"devices", "version", "mdns"},
+}
+
+FORBIDDEN_SHELL_META_RE = re.compile(
+    r"(?:[\r\n;|&`<>]|\$\(|-encodedcommand\b|-enc\b|\biex\b|invoke-expression\b|remove-item\b|\bdel\b|\brm\b|\bformat\b|\bdiskpart\b|\bbcdedit\b|\breg\b)",
+    re.IGNORECASE,
+)
+
+
+def validate_readonly_command(command: str) -> Tuple[bool, str]:
+    """Strict allowlist validator for autonomous terminal execution."""
+    cmd = (command or "").strip()
+    if not cmd:
+        return False, "Empty shell command."
+    if FORBIDDEN_SHELL_META_RE.search(cmd):
+        return False, "Shell metacharacters, piping, chaining, encoded commands, or mutating cmdlets are blocked."
+    try:
+        tokens = shlex.split(cmd, posix=False)
+    except Exception:
+        return False, "Malformed shell command syntax."
+    if not tokens:
+        return False, "Empty token list."
+
+    base = tokens[0].strip().strip('"').strip("'").lower()
+    if base.endswith(".exe"):
+        base = base[:-4]
+
+    if base in READONLY_COMMAND_ALLOWLIST:
+        return True, "Allowed read-only command."
+
+    if base in READONLY_TOOL_SUBCOMMANDS:
+        allowed_subs = READONLY_TOOL_SUBCOMMANDS[base]
+        if len(tokens) >= 2:
+            sub = tokens[1].strip().strip('"').lower()
+            if sub in allowed_subs:
+                return True, f"Allowed read-only {base} subcommand."
+            if base == "git" and sub == "remote" and len(tokens) == 3 and tokens[2] == "-v":
+                return True, "Allowed read-only git remote -v."
+        return False, f"Subcommand for '{base}' is not in the read-only allowlist."
+
+    return False, f"Command '{base}' is not in the read-only terminal allowlist."
 
 
 class TerminalWorkspaceController(AppController):
@@ -177,10 +234,11 @@ class TerminalWorkspaceController(AppController):
             return True
 
         if intent_low == "run_command":
-            for pat in BLOCKED_DANGEROUS_PATTERNS:
-                if re.search(pat, raw, flags=re.IGNORECASE):
-                    self.last_output = f"Blocked potentially destructive shell command: `{raw}`"
-                    return False
+            allowed, reason = validate_readonly_command(raw)
+            if not allowed:
+                self.last_output = f"Blocked by terminal allowlist policy ({reason}): `{raw}`"
+                app_logger.warning(self.last_output)
+                return False
 
             res = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", raw],

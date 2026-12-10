@@ -63,9 +63,9 @@ const HoloDust: React.FC = () => {
 export const BrainScene: React.FC = () => {
   const [response, setResponse] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  const { isLiveVisionOpen, setLiveVisionOpen, toggleLiveVision } = useWidgetStore();
+  const { isLiveVisionOpen, setLiveVisionOpen, toggleLiveVision, isHandGesturesEnabled } = useWidgetStore();
   const { sendChat } = useNovaWebSocket();
-  const { messages, isStreaming } = useNovaStore();
+  const { messages, isStreaming, focusMode } = useNovaStore();
 
   // Watch for new assistant messages
   const lastAssistantMsg = messages.filter(m => m.role === 'assistant').slice(-1)[0];
@@ -119,8 +119,9 @@ export const BrainScene: React.FC = () => {
       {/* Cyber Horizon Glow Line */}
       <div className="absolute top-[68%] inset-x-0 h-[1px] bg-gradient-to-r from-transparent via-cyan-500/25 to-transparent pointer-events-none z-0" />
 
-      {/* Three.js Canvas */}
+      {/* Three.js Canvas (automatically pauses 3D render loop in Gaming Focus Shield to save RTX 3050 VRAM/FPS) */}
       <Canvas
+        frameloop={focusMode === 'gaming' ? 'demand' : 'always'}
         camera={{ position: [0, 0, 7.2], fov: 48 }}
         style={{ background: 'transparent', zIndex: 5, position: 'absolute', inset: 0 }}
         gl={{ antialias: true, alpha: true }}
@@ -165,8 +166,8 @@ export const BrainScene: React.FC = () => {
         {/* Ambient Synaptic Dust */}
         <HoloDust />
 
-        {/* Hand Gesture Camera Controller */}
-        <GestureController />
+        {/* Hand Gesture Camera Controller (explicitly opt-in; OFF by default for webcam privacy) */}
+        {isHandGesturesEnabled && <GestureController />}
 
         {/* User Orbit Controls */}
         <OrbitControls
@@ -174,7 +175,7 @@ export const BrainScene: React.FC = () => {
           enablePan={false}
           minDistance={4}
           maxDistance={12}
-          autoRotate={!isListening && !isProcessing}
+          autoRotate={focusMode !== 'gaming' && !isListening && !isProcessing}
           autoRotateSpeed={0.25}
           dampingFactor={0.05}
           enableDamping

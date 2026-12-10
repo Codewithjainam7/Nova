@@ -104,6 +104,7 @@ interface WidgetStore {
   customDirectives: CustomDirective[];
   isCustomizerOpen: boolean;
   isLiveVisionOpen: boolean;
+  isHandGesturesEnabled: boolean;
   liveRecognizedNames: string[];
   scratchpadNote: string;
 
@@ -113,6 +114,8 @@ interface WidgetStore {
   setCustomizerOpen: (open: boolean) => void;
   setLiveVisionOpen: (open: boolean) => void;
   toggleLiveVision: () => void;
+  setHandGesturesEnabled: (enabled: boolean) => void;
+  toggleHandGestures: () => void;
   setLiveRecognizedNames: (names: string[]) => void;
   addCustomDirective: (directive: Omit<CustomDirective, 'id'>) => void;
   removeCustomDirective: (id: string) => void;
@@ -156,6 +159,7 @@ export const useWidgetStore = create<WidgetStore>((set) => ({
   customDirectives: getInitialDirectives(),
   isCustomizerOpen: false,
   isLiveVisionOpen: false,
+  isHandGesturesEnabled: false,
   liveRecognizedNames: [],
   scratchpadNote: localStorage.getItem(STORAGE_KEY_SCRATCHPAD) || 'ADA OS Directives: System Green.',
 
@@ -187,6 +191,8 @@ export const useWidgetStore = create<WidgetStore>((set) => ({
       const next = !state.isLiveVisionOpen;
       return { isLiveVisionOpen: next, ...(next ? {} : { liveRecognizedNames: [] }) };
     }),
+  setHandGesturesEnabled: (enabled: boolean) => set({ isHandGesturesEnabled: enabled }),
+  toggleHandGestures: () => set((state) => ({ isHandGesturesEnabled: !state.isHandGesturesEnabled })),
   setLiveRecognizedNames: (names: string[]) => set({ liveRecognizedNames: names }),
 
   addCustomDirective: (directive) => {

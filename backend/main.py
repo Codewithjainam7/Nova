@@ -79,12 +79,16 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             app_logger.error(f"Failed to start Auto-ADB: {e}")
 
-        # Start Real-Time Phone Notification Watcher (WhatsApp/Telegram/Instagram/SMS -> Dynamic Island)
+        # Start Real-Time Phone Notification Watcher, Focus Shield & Privacy WindowObserver
         try:
             from backend.devices.notification_watcher import notification_watcher
+            from backend.core.focus_shield import focus_shield
+            from backend.context.window_observer import window_observer
             notification_watcher.start(events_manager=events_ws_manager, interval_seconds=5.0)
+            focus_shield.start(events_manager=events_ws_manager, interval_seconds=3.0)
+            window_observer.start(interval_seconds=10.0)
         except Exception as nw_err:
-            app_logger.warning(f"Failed to start Notification Watcher: {nw_err}")
+            app_logger.warning(f"Failed to start Watchers / Focus Shield: {nw_err}")
 
         # Start Autonomous "Hey ADA" Wake Word Engine (Local mode only)
         try:
@@ -167,10 +171,17 @@ async def lifespan(app: FastAPI):
             def _sync_directive(d: str):
                 asyncio.run_coroutine_threadsafe(_async_directive_ready(d), loop)
 
+            def _sync_barge_in():
+                asyncio.run_coroutine_threadsafe(
+                    events_ws_manager.broadcast(json.dumps({"type": "WAKE_WORD_BARGE_IN"})),
+                    loop,
+                )
+
             wake_service = WakeWordService(
                 on_wake_detected=_sync_wake,
                 on_listening_state=_sync_listening_state,
-                on_directive_ready=_sync_directive
+                on_directive_ready=_sync_directive,
+                on_barge_in=_sync_barge_in,
             )
             wake_service.start()
             app.state.wake_service = wake_service
@@ -200,7 +211,11 @@ async def lifespan(app: FastAPI):
     app_logger.info("Initiating ADA Runtime Shutdown...")
     try:
         from backend.devices.notification_watcher import notification_watcher
+        from backend.core.focus_shield import focus_shield
+        from backend.context.window_observer import window_observer
         await notification_watcher.stop()
+        await focus_shield.stop()
+        await window_observer.stop()
     except Exception:
         pass
     try:
@@ -232,6 +247,24 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+@app.middleware("http")
+async def remote_perimeter_guard(request: Request, call_next):
+    """Requires signed PIN/TOTP session token for remote (tunnel/LAN) API access."""
+    from fastapi.responses import JSONResponse
+    from backend.core.auth import remote_auth
+
+    path = request.url.path or "/"
+    public_paths = {"/health", "/ready", "/mobile", "/api/cloud/auth/login", "/api/cloud/auth/status"}
+    if request.method == "OPTIONS" or path in public_paths or not remote_auth.is_remote_request(request):
+        return await call_next(request)
+
+    if not remote_auth.is_request_authenticated(request):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication required. Open /mobile and unlock with your ADA PIN."},
+        )
+    return await call_next(request)
+
 @app.get("/health")
 async def health_check():
     from backend.core.environment import is_cloud_mode
@@ -246,7 +279,11 @@ async def health_check():
 @app.websocket("/ws/worker")
 async def websocket_worker(websocket: WebSocket, token: Optional[str] = None):
     """Outbound WebSocket bridge for local Windows worker agents."""
+    from backend.core.environment import is_cloud_mode
     expected = os.getenv("ADA_WORKER_TOKEN", "").strip()
+    if is_cloud_mode() and not expected:
+        await websocket.close(code=1008)
+        return
     if expected and token != expected:
         await websocket.close(code=1008)
         return
@@ -295,11 +332,88 @@ async def run_skill(skill_name: str, payload: dict = None):
 
 @app.post("/api/skills/synthesize")
 async def synthesize_skill(payload: dict):
-    """Synthesizes a new executable skill and stores it in backend/skills/."""
+    """Synthesizes and AST-validates a new skill, staging it in pending/ for approval."""
     name = payload.get("name", "")
     code = payload.get("code", "")
     desc = payload.get("description", "")
     return skill_engine.synthesize_skill(name, code, desc)
+
+@app.post("/api/skills/{skill_name}/approve")
+async def approve_skill(skill_name: str):
+    """Promotes an AST-verified pending skill after user review."""
+    return skill_engine.approve_skill(skill_name)
+
+@app.post("/api/skills/{skill_name}/reject")
+async def reject_skill(skill_name: str):
+    """Removes a pending synthesized skill."""
+    return skill_engine.reject_skill(skill_name)
+
+@app.get("/api/actions/log")
+async def get_action_audit_log(limit: int = 40):
+    """Returns recent SQLite action audit records and 24h summary stats."""
+    from backend.database.action_log import action_audit_log
+    return {
+        "status": "ok",
+        "items": action_audit_log.get_recent(limit=limit),
+        "stats_24h": action_audit_log.get_daily_stats(hours=24.0),
+    }
+
+@app.post("/api/actions/undo")
+async def undo_last_action():
+    """Undoes the most recent reversible action."""
+    from backend.kernel.undo_manager import undo_manager
+    res = await asyncio.to_thread(undo_manager.undo_last)
+    await events_ws_manager.broadcast(json.dumps({"type": "ACTION_UNDONE", "payload": res}))
+    return res
+
+@app.get("/api/actions/pending")
+async def get_pending_confirmations():
+    """Lists actions waiting on ActionGuard approval."""
+    from backend.core.permissions import permission_manager
+    return {"status": "ok", "pending": permission_manager.get_pending()}
+
+@app.post("/api/actions/confirm")
+async def resolve_pending_confirmation(payload: dict):
+    """Approves or rejects a staged ActionGuard confirmation and executes if approved."""
+    from backend.core.permissions import permission_manager
+    conf_id = payload.get("confirmation_id")
+    approved = bool(payload.get("approved", False))
+    rec = permission_manager.resolve_confirmation(conf_id, approved=approved)
+    if not rec:
+        return {"status": "ERROR", "message": "Pending confirmation not found."}
+    if not approved:
+        return {"status": "CANCELLED", "message": "Action rejected by user."}
+
+    from backend.planner.schema import Task
+    from backend.kernel.capability_router import CapabilityRouter
+    from backend.browser.core import BrowserEngine
+    from backend.desktop.core import DesktopEngine
+    from backend.devices.core import DeviceManager
+    from backend.services.api_manager import APIManager
+    from backend.database.action_log import action_audit_log
+
+    staged_task = Task(**rec["task"])
+    staged_task.action_metadata["_confirmed"] = True
+    browser = di_container.resolve(BrowserEngine)
+    desktop = di_container.resolve(DesktopEngine)
+    cap_r = CapabilityRouter(api_manager=APIManager(), browser_engine=browser, desktop_engine=desktop, device_manager=DeviceManager())
+    ok = await cap_r.route_task(staged_task)
+    out = staged_task.action_metadata.get("execution_output") or ("Done, Boss." if ok else "Action failed.")
+    undo_meta = staged_task.action_metadata.get("undo_data") or {}
+    action_audit_log.log_action(
+        execution_id=conf_id or "manual",
+        task_id=staged_task.task_id,
+        intent=str(staged_task.action_metadata.get("intent", "")),
+        app=str(staged_task.action_metadata.get("app", "")),
+        entity=str(staged_task.action_metadata.get("entity", "")),
+        risk_tier=rec.get("tier", "CONFIRM"),
+        status="verified" if ok else "failed",
+        verification_status="SUCCESS" if ok else "FAILED",
+        output_summary=str(out),
+        undo_type=undo_meta.get("undo_type"),
+        undo_payload=undo_meta if undo_meta else None,
+    )
+    return {"status": "SUCCESS" if ok else "ERROR", "output": str(out)}
 
 @app.get("/api/memory/tiered")
 async def get_tiered_memory():
@@ -388,9 +502,14 @@ async def consolidate_memory_endpoint():
 
 @app.get("/auth/{service_id}/callback")
 async def oauth_callback(service_id: str, code: str):
-    """Mocks the OAuth callback endpoint."""
+    """OAuth callback endpoint (mock flow gated behind ADA_ALLOW_MOCK_OAUTH=1)."""
+    from fastapi.responses import HTMLResponse, JSONResponse
+    if os.getenv("ADA_ALLOW_MOCK_OAUTH", "0").strip().lower() not in ("1", "true", "yes"):
+        return JSONResponse(
+            status_code=501,
+            content={"detail": "Mock OAuth callback is disabled. Configure real OAuth2 PKCE or set ADA_ALLOW_MOCK_OAUTH=1 for local dev."},
+        )
     from backend.services.api_manager import APIManager
-    from fastapi.responses import HTMLResponse
     api_manager = APIManager()
 
     # Store token securely
@@ -517,13 +636,24 @@ async def get_system_telemetry():
     except Exception:
         pass
 
-    # 6. Real Network I/O
-    net_info = {"sent_mb": 0.0, "recv_mb": 0.0}
+    # 6. Real Network I/O & Live Delta Bandwidth (MB/s)
+    net_info = {"sent_mb": 0.0, "recv_mb": 0.0, "up_mbps": 0.0, "down_mbps": 0.0}
     try:
         net = psutil.net_io_counters()
+        now_net_ts = time.time()
+        prev_net = getattr(app.state, "_prev_net_io", None)
+        up_mbps = 0.0
+        down_mbps = 0.0
+        if prev_net:
+            dt = max(0.1, now_net_ts - prev_net[0])
+            up_mbps = round(max(0.0, (net.bytes_sent - prev_net[1]) / (1024**2 * dt)), 2)
+            down_mbps = round(max(0.0, (net.bytes_recv - prev_net[2]) / (1024**2 * dt)), 2)
+        app.state._prev_net_io = (now_net_ts, net.bytes_sent, net.bytes_recv)
         net_info = {
             "sent_mb": round(net.bytes_sent / (1024**2), 1),
-            "recv_mb": round(net.bytes_recv / (1024**2), 1)
+            "recv_mb": round(net.bytes_recv / (1024**2), 1),
+            "up_mbps": up_mbps,
+            "down_mbps": down_mbps,
         }
     except Exception:
         pass
@@ -563,7 +693,7 @@ async def get_system_telemetry():
         except Exception:
             phone_data = {"connected": False, "battery": None, "device_id": None}
             asyncio.create_task(_update_phone_bg())
-    elif now_ts - last_phone_check > 15.0:
+    elif now_ts - last_phone_check > (15.0 if phone_data.get("connected") else 6.0):
         app.state._last_phone_check = now_ts
         asyncio.create_task(_update_phone_bg())
 
@@ -1343,6 +1473,10 @@ events_ws_manager = ConnectionManager()
 
 @app.websocket("/ws/chat")
 async def websocket_chat(websocket: WebSocket):
+    from backend.core.auth import remote_auth
+    if not remote_auth.is_request_authenticated(websocket):
+        await websocket.close(code=1008)
+        return
     await chat_ws_manager.connect(websocket)
     send_lock = asyncio.Lock()
 
@@ -1476,6 +1610,10 @@ async def websocket_chat(websocket: WebSocket):
 
 @app.websocket("/ws/events")
 async def websocket_events(websocket: WebSocket):
+    from backend.core.auth import remote_auth
+    if not remote_auth.is_request_authenticated(websocket):
+        await websocket.close(code=1008)
+        return
     await events_ws_manager.connect(websocket)
 
     async def event_listener(payload, event_type=None):
@@ -1655,6 +1793,239 @@ async def toggle_notification_watcher(payload: dict = None):
     if notification_watcher.enabled and not notification_watcher._running:
         notification_watcher.start(events_manager=events_ws_manager, interval_seconds=5.0)
     return notification_watcher.get_status()
+
+@app.get("/api/focus/status")
+async def get_focus_shield_status():
+    from backend.core.focus_shield import focus_shield
+    return focus_shield.get_status()
+
+@app.post("/api/focus/mode")
+async def set_focus_shield_mode(payload: dict):
+    from backend.core.focus_shield import focus_shield
+    mode = str((payload or {}).get("mode", "auto"))
+    active_mode = focus_shield.set_override(mode)
+    await events_ws_manager.broadcast(json.dumps({
+        "type": "FOCUS_SHIELD_CHANGED",
+        "payload": focus_shield.get_status(),
+    }))
+    if active_mode == "normal":
+        drained = focus_shield.drain_queued_notifications()
+        return {"status": "ok", **focus_shield.get_status(), "drained_notifications": drained}
+    return {"status": "ok", **focus_shield.get_status()}
+
+@app.post("/api/devices/clipboard/sync")
+async def sync_pc_clipboard_to_phone(payload: dict = None):
+    from backend.devices.clipboard_bridge import clipboard_bridge
+    txt = (payload or {}).get("text") if isinstance(payload, dict) else None
+    return await asyncio.to_thread(clipboard_bridge.sync_windows_to_phone, txt)
+
+@app.post("/api/devices/clipboard/push")
+async def push_phone_clipboard_to_pc(payload: dict):
+    from backend.devices.clipboard_bridge import clipboard_bridge
+    txt = str((payload or {}).get("text", ""))
+    return await asyncio.to_thread(clipboard_bridge.push_from_phone, txt)
+
+@app.get("/api/devices/clipboard/history")
+async def get_clipboard_history(q: str = ""):
+    from backend.devices.clipboard_bridge import clipboard_bridge
+    return {"status": "ok", "items": clipboard_bridge.get_history(query=q)}
+
+@app.post("/api/devices/snap")
+async def snap_latest_phone_media(payload: dict = None):
+    from backend.devices.clipboard_bridge import clipboard_bridge
+    kind = str((payload or {}).get("kind", "photo"))
+    extract_ocr = bool((payload or {}).get("extract_ocr", True))
+    return await clipboard_bridge.grab_latest_phone_media(kind=kind, extract_ocr=extract_ocr)
+
+@app.post("/api/devices/find-phone")
+async def find_linked_phone():
+    from backend.devices.clipboard_bridge import clipboard_bridge
+    return await asyncio.to_thread(clipboard_bridge.find_my_phone)
+
+@app.get("/api/context/recall")
+async def search_window_recall(q: str = "", limit: int = 12):
+    from backend.context.window_observer import window_observer
+    return {
+        "status": "ok",
+        "meta": window_observer.status(),
+        "items": window_observer.search_recall(query=q, limit=limit),
+    }
+
+@app.post("/api/context/recall/toggle")
+async def toggle_window_recall(payload: dict = None):
+    from backend.context.window_observer import window_observer
+    paused = payload.get("paused") if isinstance(payload, dict) and "paused" in payload else (not window_observer.paused)
+    window_observer.pause(bool(paused))
+    return window_observer.status()
+
+@app.delete("/api/context/recall/{item_id}")
+async def delete_window_recall_item(item_id: str):
+    from backend.context.window_observer import window_observer
+    if item_id == "all":
+        removed = window_observer.delete_record(None)
+    else:
+        removed = window_observer.delete_record(int(item_id))
+    return {"status": "ok", "removed": removed}
+
+@app.post("/api/vision/screen/copilot")
+async def run_screen_error_copilot():
+    from backend.vision.screen_vision import analyze_active_window_error
+    return await analyze_active_window_error(provider_manager=provider_manager)
+
+@app.get("/api/workflows")
+async def list_workflows(limit: int = 20):
+    from backend.kernel.workflow_engine import workflow_engine
+    return {"status": "ok", "workflows": workflow_engine.list_workflows(limit=limit)}
+
+@app.post("/api/workflows/{workflow_id}/cancel")
+async def cancel_workflow(workflow_id: str):
+    from backend.kernel.workflow_engine import workflow_engine
+    wf = workflow_engine.request_cancel(workflow_id)
+    if not wf:
+        return {"status": "ERROR", "message": "Workflow not found."}
+    return {"status": "CANCELLED", "workflow": wf.to_dict()}
+
+@app.post("/api/workflows/{workflow_id}/rollback")
+async def rollback_workflow(workflow_id: str, payload: dict = None):
+    from backend.kernel.workflow_engine import workflow_engine
+    cnt = int((payload or {}).get("count", 1))
+    return workflow_engine.rollback_steps(count=cnt, workflow_id=workflow_id)
+
+@app.post("/api/missions/{mission_id}/resume")
+async def resume_mission_endpoint(mission_id: str):
+    from backend.missions.mission_runner import MissionRunner
+    runner = MissionRunner(provider_manager)
+    return await runner.resume_mission(mission_id)
+
+@app.get("/api/macros/status")
+async def macro_recorder_status():
+    from backend.capabilities.macro_recorder import macro_recorder
+    return macro_recorder.get_trace()
+
+@app.post("/api/macros/start")
+async def start_macro_recording(payload: dict = None):
+    from backend.capabilities.macro_recorder import macro_recorder
+    name = str((payload or {}).get("name", "learned_workflow"))
+    return macro_recorder.start_recording(name)
+
+@app.post("/api/macros/record")
+async def record_macro_step(payload: dict):
+    from backend.capabilities.macro_recorder import macro_recorder
+    return macro_recorder.record_step(
+        action_type=str(payload.get("action_type", "click_selector")),
+        app=str(payload.get("app", "desktop")),
+        window_title=str(payload.get("window_title", "")),
+        target=str(payload.get("target", "")),
+        value=str(payload.get("value", "")),
+        metadata=payload.get("metadata") if isinstance(payload.get("metadata"), dict) else None,
+    )
+
+@app.post("/api/macros/stop")
+async def stop_macro_recording(payload: dict = None):
+    from backend.capabilities.macro_recorder import macro_recorder
+    name = (payload or {}).get("name") if isinstance(payload, dict) else None
+    return await macro_recorder.stop_and_synthesize(skill_name=name, provider_manager=provider_manager)
+
+@app.get("/api/proactive/suggestions")
+async def list_proactive_suggestions(status: Optional[str] = None):
+    from backend.proactive.repetition_watcher import repetition_watcher
+    return {"status": "ok", "suggestions": repetition_watcher.list_suggestions(status=status)}
+
+@app.post("/api/proactive/suggestions/{suggestion_id}/accept")
+async def accept_proactive_suggestion(suggestion_id: str, payload: dict = None):
+    from backend.proactive.repetition_watcher import repetition_watcher
+    body = payload or {}
+    return await repetition_watcher.accept_suggestion(
+        suggestion_id=suggestion_id,
+        form_rows=body.get("form_rows"),
+        research_topics=body.get("research_topics"),
+    )
+
+@app.post("/api/proactive/suggestions/{suggestion_id}/dismiss")
+async def dismiss_proactive_suggestion(suggestion_id: str):
+    from backend.proactive.repetition_watcher import repetition_watcher
+    ok = repetition_watcher.dismiss_suggestion(suggestion_id)
+    return {"status": "ok" if ok else "not_found", "suggestion_id": suggestion_id}
+
+@app.get("/api/processes")
+async def list_system_processes(limit: int = 25):
+    import psutil
+    def _collect():
+        procs = []
+        for p in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info", "status"]):
+            try:
+                info = p.info
+                mem_mb = round((info["memory_info"].rss / (1024 * 1024)), 1) if info.get("memory_info") else 0.0
+                procs.append({
+                    "pid": info["pid"],
+                    "name": info.get("name") or "unknown",
+                    "cpu_percent": round(float(info.get("cpu_percent") or 0.0), 1),
+                    "memory_mb": mem_mb,
+                    "status": info.get("status") or "running",
+                })
+            except Exception:
+                continue
+        procs.sort(key=lambda x: (x["memory_mb"], x["cpu_percent"]), reverse=True)
+        return procs[: max(1, min(limit, 100))]
+    items = await asyncio.to_thread(_collect)
+    return {"status": "ok", "processes": items}
+
+@app.get("/api/workspace/profiles")
+async def list_workspace_profiles():
+    from backend.services.workspace_profiles import workspace_profiles
+    return {"status": "ok", "profiles": workspace_profiles.list_profiles()}
+
+@app.post("/api/workspace/save")
+async def save_workspace_profile(payload: dict = None):
+    from backend.services.workspace_profiles import workspace_profiles
+    body = payload or {}
+    return workspace_profiles.save_profile(
+        name=str(body.get("name", "coding")),
+        ide_paths=body.get("ide_paths"),
+        terminal_cwds=body.get("terminal_cwds"),
+        urls=body.get("urls"),
+        note=str(body.get("note", "")),
+        capture_live=bool(body.get("capture_live", True)),
+    )
+
+@app.post("/api/workspace/restore")
+async def restore_workspace_profile(payload: dict = None):
+    from backend.services.workspace_profiles import workspace_profiles
+    name = str((payload or {}).get("name", "coding"))
+    return await asyncio.to_thread(workspace_profiles.restore_profile, name)
+
+@app.delete("/api/workspace/{name}")
+async def delete_workspace_profile(name: str):
+    from backend.services.workspace_profiles import workspace_profiles
+    ok = workspace_profiles.delete_profile(name)
+    return {"status": "ok" if ok else "not_found", "name": name}
+
+@app.get("/api/voice/scribe/status")
+async def get_ghost_scribe_status():
+    from backend.voice.ghost_scribe import ghost_scribe
+    return ghost_scribe.status()
+
+@app.post("/api/voice/scribe/toggle")
+async def toggle_ghost_scribe(payload: dict = None):
+    from backend.voice.ghost_scribe import ghost_scribe
+    active = payload.get("active") if isinstance(payload, dict) and "active" in payload else (not ghost_scribe.active)
+    if active:
+        return ghost_scribe.start()
+    return ghost_scribe.stop(clear_on_stop=bool((payload or {}).get("clear", False)))
+
+@app.post("/api/voice/scribe/summarize")
+async def summarize_ghost_scribe():
+    from backend.voice.ghost_scribe import ghost_scribe
+    return await ghost_scribe.summarize_recent(provider_manager=provider_manager)
+
+@app.post("/api/voice/scribe/clear")
+async def clear_ghost_scribe():
+    from backend.voice.ghost_scribe import ghost_scribe
+    return ghost_scribe.clear()
+
+@app.get("/api/providers/ollama/status")
+async def get_ollama_provider_status():
+    return await provider_manager.get_ollama_status()
 
 @app.get("/api/system/media/current")
 async def get_current_system_media():

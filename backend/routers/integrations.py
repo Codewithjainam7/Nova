@@ -26,8 +26,11 @@ async def get_integrations():
     """Returns the status of all supported integrations."""
     result = []
     for key, meta in API_REGISTRY.items():
-        auth = api_manager.authenticate(key)
-        connected = auth is not None
+        try:
+            auth = api_manager.authenticate(key)
+        except Exception:
+            auth = None
+        connected = (meta.auth_method == AuthMethod.NONE) or (auth is not None)
 
         token_expiry = None
         # Could parse DB explicitly for expiry if needed, but for UI representation:
@@ -78,8 +81,11 @@ async def test_integration(service_id: str):
     if not meta:
         raise HTTPException(status_code=404, detail="Service not found")
 
-    auth = api_manager.authenticate(service_id)
-    if not auth:
+    try:
+        auth = api_manager.authenticate(service_id)
+    except Exception:
+        auth = None
+    if meta.auth_method != AuthMethod.NONE and not auth:
         return {"status": "fail", "message": "Not authenticated"}
 
     # In a full implementation, we'd dynamically import the provider and call verify.
@@ -91,7 +97,11 @@ async def test_integration(service_id: str):
 async def test_all_integrations():
     """Runs test_connection on all connected services."""
     results = {}
-    for key in API_REGISTRY:
-        if api_manager.authenticate(key):
+    for key, meta in API_REGISTRY.items():
+        try:
+            auth = api_manager.authenticate(key)
+        except Exception:
+            auth = None
+        if meta.auth_method == AuthMethod.NONE or auth:
             results[key] = "pass"
     return {"status": "success", "results": results}

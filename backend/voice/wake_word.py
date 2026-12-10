@@ -61,11 +61,13 @@ class WakeWordService:
         self,
         on_wake_detected: Optional[Callable[[str, str, str], None]] = None,
         on_listening_state: Optional[Callable[[str], None]] = None,
-        on_directive_ready: Optional[Callable[[str], None]] = None
+        on_directive_ready: Optional[Callable[[str], None]] = None,
+        on_barge_in: Optional[Callable[[], None]] = None,
     ):
         self.on_wake_detected = on_wake_detected
         self.on_listening_state = on_listening_state
         self.on_directive_ready = on_directive_ready
+        self.on_barge_in = on_barge_in
 
         self.recognizer = sr.Recognizer()
         self.recognizer.dynamic_energy_threshold = True
@@ -77,12 +79,41 @@ class WakeWordService:
         self._thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         self.is_running = False
-        self.is_speaking = False  # Suppress listening while ADA speaks
+        self.is_speaking = False  # Enables elevated-threshold barge-in check during TTS
         self.groq_api_key = os.getenv("GROQ_API_KEY", "")
+        self.false_trigger_count = 0
+        self.wake_trigger_count = 0
+        self._oww_model = self._init_openwakeword()
 
         # Sound directory paths
         base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         self.wake_sound_dir = os.path.join(base_dir, "backend", "voice", "wake_responses")
+
+    @staticmethod
+    def _init_openwakeword():
+        """Initializes local ONNX openWakeWord model when installed and models exist."""
+        try:
+            from openwakeword.model import Model
+            return Model()
+        except Exception:
+            return None
+
+    def _check_local_openwakeword(self, raw_pcm_16k: bytes, threshold: float = 0.55) -> bool:
+        """Evaluates local ONNX openWakeWord confidence across 1280-sample frames when available."""
+        if not self._oww_model or not raw_pcm_16k:
+            return False
+        try:
+            import numpy as np
+            pcm_arr = np.frombuffer(raw_pcm_16k, dtype=np.int16)
+            step = 1280
+            for idx in range(0, len(pcm_arr) - step + 1, step):
+                chunk = pcm_arr[idx : idx + step]
+                preds = self._oww_model.predict(chunk)
+                if any(float(score) >= threshold for score in preds.values()):
+                    return True
+        except Exception:
+            return False
+        return False
 
     def play_oral_acknowledgement(self) -> str:
         """Plays a pre-rendered Sonia HD verbal greeting ('Yes, Boss?' / 'Yeah, Boss?')."""
@@ -163,17 +194,12 @@ class WakeWordService:
             return
 
         while not self._stop_event.is_set():
-            # If ADA is speaking, sleep briefly to avoid listening to own TTS output
-            if self.is_speaking:
-                time.sleep(0.15)
-                continue
-
             try:
                 with self.microphone as source:
                     audio = self.recognizer.listen(
                         source,
-                        timeout=1.0,
-                        phrase_time_limit=8.0
+                        timeout=0.8 if self.is_speaking else 1.0,
+                        phrase_time_limit=2.5 if self.is_speaking else 8.0,
                     )
             except sr.WaitTimeoutError:
                 continue
@@ -182,28 +208,46 @@ class WakeWordService:
                 time.sleep(0.1)
                 continue
 
+            # Energy gate + optional barge-in threshold when ADA is speaking
+            raw_16k = audio.get_raw_data(convert_rate=16000, convert_width=2)
+            rms_val = calculate_rms(raw_16k)
             if self.is_speaking:
-                continue
+                if rms_val < max(650.0, float(getattr(self.recognizer, "energy_threshold", 350)) * 1.8):
+                    continue
 
-            # Transcribe phrase
+            # Optional fast local ONNX pre-check (if openWakeWord is loaded)
+            oww_hit = self._check_local_openwakeword(raw_16k)
+
+            # Transcribe phrase (always extract tail directive if spoken in one breath)
             transcript = self._transcribe_audio(audio)
-            if not transcript:
+            if not transcript and not oww_hit:
                 continue
 
-            app_logger.info(f"[WakeWord] Heard speech: '{transcript}'")
-
-            # Check for "Hey ADA" or "ADA"
-            match = WAKE_REGEX.search(transcript)
-            if match:
-                wake_phrase = match.group(0).strip()
-                directive = transcript[match.end():].strip().lstrip(",.-: ")
+            match = WAKE_REGEX.search(transcript) if transcript else None
+            if match or oww_hit:
+                self.wake_trigger_count += 1
+                wake_phrase = match.group(0).strip() if match else "Hey ADA"
+                directive = transcript[match.end():].strip().lstrip(",.-: ") if match else ""
+                if self.is_speaking:
+                    app_logger.info("[WakeWord] Barge-in wake word detected while ADA speaking!")
+                    self.is_speaking = False
+                    try:
+                        winsound.PlaySound(None, 0)
+                    except Exception:
+                        pass
+                    if self.on_barge_in:
+                        try:
+                            self.on_barge_in()
+                        except Exception:
+                            pass
                 app_logger.info(f"[WakeWord] *** WAKE WORD DETECTED: '{wake_phrase}' | Tail Directive: '{directive}' ***")
 
-                # Filter directive: If it's in hallucination black list or empty, ignore tail
                 if directive.lower().rstrip(".!?,") in HALLUCINATION_BLACK_LIST:
                     directive = ""
 
                 self._respond_and_listen_for_directive(wake_phrase, direct_command=directive)
+            elif transcript:
+                self.false_trigger_count += 1
 
         app_logger.info("[WakeWord] Background microphone listener thread stopped.")
 
@@ -315,5 +359,8 @@ class WakeWordService:
         return {
             "running": self.is_running,
             "speaking": self.is_speaking,
-            "energy_threshold": getattr(self.recognizer, "energy_threshold", 0)
+            "engine": "openwakeword+whisper" if self._oww_model else "rms+whisper",
+            "energy_threshold": getattr(self.recognizer, "energy_threshold", 0),
+            "wake_triggers": self.wake_trigger_count,
+            "non_wake_speech_filtered": self.false_trigger_count,
         }

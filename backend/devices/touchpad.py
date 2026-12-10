@@ -111,6 +111,10 @@ def execute_gesture(name: str):
 
 @router.websocket("/ws/touchpad")
 async def touchpad_ws(websocket: WebSocket):
+    from backend.core.auth import remote_auth
+    if not remote_auth.is_request_authenticated(websocket):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     try:
         while True:
