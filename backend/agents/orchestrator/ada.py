@@ -24,6 +24,7 @@ from backend.agents.coordination.shared_context import SharedMissionStore
 from backend.agents.personas import ADA_PERSONA
 from backend.agents.specialists.leon import LEONSpecialist
 from backend.agents.specialists.wesker import WESKERSpecialist
+from backend.autonomous.antigravity_adapter import AntigravityAdapter
 from backend.core.logger import app_logger
 
 
@@ -39,6 +40,7 @@ class ADAOrchestrator:
         mission_store: Optional[SharedMissionStore] = None,
         leon: Optional[LEONSpecialist] = None,
         wesker: Optional[WESKERSpecialist] = None,
+        antigravity_adapter: Optional[AntigravityAdapter] = None,
     ):
         self.registry = registry or ThreeAgentRegistry()
         self.mission_store = mission_store or SharedMissionStore()
@@ -48,8 +50,16 @@ class ADAOrchestrator:
         )
         self.leon = leon or LEONSpecialist()
         self.wesker = wesker or WESKERSpecialist()
+        self._antigravity = antigravity_adapter
         self.coordinator.register_specialist(AgentId.LEON.value, self.leon)
         self.coordinator.register_specialist(AgentId.WESKER.value, self.wesker)
+
+    def get_antigravity_adapter(self) -> AntigravityAdapter:
+        if self._antigravity is None:
+            self._antigravity = AntigravityAdapter(mission_store=self.mission_store)
+        elif self._antigravity.mission_store is None:
+            self._antigravity.mission_store = self.mission_store
+        return self._antigravity
 
     def create_mission(
         self,
@@ -366,6 +376,155 @@ class ADAOrchestrator:
         self.mission_store.save(mission)
         return mission
 
+    async def run_coding_mission(
+        self,
+        objective: str = "",
+        repository: Optional[str] = None,
+        prompt: Optional[str] = None,
+        mission_id: Optional[str] = None,
+        branch_name: Optional[str] = None,
+        worktrees_root: Optional[str] = None,
+        acceptance_criteria: Optional[List[str]] = None,
+        test_commands: Optional[List[str]] = None,
+        build_commands: Optional[List[str]] = None,
+        expected_files: Optional[List[str]] = None,
+        authorize_commit: bool = True,
+        authorize_push: bool = False,
+        force_push: bool = False,
+        remote: bool = False,
+        max_retries: int = 1,
+        require_leon_review: bool = False,
+    ) -> MissionRecord:
+        """Executes an Antigravity coding mission in an isolated git worktree with independent checks."""
+        if mission_id:
+            mission = self.mission_store.load(mission_id)
+            if not mission:
+                raise KeyError(f"Mission '{mission_id}' not found.")
+        else:
+            mission = self.create_mission(
+                objective=objective or "Antigravity autonomous coding mission",
+                scope="repository",
+                acceptance_criteria=acceptance_criteria or ["Code verification checks pass cleanly."],
+                constraints=["Isolated branch/worktree", "Preserve uncommitted user changes", "Local execution only"],
+                workspace=repository or os.getcwd(),
+            )
+
+        if mission.status in (MissionStatus.PAUSED, MissionStatus.CANCELLED):
+            return mission
+
+        coding_cfg = {
+            "kind": "antigravity_coding",
+            "repository": repository or mission.workspace,
+            "prompt": prompt or objective or mission.objective,
+            "branch_name": branch_name,
+            "worktrees_root": worktrees_root,
+            "test_commands": list(test_commands or []),
+            "build_commands": list(build_commands or []),
+            "expected_files": list(expected_files or []),
+            "authorize_commit": authorize_commit,
+            "authorize_push": authorize_push,
+            "force_push": force_push,
+            "remote": remote,
+            "max_retries": max_retries,
+            "require_leon_review": require_leon_review,
+        }
+        self.mission_store.add_checkpoint(
+            mission,
+            status=MissionStatus.PLANNING,
+            actor="ada",
+            note="Prepared isolated Antigravity coding mission plan.",
+            data={"coding_config": coding_cfg},
+        )
+        self.mission_store.add_checkpoint(
+            mission,
+            status=MissionStatus.RUNNING,
+            actor="ada",
+            note="Delegating coding execution to local Antigravity adapter.",
+        )
+
+        adapter = self.get_antigravity_adapter()
+        ag_result = await adapter.execute_coding_mission(
+            mission=mission,
+            repo_path=coding_cfg["repository"],
+            prompt=coding_cfg["prompt"],
+            branch_name=branch_name,
+            worktrees_root=worktrees_root,
+            test_commands=test_commands,
+            build_commands=build_commands,
+            expected_files=expected_files,
+            authorize_commit=authorize_commit,
+            authorize_push=authorize_push,
+            force_push=force_push,
+            remote=remote,
+            max_retries=max_retries,
+        )
+        mission = self.mission_store.load(mission.mission_id) or mission
+        self.mission_store.record_specialist_report(mission, ag_result)
+
+        if ag_result.status in (MissionStatus.PAUSED.value, MissionStatus.CANCELLED.value):
+            mission.status = MissionStatus(ag_result.status)
+            mission.final_report = MissionReportBuilder.build_final_report(mission)
+            self.mission_store.save(mission)
+            return mission
+
+        if ag_result.status != MissionStatus.COMPLETED.value or not ag_result.verification.passed:
+            mission.error = ag_result.summary
+            target_st = MissionStatus.BLOCKED if ag_result.status == MissionStatus.BLOCKED.value else MissionStatus.FAILED
+            self.mission_store.add_checkpoint(
+                mission,
+                status=target_st,
+                actor="ada",
+                note=ag_result.summary,
+            )
+            mission.final_report = MissionReportBuilder.build_final_report(mission)
+            self.mission_store.save(mission)
+            return mission
+
+        if require_leon_review:
+            wt_dir = None
+            for f in ag_result.findings:
+                if isinstance(f, dict) and f.get("worktree_path"):
+                    wt_dir = str(f["worktree_path"])
+                    break
+            rev_task = DelegationTask(
+                mission_id=mission.mission_id,
+                title="Review coding mission worktree",
+                description="Inspect isolated worktree files and verify changes cleanly.",
+                target_agent=AgentId.LEON,
+                intent="project_tracking",
+                required_tools=[ToolScope.PROJECT_TRACKING],
+                inputs={"workspace": wt_dir or coding_cfg["repository"]},
+            )
+            await self.coordinator.dispatch_task(mission, rev_task, sender="ada")
+            mission = self.mission_store.load(mission.mission_id) or mission
+
+        self.mission_store.add_checkpoint(
+            mission,
+            status=MissionStatus.VERIFYING,
+            actor="ada",
+            note="Verifying Antigravity diff, test, build, and acceptance evidence.",
+        )
+        ver_check = MissionReportBuilder.verify_acceptance_criteria(mission)
+        if ver_check["passed"]:
+            self.mission_store.add_checkpoint(
+                mission,
+                status=MissionStatus.COMPLETED,
+                actor="ada",
+                note=f"Coding mission independently verified ({ver_check['evidence_count']} evidence record(s)).",
+            )
+        else:
+            mission.error = "Coding mission verification gate failed."
+            self.mission_store.add_checkpoint(
+                mission,
+                status=MissionStatus.BLOCKED,
+                actor="ada",
+                note=mission.error,
+            )
+
+        mission.final_report = MissionReportBuilder.build_final_report(mission)
+        self.mission_store.save(mission)
+        return mission
+
     def record_external_engine_intent(
         self,
         mission_id: str,
@@ -401,6 +560,26 @@ class ADAOrchestrator:
         resumed = self.mission_store.resume_mission(mission_id)
         if not resumed or resumed.status == MissionStatus.CANCELLED:
             return resumed
+        for cp in reversed(resumed.checkpoints):
+            cfg = (cp.data or {}).get("coding_config")
+            if cfg and cfg.get("kind") == "antigravity_coding":
+                return await self.run_coding_mission(
+                    mission_id=mission_id,
+                    objective=resumed.objective,
+                    repository=cfg.get("repository"),
+                    prompt=cfg.get("prompt"),
+                    branch_name=cfg.get("branch_name"),
+                    worktrees_root=cfg.get("worktrees_root"),
+                    test_commands=cfg.get("test_commands"),
+                    build_commands=cfg.get("build_commands"),
+                    expected_files=cfg.get("expected_files"),
+                    authorize_commit=bool(cfg.get("authorize_commit", True)),
+                    authorize_push=bool(cfg.get("authorize_push", False)),
+                    force_push=bool(cfg.get("force_push", False)),
+                    remote=bool(cfg.get("remote", False)),
+                    max_retries=int(cfg.get("max_retries", 1)),
+                    require_leon_review=bool(cfg.get("require_leon_review", False)),
+                )
         return await self.run_mission(mission_id)
 
     async def resolve_approval(
