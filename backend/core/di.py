@@ -87,6 +87,23 @@ def bootstrap_di():
     di_container.register_singleton(ContextEngine, ContextEngine())
     di_container.register_singleton(VerificationManager, verification_manager)
 
+    # Register Three-Agent Orchestration Foundation (ADA, LEON, WESKER)
+    try:
+        from backend.agents.coordination import ThreeAgentRegistry, SharedMissionStore
+        from backend.agents.orchestrator import ADAOrchestrator
+
+        agent_registry = ThreeAgentRegistry()
+        mission_store = SharedMissionStore()
+        ada_orchestrator = ADAOrchestrator(
+            registry=agent_registry,
+            mission_store=mission_store,
+        )
+        di_container.register_singleton(ThreeAgentRegistry, agent_registry)
+        di_container.register_singleton(SharedMissionStore, mission_store)
+        di_container.register_singleton(ADAOrchestrator, ada_orchestrator)
+    except Exception as ae:
+        app_logger.warning(f"Three-agent foundation bootstrap warning: {ae}")
+
     # Local-only hardware/desktop/audio engines (skipped cleanly in cloud mode)
     if not is_cloud_mode():
         for mod_path, cls_name in [
