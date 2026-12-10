@@ -44,7 +44,7 @@ let isQuitting = false;
 let backendProcess = null;
 let lastIslandToggle = 0;
 let islandUserCenterX = null;
-let islandUserY = 4;
+let islandUserY = 0;
 let isIslandPinned = false;
 
 const FRONTEND_URL = process.env.VITE_DEV_SERVER_URL || 'http://127.0.0.1:5173';
@@ -244,10 +244,10 @@ function createMainWindow() {
 function createIslandWindow() {
   const primaryDisplay = screen.getPrimaryDisplay();
   const { width: screenWidth } = primaryDisplay.workAreaSize;
-  const islandWidth = 480;
-  const islandHeight = 112;
+  const islandWidth = 500;
+  const islandHeight = 120;
   const islandX = Math.round((screenWidth - islandWidth) / 2);
-  const islandY = 4;
+  const islandY = 0;
 
   islandWindow = new BrowserWindow({
     width: islandWidth,
@@ -563,9 +563,9 @@ ipcMain.on('island-reset-position', () => {
     const screenWidth = primaryDisplay.workAreaSize.width;
     const currentBounds = islandWindow.getBounds();
     islandUserCenterX = Math.round(screenWidth / 2);
-    islandUserY = 4;
+    islandUserY = 0;
     const targetX = Math.round(islandUserCenterX - (currentBounds.width / 2));
-    islandWindow.setPosition(targetX, 4);
+    islandWindow.setPosition(targetX, 0);
   }
 });
 
@@ -580,18 +580,18 @@ ipcMain.on('island-expand', (_event, expanded, customHeight) => {
   }
 
   const centerX = islandUserCenterX !== null ? islandUserCenterX : Math.round(screenWidth / 2);
-  const currentY = islandUserY !== null ? islandUserY : 4;
+  const currentY = islandUserY !== null ? islandUserY : 0;
 
   if (expanded) {
-    const targetWidth = 604;
-    const targetHeight = (customHeight || 510) + 72;
+    const targetWidth = 616;
+    const targetHeight = (customHeight || 510) + 78;
     const targetX = Math.round(centerX - (targetWidth / 2));
     islandWindow.setBounds({ x: targetX, y: currentY, width: targetWidth, height: targetHeight });
   } else {
     collapseTimeout = setTimeout(() => {
       if (islandWindow && !islandWindow.isDestroyed()) {
-        const targetWidth = 480;
-        const targetHeight = 112;
+        const targetWidth = 500;
+        const targetHeight = 120;
         const targetX = Math.round(centerX - (targetWidth / 2));
         islandWindow.setBounds({ x: targetX, y: currentY, width: targetWidth, height: targetHeight });
         try {

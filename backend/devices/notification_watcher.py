@@ -8,25 +8,158 @@ from typing import Any, Dict, List, Optional
 
 from backend.core.logger import app_logger
 
+import time
+
 MESSAGING_PACKAGES: Dict[str, str] = {
     "com.whatsapp": "whatsapp",
     "com.whatsapp.w4b": "whatsapp",
     "org.telegram.messenger": "telegram",
+    "org.telegram.plus": "telegram",
+    "org.thunderdog.challegram": "telegram",
     "com.instagram.android": "instagram",
+    "com.instagram.lite": "instagram",
     "com.google.android.apps.messaging": "sms",
     "com.android.mms": "sms",
+    "com.miui.mms": "sms",
+    "com.samsung.android.messaging": "sms",
     "com.google.android.gm": "gmail",
+    "com.microsoft.office.outlook": "outlook",
+    "com.linkedin.android": "linkedin",
+    "com.twitter.android": "x",
+    "com.microsoft.teams": "teams",
+    "com.google.android.apps.meetings": "meet",
+    "us.zoom.videomeetings": "zoom",
+    "com.google.android.apps.dynamite": "google-chat",
+    "com.google.android.youtube": "youtube",
+    "com.google.android.calendar": "calendar",
+    "com.android.calendar": "calendar",
+    "com.xiaomi.calendar": "calendar",
+    "com.google.android.dialer": "phone",
+    "com.android.dialer": "phone",
+    "com.android.incallui": "phone",
+    "com.android.contacts": "phone",
+    "com.truecaller": "phone",
     "com.discord": "discord",
     "com.Slack": "slack",
     "com.snapchat.android": "snapchat",
     "com.facebook.orca": "messenger",
+    "com.facebook.katana": "facebook",
+    "org.thoughtcrime.securesms": "signal",
+    "com.reddit.frontpage": "reddit",
+    "in.amazon.mShop.android.shopping": "amazon",
+    "com.amazon.mShop.android.shopping": "amazon",
+    "com.flipkart.android": "flipkart",
+    "com.application.zomato": "zomato",
+    "in.swiggy.android": "swiggy",
+    "com.phonepe.app": "phonepe",
+    "com.google.android.apps.nbu.paisa.user": "gpay",
+    "net.one97.paytm": "paytm",
 }
+
+_SYSTEM_IGNORED_PACKAGES = {
+    "android",
+    "com.android.systemui",
+    "com.android.settings",
+    "com.android.vending",
+    "com.android.providers.downloads",
+    "com.android.providers.downloads.ui",
+    "com.android.bluetooth",
+    "com.android.nfc",
+    "com.android.shell",
+    "com.android.se",
+    "com.android.keychain",
+    "com.android.permissioncontroller",
+    "com.android.packageinstaller",
+    "com.google.android.gms",
+    "com.google.android.gsf",
+    "com.google.android.packageinstaller",
+    "com.google.android.permissioncontroller",
+    "com.google.android.providers.downloads",
+    "com.google.android.as",
+    "com.google.android.projection.gearhead",
+    "com.miui.securitycenter",
+    "com.miui.daemon",
+    "com.miui.powerkeeper",
+    "com.miui.analytics",
+    "com.miui.home",
+    "com.miui.systemAdSolution",
+    "com.xiaomi.xmsf",
+    "com.xiaomi.finddevice",
+    "com.xiaomi.mipicks",
+    "com.xiaomi.mi_connect_service",
+    "com.xiaomi.aicr",
+    "com.xiaomi.mirror",
+    "com.miui.notification",
+    "com.miui.phrase",
+    "com.microsoft.appmanager",
+}
+
+_SYSTEM_IGNORED_PREFIXES = (
+    "com.android.internal.",
+    "com.android.overlay.",
+    "com.google.android.overlay.",
+    "com.google.android.ext.",
+    "com.qualcomm.",
+    "com.qti.",
+    "com.mediatek.",
+)
+
+_GENERIC_PKG_TOKENS = {
+    "com", "org", "net", "io", "in", "co", "uk", "us", "de",
+    "app", "apps", "android", "mobile", "client", "official",
+    "lite", "pro", "beta", "free", "user", "frontpage", "application",
+    "google", "microsoft", "office", "xiaomi", "miui", "samsung",
+}
+
+
+def _infer_platform(pkg: str) -> str:
+    """Maps a known package or infers a clean app slug for any third-party Android app."""
+    if not pkg:
+        return ""
+    if pkg in MESSAGING_PACKAGES:
+        return MESSAGING_PACKAGES[pkg]
+    if pkg in _SYSTEM_IGNORED_PACKAGES or pkg.startswith(_SYSTEM_IGNORED_PREFIXES):
+        return ""
+    parts = [p for p in pkg.split(".") if p and p.lower() not in _GENERIC_PKG_TOKENS]
+    if parts:
+        return parts[0].lower()
+    fallback = pkg.split(".")[-1].lower()
+    return fallback if fallback else "android"
+
+
+def _is_ignored_system_or_ongoing(rec: Dict[str, str], platform: str) -> bool:
+    """Filters system daemons, silent ongoing services, media shade controls, and download progress bars."""
+    category = rec.get("category", "").lower()
+    if category in ("transport", "sys", "service", "progress"):
+        return True
+    flags_str = rec.get("flags", "").strip()
+    if flags_str:
+        flags_up = flags_str.upper()
+        if "GROUP_SUMMARY" in flags_up:
+            return True
+        if ("ONGOING_EVENT" in flags_up or "FOREGROUND_SERVICE" in flags_up) and category != "call" and platform != "phone":
+            return True
+        try:
+            flags_val = int(flags_str, 16) if flags_str.startswith("0x") else int(flags_str)
+        except ValueError:
+            flags_val = 0
+        # 0x200 = FLAG_GROUP_SUMMARY
+        if flags_val & 0x200:
+            return True
+        # 0x2 = FLAG_ONGOING_EVENT (keep live phone/call alerts, drop persistent services/players)
+        if (flags_val & 0x2) and category != "call" and platform != "phone":
+            return True
+    if rec.get("has_progress") == "true" and category != "call":
+        return True
+    return False
 
 _NOISE_TEXT_PATTERNS = (
     r"^checking for new messages",
     r"^backing up",
     r"^finished backup",
     r"^\d+\s+messages?\s+from\s+\d+\s+chats?",
+    r"^\d+\s+new\s+messages?$",
+    r"^\d+\s+messages?$",
     r"^whatsapp web is currently active",
     r"^linked devices",
     r"^tap for more",
@@ -44,19 +177,27 @@ def _unwrap_dumpsys_value(raw: str) -> str:
     val = (raw or "").strip()
     if not val or val.lower() in ("null", "none"):
         return ""
-    m = re.match(r"^(?:[A-Za-z0-9_.$]+)\s*\((.*)\)$", val)
+    m = re.match(r"^(?:[A-Za-z0-9_.$]+)\s*\((.*)\)$", val, re.DOTALL)
     if m:
-        val = m.group(1).strip()
+        return m.group(1).strip()
+    m_open = re.match(r"^(?:[A-Za-z0-9_.$]*String|CharSequence|Spanned)\s*\((.*)$", val, re.DOTALL | re.IGNORECASE)
+    if m_open:
+        inner = m_open.group(1).strip()
+        if inner.endswith(")"):
+            inner = inner[:-1].strip()
+        return inner
     return val
 
 
-def parse_notifications(dumpsys_output: str) -> List[Dict[str, str]]:
-    """Parses active messaging notifications from `adb shell dumpsys notification --noredact` output."""
+def parse_notifications(dumpsys_output: str, include_all_apps: bool = True) -> List[Dict[str, str]]:
+    """Parses active user-facing notifications from `adb shell dumpsys notification --noredact` output."""
     if not dumpsys_output:
         return []
 
     records: List[Dict[str, str]] = []
     cur: Optional[Dict[str, str]] = None
+    in_public = False
+    multiline_field: Optional[str] = None
 
     for line in dumpsys_output.splitlines():
         stripped = line.strip()
@@ -72,10 +213,18 @@ def parse_notifications(dumpsys_output: str) -> List[Dict[str, str]]:
                 "key": key_m.group(1) if key_m else "",
                 "title": "",
                 "text": "",
+                "big_text": "",
+                "sub_text": "",
+                "msg_fallback": "",
                 "conversation": "",
                 "is_group": "false",
                 "post_time": "",
+                "flags": "",
+                "category": "",
+                "has_progress": "false",
             }
+            in_public = False
+            multiline_field = None
             continue
 
         if cur is None:
@@ -85,18 +234,72 @@ def parse_notifications(dumpsys_output: str) -> List[Dict[str, str]]:
         if stripped.startswith(("mRankingUpdate", "NotificationListeners", "ZenModeHelper")):
             records.append(cur)
             cur = None
+            in_public = False
+            multiline_field = None
             continue
 
+        # Never let redacted lockscreen publicNotification block overwrite real extras
+        if stripped.startswith(("publicNotification=", "publicNotification:")):
+            in_public = True
+            multiline_field = None
+            continue
+        if in_public:
+            continue
+
+        # Append multiline String (...) continuations cleanly until next dumpsys key
+        if multiline_field:
+            if re.match(r"^(?:[A-Za-z_][A-Za-z0-9_.$-]*=|\}\s*$|\[\d+\]\s+Bundle\[)", stripped):
+                multiline_field = None
+            else:
+                chunk = stripped
+                closed = chunk.endswith(")")
+                if closed:
+                    chunk = chunk[:-1].strip()
+                if chunk:
+                    cur[multiline_field] = f"{cur[multiline_field]} {chunk}".strip()
+                if closed:
+                    multiline_field = None
+                continue
+
         if stripped.startswith("android.title="):
-            cur["title"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
+            raw_v = stripped.split("=", 1)[1]
+            cur["title"] = _unwrap_dumpsys_value(raw_v)
+            if re.match(r"^\s*(?:[A-Za-z0-9_.$]*String|CharSequence|Spanned)\s*\(", raw_v, re.IGNORECASE) and not raw_v.strip().endswith(")"):
+                multiline_field = "title"
         elif stripped.startswith("android.text="):
-            cur["text"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
+            raw_v = stripped.split("=", 1)[1]
+            cur["text"] = _unwrap_dumpsys_value(raw_v)
+            if re.match(r"^\s*(?:[A-Za-z0-9_.$]*String|CharSequence|Spanned)\s*\(", raw_v, re.IGNORECASE) and not raw_v.strip().endswith(")"):
+                multiline_field = "text"
+        elif stripped.startswith("android.bigText="):
+            raw_v = stripped.split("=", 1)[1]
+            cur["big_text"] = _unwrap_dumpsys_value(raw_v)
+            if re.match(r"^\s*(?:[A-Za-z0-9_.$]*String|CharSequence|Spanned)\s*\(", raw_v, re.IGNORECASE) and not raw_v.strip().endswith(")"):
+                multiline_field = "big_text"
+        elif stripped.startswith("android.subText="):
+            cur["sub_text"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
         elif stripped.startswith("android.conversationTitle="):
             cur["conversation"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
         elif stripped.startswith("android.isGroupConversation="):
             cur["is_group"] = _unwrap_dumpsys_value(stripped.split("=", 1)[1]).lower()
+        elif stripped.startswith("[") and "text=" in stripped and "Bundle[{" in stripped:
+            m_txt = re.search(r"\btext=(.*?)(?:,\s*(?:time|sender|sender_person|extras|uri|type)=|}\])", stripped)
+            if m_txt:
+                clean_m = _unwrap_dumpsys_value(m_txt.group(1))
+                if clean_m:
+                    cur["msg_fallback"] = clean_m
         elif stripped.startswith("postTime="):
             cur["post_time"] = stripped.split("=", 1)[1].strip()
+        elif stripped.startswith("flags="):
+            cur["flags"] = stripped.split("=", 1)[1].split()[0].strip()
+        elif stripped.startswith("category="):
+            cur["category"] = stripped.split("=", 1)[1].split()[0].strip()
+        elif stripped.startswith("android.progressMax="):
+            val = _unwrap_dumpsys_value(stripped.split("=", 1)[1])
+            if val.isdigit() and int(val) > 0:
+                cur["has_progress"] = "true"
+        elif stripped.startswith("android.progressIndeterminate=") and "true" in stripped.lower():
+            cur["has_progress"] = "true"
 
     if cur is not None:
         records.append(cur)
@@ -104,13 +307,19 @@ def parse_notifications(dumpsys_output: str) -> List[Dict[str, str]]:
     parsed: List[Dict[str, str]] = []
     for rec in records:
         pkg = rec["pkg"]
-        platform = MESSAGING_PACKAGES.get(pkg)
+        platform = _infer_platform(pkg) if include_all_apps else MESSAGING_PACKAGES.get(pkg, "")
         if not platform:
             continue
-        # Skip notification group headers/ranks
+        # Skip notification group headers/ranks & persistent background/system noise
         tag_low = rec["tag"].lower()
         if "summary" in tag_low or tag_low.startswith("ranker_group"):
             continue
+        if _is_ignored_system_or_ongoing(rec, platform):
+            continue
+        if not rec["text"]:
+            rec["text"] = rec.get("big_text") or rec.get("msg_fallback") or rec.get("sub_text") or ""
+        if not rec["title"] and rec["text"]:
+            rec["title"] = platform.replace("-", " ").title()
 
         title = rec["title"]
         conv = rec["conversation"]
@@ -128,6 +337,9 @@ def parse_notifications(dumpsys_output: str) -> List[Dict[str, str]]:
 
         sender = conv or title
         sender = re.sub(r"\s*\(\d+\s+messages?\)\s*$", "", sender, flags=re.IGNORECASE).strip()
+        # Strip Instagram / multi-account recipient tags like "soulCutu [itx.jainam_]" or "[itx.jainam_] soulCutu"
+        sender = re.sub(r"\s*\[[^\]\s]{1,40}\]\s*$", "", sender).strip()
+        sender = re.sub(r"^\s*\[[^\]\s]{1,40}\]\s*", "", sender).strip()
         if not sender:
             continue
 
@@ -149,13 +361,18 @@ class PhoneNotificationWatcher:
 
     def __init__(self, max_seen: int = 300):
         self.enabled: bool = os.getenv("ADA_ENABLE_NOTIFICATION_WATCHER", "1").strip().lower() not in ("0", "false", "no", "off")
+        self.include_all_apps: bool = os.getenv("ADA_NOTIFY_ALL_APPS", "1").strip().lower() not in ("0", "false", "no", "off")
         self._seeded: bool = False
         self._seen: "OrderedDict[str, float]" = OrderedDict()
         self._max_seen = max_seen
         self._task: Optional[asyncio.Task] = None
         self._running: bool = False
+        self._last_discover_ts: float = 0.0
+        self._discover_cooldown_sec: float = 30.0
         self.last_poll_count: int = 0
         self.total_forwarded: int = 0
+        self.last_active_sigs: set = set()
+        self.last_poll_valid: bool = False
 
     def _remember(self, sig: str):
         self._seen[sig] = 1.0
@@ -168,7 +385,12 @@ class PhoneNotificationWatcher:
         dm = DeviceManager()
         active = dm.get_connected_devices(auto_discover=False)
         if not active:
-            return ""
+            now = time.monotonic()
+            if now - self._last_discover_ts >= self._discover_cooldown_sec:
+                self._last_discover_ts = now
+                active = dm.get_connected_devices(auto_discover=True)
+            if not active:
+                return ""
         target = active[0]
         for args in (
             [dm.adb_path, "-s", target, "shell", "dumpsys", "notification", "--noredact"],
@@ -176,22 +398,32 @@ class PhoneNotificationWatcher:
         ):
             try:
                 res = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=8)
-                if res.returncode == 0 and res.stdout and "NotificationRecord(" in res.stdout:
+                if res.returncode == 0 and res.stdout and (
+                    "NotificationRecord(" in res.stdout or "Current Notification Manager state" in res.stdout
+                ):
                     return res.stdout
             except Exception:
                 continue
         return ""
 
-    def poll_once(self, dumpsys_raw: Optional[str] = None, seed_initial: Optional[bool] = None) -> List[Dict[str, str]]:
-        """Scans notifications once and returns only genuinely new incoming messages."""
+    def poll_once(
+        self,
+        dumpsys_raw: Optional[str] = None,
+        seed_initial: Optional[bool] = None,
+        force_existing: bool = False,
+    ) -> List[Dict[str, str]]:
+        """Scans notifications once and returns only genuinely new incoming messages (or all active if force_existing)."""
         raw = dumpsys_raw if dumpsys_raw is not None else self._fetch_dumpsys()
         if not raw:
+            self.last_poll_valid = False
             return []
 
-        items = parse_notifications(raw)
+        items = parse_notifications(raw, include_all_apps=self.include_all_apps)
         self.last_poll_count = len(items)
+        self.last_active_sigs = {it["signature"] for it in items}
+        self.last_poll_valid = ("NotificationRecord(" in raw or "Current Notification Manager state" in raw)
 
-        should_seed = (not self._seeded) if seed_initial is None else seed_initial
+        should_seed = False if force_existing else ((not self._seeded) if seed_initial is None else seed_initial)
         if should_seed:
             for it in items:
                 self._remember(it["signature"])
@@ -202,7 +434,7 @@ class PhoneNotificationWatcher:
         fresh: List[Dict[str, str]] = []
         for it in items:
             sig = it["signature"]
-            if sig in self._seen:
+            if not force_existing and sig in self._seen:
                 continue
             self._remember(sig)
             fresh.append(it)
@@ -251,6 +483,12 @@ class PhoneNotificationWatcher:
                             platform=item["platform"],
                             message=item["message"],
                             pkg=item.get("pkg", ""),
+                            source_sig=item.get("signature", ""),
+                            events_manager=events_manager,
+                        )
+                    if self.last_poll_valid and self._seeded:
+                        await messaging_hub.sync_active_signatures(
+                            self.last_active_sigs,
                             events_manager=events_manager,
                         )
                     sleep_for = await asyncio.to_thread(self._get_adaptive_interval, interval_seconds)

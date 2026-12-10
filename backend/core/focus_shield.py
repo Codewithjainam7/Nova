@@ -103,10 +103,19 @@ class FocusShieldManager:
         p = (proc_name or "").strip().lower()
         t = (title or "").strip().lower()
 
-        if p in KNOWN_GAME_PROCESSES or (is_fullscreen and p not in ("", "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "explorer.exe", "code.exe", "electron.exe")) or (is_fullscreen and gpu_util >= 75.0):
+        if p in KNOWN_GAME_PROCESSES or (is_fullscreen and gpu_util >= 75.0):
             return "gaming"
         if p in KNOWN_IDE_PROCESSES or any(k in t for k in ("visual studio code", "intellij", "pycharm", "android studio")):
             return "deep_work"
+        non_game_maximized = {
+            "", "chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe",
+            "explorer.exe", "electron.exe", "windowsterminal.exe", "powershell.exe",
+            "cmd.exe", "spotify.exe", "whatsapp.exe", "telegram.exe", "discord.exe",
+            "slack.exe", "notion.exe", "ms-teams.exe", "applicationframehost.exe",
+            "shellexperiencehost.exe", "searchhost.exe",
+        }
+        if is_fullscreen and p not in non_game_maximized:
+            return "gaming"
         return "normal"
 
     def evaluate_once(
@@ -199,11 +208,14 @@ class FocusShieldManager:
         if self.mode == "normal":
             return {"priority": "vip" if is_vip else "normal", "allow_island": True}
 
-        # During gaming or deep_work: keep VIP & urgent visible; queue promos & non-VIP chatter cleanly
+        # During gaming: keep VIP & urgent visible; queue promos & non-VIP chatter cleanly.
+        # During deep_work (IDE/coding): queue promo spam, allow normal minimized Island app icons through.
         if is_vip:
             return {"priority": "vip", "allow_island": True}
         if is_urgent and not is_promo:
             return {"priority": "urgent", "allow_island": True}
+        if self.mode == "deep_work" and not is_promo:
+            return {"priority": "normal", "allow_island": True}
 
         item = {
             "sender": sender_clean,

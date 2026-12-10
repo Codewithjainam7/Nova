@@ -1078,6 +1078,242 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         mock_exec.assert_called_once()
         self.assertEqual(reply_res["dispatch_result"], "Sent cleanly")
 
+        # Verify individual dismiss and clear_all broadcast cleanly
+        inc2 = await hub.receive_message(sender="Mohit", platform="instagram", message="Check this!", pkg="com.instagram.android")
+        self.assertEqual(inc2.pkg, "com.instagram.android")
+        mock_ws = MagicMock()
+        mock_ws.broadcast = AsyncMock()
+        clear_res = await hub.dismiss_message(clear_all=True, events_manager=mock_ws)
+        self.assertEqual(clear_res["status"], "success")
+        self.assertIsNone(hub.active_message)
+        self.assertEqual(inc2.status, "dismissed")
+        mock_ws.broadcast.assert_awaited_once()
+
+        # Verify real MIUI/Android publicNotification lockscreen redaction + symbolic GROUP_SUMMARY + multiline String() + phone dismissal sync
+        poco_dump = (
+            "NotificationRecord(0x0a: pkg=com.whatsapp id=1 tag=null key=0|wa|1 flags=SHOW_LIGHTS|GROUP_SUMMARY)\n"
+            "  flags=SHOW_LIGHTS|GROUP_SUMMARY\n"
+            "  android.title=String (WhatsApp)\n"
+            "  android.text=String (3 new messages)\n"
+            "NotificationRecord(0x0b: pkg=com.whatsapp id=2 tag=chat_jagrat key=0|wa|2)\n"
+            "  flags=0\n"
+            "  extras={\n"
+            "    android.title=String (Jagrat)\n"
+            "    android.text=String (~JAGRAT)\n"
+            "  }\n"
+            "  publicNotification=\n"
+            "    android.title=String (WhatsApp)\n"
+            "    android.text=String (3 new messages)\n"
+            "NotificationRecord(0x0c: pkg=com.instagram.android id=3 tag=direct key=0|ig|3)\n"
+            "  flags=SHOW_LIGHTS|AUTO_CANCEL\n"
+            "  android.title=String (Jainam Jain [itx.jainam_])\n"
+            "  android.text=String (Jai jinendra means basic greetings in our culture\n"
+            "Hope you are doing well!)\n"
+            "  androidx.core.app.extra.COMPAT_TEMPLATE=String (MessagingStyle)\n"
+            "NotificationRecord(0x0d: pkg=com.microsoft.appmanager id=4 tag=null key=0|ms|4)\n"
+            "  flags=ONGOING_EVENT|NO_CLEAR|FOREGROUND_SERVICE\n"
+            "  android.title=String (Your devices are connected.)\n"
+            "  android.text=String (Connected to Jainam.)\n"
+        )
+        poco_items = parse_notifications(poco_dump)
+        self.assertEqual(len(poco_items), 2)
+        self.assertEqual((poco_items[0]["sender"], poco_items[0]["message"]), ("Jagrat", "~JAGRAT"))
+        self.assertEqual(poco_items[1]["sender"], "Jainam Jain")
+        self.assertFalse(poco_items[1]["message"].startswith("String ("))
+        self.assertIn("Jai jinendra", poco_items[1]["message"])
+
+        # Phone removal auto-syncs dismissal without touching simulated alerts
+        w2 = PhoneNotificationWatcher()
+        w2.poll_once(dumpsys_raw=poco_dump, seed_initial=False)
+        hub2 = MessagingHub()
+        phone_msg = await hub2.receive_message(
+            sender=poco_items[0]["sender"],
+            platform=poco_items[0]["platform"],
+            message=poco_items[0]["message"],
+            pkg=poco_items[0]["pkg"],
+            source_sig=poco_items[0]["signature"],
+        )
+        sim_msg = await hub2.receive_message(sender="Sim", platform="whatsapp", message="Test")
+        # Now simulate user swiping away Jagrat notification on phone (only empty Notification Manager remains)
+        w2.poll_once(dumpsys_raw="Current Notification Manager state:\n", seed_initial=False)
+        mock_ws2 = MagicMock()
+        mock_ws2.broadcast = AsyncMock()
+        dismissed_ids = await hub2.sync_active_signatures(w2.last_active_sigs, events_manager=mock_ws2)
+        self.assertEqual(dismissed_ids, [phone_msg.id])
+        self.assertEqual(phone_msg.status, "dismissed")
+        self.assertEqual(sim_msg.status, "pending")
+        mock_ws2.broadcast.assert_awaited_once()
+        # force_existing=True re-emits active phone alerts even after _seen tracked them
+        w2.poll_once(dumpsys_raw=poco_dump, seed_initial=True)
+        self.assertEqual(w2.poll_once(dumpsys_raw=poco_dump), [])
+        self.assertEqual(len(w2.poll_once(dumpsys_raw=poco_dump, force_existing=True)), 2)
+
+        # Multi-account Instagram bracketed handles ([itx.jainam_]) must be stripped everywhere
+        ig_multi_dump = (
+            "NotificationRecord(0x0e: pkg=com.instagram.android id=31 tag=direct key=0|ig|31)\n"
+            "  flags=SHOW_LIGHTS|AUTO_CANCEL\n"
+            "  android.title=String (soulCutu [itx.jainam_])\n"
+            "  android.text=String (Sent you a reel)\n"
+            "NotificationRecord(0x0f: pkg=com.instagram.android id=32 tag=direct key=0|ig|32)\n"
+            "  flags=SHOW_LIGHTS|AUTO_CANCEL\n"
+            "  android.title=String ([itx.jainam_] deviiii♥️)\n"
+            "  android.text=String (Hey!)\n"
+        )
+        ig_multi_items = parse_notifications(ig_multi_dump)
+        self.assertEqual([item["sender"] for item in ig_multi_items], ["soulCutu", "deviiii♥️"])
+
+    def test_device_manager_multi_account_handle_strip_and_return_home_lock(self):
+        dm = DeviceManager()
+        target = "192.168.0.104:33429"
+
+        # 1. resolve_contact_details strips multi-account [handle] before Instagram/WhatsApp lookup
+        resolved = dm.resolve_contact_details("soulCutu [itx.jainam_]", "instagram")
+        self.assertEqual(resolved["search_query"], "soulCutu")
+
+        resolved_leading = dm.resolve_contact_details("[itx.jainam_] deviiii♥️", "instagram")
+        self.assertNotIn("itx.jainam_", resolved_leading["search_query"])
+
+        # 2. _return_home_and_lock returns to Home (keyevent 3) and locks screen (keyevent 223)
+        with patch("subprocess.run") as mock_sub, patch("time.sleep"):
+            mock_sub.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            dm.is_locked = MagicMock(side_effect=[False, True])
+            dm._return_home_and_lock(target)
+            cmds = [c.args[0] for c in mock_sub.call_args_list]
+            self.assertTrue(any(cmd[-3:] == ["input", "keyevent", "3"] for cmd in cmds))
+            self.assertTrue(any(cmd[-3:] == ["input", "keyevent", "223"] for cmd in cmds))
+            self.assertFalse(any(cmd[-3:] == ["input", "keyevent", "26"] for cmd in cmds))
+
+        # Falls back to power keyevent 26 if keyevent 223 leaves screen unlocked
+        with patch("subprocess.run") as mock_sub, patch("time.sleep"):
+            mock_sub.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            dm.is_locked = MagicMock(side_effect=[False, False, True])
+            dm._return_home_and_lock(target)
+            cmds = [c.args[0] for c in mock_sub.call_args_list]
+            self.assertTrue(any(cmd[-3:] == ["input", "keyevent", "223"] for cmd in cmds))
+            self.assertTrue(any(cmd[-3:] == ["input", "keyevent", "26"] for cmd in cmds))
+
+        # 3. execute_action("send_message", ...) strips [handle] and calls _return_home_and_lock on completion
+        thread_xml = ET.fromstring(
+            "<hierarchy>"
+            '<node class="android.widget.EditText" resource-id="com.instagram.android:id/row_thread_composer_edittext" '
+            'text="Message..." bounds="[120,2100][840,2240]" />'
+            '<node class="android.widget.TextView" resource-id="com.instagram.android:id/row_thread_composer_send_button_icon" '
+            'content-desc="Send" text="Send" bounds="[880,2100][1040,2240]" />'
+            "</hierarchy>"
+        )
+        with patch("subprocess.run") as mock_sub, patch("time.sleep"):
+            mock_sub.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            dm.get_connected_devices = MagicMock(return_value=[target])
+            dm.connect = MagicMock(return_value=True)
+            dm.unlock_device = MagicMock(return_value=True)
+            dm.ensure_foreground_app = MagicMock(return_value=True)
+            dm._open_instagram_chat = MagicMock(return_value=True)
+            dm.dump_ui = MagicMock(return_value=thread_xml)
+            dm.hide_keyboard_if_shown = MagicMock()
+            dm._return_home_and_lock = MagicMock()
+
+            res = dm.execute_action("send_message", "soulCutu [itx.jainam_]", message="Hi!", app="instagram")
+            self.assertIn("Successfully sent Instagram message to soulCutu", res)
+            self.assertNotIn("[itx.jainam_]", res)
+            dm._open_instagram_chat.assert_called_once()
+            passed_contact = dm._open_instagram_chat.call_args.args[1]
+            self.assertEqual(passed_contact, "soulCutu")
+            dm._return_home_and_lock.assert_called_once_with(target)
+
+        # 4. execute_action("send_message", ...) still calls _return_home_and_lock in finally: even if navigation fails
+        with patch("subprocess.run") as mock_sub, patch("time.sleep"):
+            mock_sub.return_value = MagicMock(returncode=0, stdout="", stderr="")
+            dm.get_connected_devices = MagicMock(return_value=[target])
+            dm.connect = MagicMock(return_value=True)
+            dm.unlock_device = MagicMock(return_value=True)
+            dm.ensure_foreground_app = MagicMock(return_value=False)
+            dm._open_instagram_chat = MagicMock(return_value=False)
+            dm._return_home_and_lock = MagicMock()
+
+            dm.execute_action("send_message", "soulCutu [itx.jainam_]", message="Hi!", app="instagram")
+            dm._return_home_and_lock.assert_called_once_with(target)
+
+        # 5. Read-only intents like getstatus / get_battery do NOT lock the phone
+        with patch("subprocess.run") as mock_sub:
+            mock_sub.return_value = MagicMock(stdout="level: 85\n", stderr="", returncode=0)
+            dm.get_connected_devices = MagicMock(return_value=[target])
+            dm.connect = MagicMock(return_value=True)
+            dm._return_home_and_lock = MagicMock()
+            batt_res = dm.execute_action("get_battery", "battery")
+            self.assertIn("85%", batt_res)
+            dm._return_home_and_lock.assert_not_called()
+
+    def test_notification_watcher_all_apps_bigtext_and_noise_filtering(self):
+        from backend.devices.notification_watcher import PhoneNotificationWatcher, parse_notifications
+
+        dumpsys = (
+            "NotificationRecord(0x10: pkg=com.linkedin.android id=21 tag=null key=0|li|21)\n"
+            "  flags=0x10\n"
+            "  android.title=String (Rohan sent you a connection request)\n"
+            "  android.bigText=String (I would love to connect regarding the AI role)\n"
+            "NotificationRecord(0x11: pkg=com.microsoft.office.outlook id=22 tag=null key=0|out|22)\n"
+            "  android.title=String (Prof. Sharma)\n"
+            "  android.text=String (Presentation moved to 10 AM)\n"
+            "NotificationRecord(0x12: pkg=com.twitter.android id=23 tag=null key=0|tw|23)\n"
+            "  android.title=String (Trending)\n"
+            "  android.text=String (Open source LLM release notes)\n"
+            "NotificationRecord(0x13: pkg=com.miui.mms id=24 tag=null key=0|miui|24)\n"
+            "  android.title=String (+91 98200 11223)\n"
+            "  android.text=String (Parcel arrived at gate)\n"
+            "NotificationRecord(0x14: pkg=com.google.android.dialer id=25 tag=null key=0|call|25)\n"
+            "  flags=0x2\n"
+            "  category=call\n"
+            "  android.title=String (Incoming call)\n"
+            "  android.text=String (Mom)\n"
+            "NotificationRecord(0x15: pkg=com.notion.id id=26 tag=null key=0|notion|26)\n"
+            "  android.title=String (Sprint Board)\n"
+            "  android.text=String (Devisri mentioned you in Task #4)\n"
+            "NotificationRecord(0x16: pkg=com.spotify.music id=27 tag=media key=0|sp|27)\n"
+            "  flags=0x2\n"
+            "  category=transport\n"
+            "  android.title=String (Faded)\n"
+            "  android.text=String (Alan Walker)\n"
+            "NotificationRecord(0x17: pkg=com.android.systemui id=28 tag=null key=0|sys|28)\n"
+            "  flags=0x2\n"
+            "  android.title=String (Charging this device via USB)\n"
+            "  android.text=String (Tap for more options)\n"
+            "NotificationRecord(0x18: pkg=com.whatsapp id=29 tag=backup key=0|wa|29)\n"
+            "  android.progressMax=100\n"
+            "  android.title=String (Chat backup)\n"
+            "  android.text=String (Uploading 42%)\n"
+        )
+        items = parse_notifications(dumpsys)
+        platforms = [(i["platform"], i["sender"], i["message"], i["pkg"]) for i in items]
+        self.assertEqual(len(items), 6)
+        self.assertEqual(platforms[0], ("linkedin", "Rohan sent you a connection request", "I would love to connect regarding the AI role", "com.linkedin.android"))
+        self.assertEqual(platforms[1][0], "outlook")
+        self.assertEqual(platforms[2][0], "x")
+        self.assertEqual(platforms[3][0], "sms")
+        self.assertEqual(platforms[4][0], "phone")
+        self.assertEqual(platforms[5], ("notion", "Sprint Board", "Devisri mentioned you in Task #4", "com.notion.id"))
+
+        # Legacy strict mode still restricts to MESSAGING_PACKAGES if requested
+        strict_items = parse_notifications(dumpsys, include_all_apps=False)
+        self.assertTrue(all(i["pkg"] != "com.notion.id" for i in strict_items))
+
+        # Verify _fetch_dumpsys triggers throttled auto_discover=True when offline
+        watcher = PhoneNotificationWatcher()
+        with patch("backend.devices.core.DeviceManager") as mock_dm_cls:
+            mock_dm = mock_dm_cls.return_value
+            mock_dm.get_connected_devices.return_value = []
+            self.assertEqual(watcher._fetch_dumpsys(), "")
+            self.assertEqual(
+                [c.kwargs.get("auto_discover") for c in mock_dm.get_connected_devices.call_args_list],
+                [False, True],
+            )
+            # Immediate second call respects cooldown and does not spam auto_discover
+            mock_dm.get_connected_devices.reset_mock()
+            self.assertEqual(watcher._fetch_dumpsys(), "")
+            self.assertEqual(
+                [c.kwargs.get("auto_discover") for c in mock_dm.get_connected_devices.call_args_list],
+                [False],
+            )
+
     async def test_semantic_memory_embedder_consolidator_and_api_routes(self):
         from backend.memory.chroma_store import ChromaVectorStore
         from backend.memory.consolidator import MemoryConsolidator, MemorySummarizer
@@ -1483,6 +1719,12 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(changed_ide)
         self.assertEqual(mode_ide, "deep_work")
 
+        _, mode_agy = fs.evaluate_once(proc_name="antigravity.exe", title="NOVA_AI - Antigravity", is_fullscreen=True, gpu_util=12.0)
+        self.assertEqual(mode_agy, "deep_work")
+        self.assertTrue(fs.classify_notification("Rohan", "linkedin", "New connection request")["allow_island"])
+        self.assertFalse(fs.classify_notification("ShopBot", "linkedin", "50% off promo expires today")["allow_island"])
+        fs.drain_queued_notifications()
+
         # 2. Adaptive phone polling backs off when phone display is asleep
         nw = PhoneNotificationWatcher()
         fake_proc = MagicMock(returncode=0, stdout="mWakefulness=Asleep\nDisplay Power: state=OFF\n")
@@ -1494,6 +1736,12 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
         # 3. ADB Vision UI fallback extracts coordinates when XML node is absent
         dm = DeviceManager.__new__(DeviceManager)
         dm.adb_path = "adb.exe"
+        dm.connected_devices = ["192.168.0.104:42877"]
+        with patch.object(dm, "get_connected_devices", return_value=["192.168.0.104:42877"]), \
+             patch.object(dm, "connect", return_value=True), \
+             patch.object(dm, "get_battery_level", return_value="97%"):
+            self.assertEqual(dm.execute_action("getstatus", "phone"), "Your phone battery is currently at 97%.")
+
         with patch.object(dm, "capture_phone_screenshot", return_value=b"\x89PNG\r\n\x1a\nfake"), \
              patch("backend.vision.screen_vision.analyze_screen_question", new=AsyncMock(return_value={"answer": "940 2180"})):
             coords = dm._locate_ui_coords_with_vision_fallback("192.168.0.104:46731", None, ["missing_id"], ["send"], (10, 10))

@@ -342,6 +342,21 @@ class DeviceManager:
         except Exception as e:
             app_logger.error(f"Failed to unlock device: {e}")
 
+    def _return_home_and_lock(self, target: str):
+        """Returns Android to the Home screen and puts the screen back to lock after autonomous tasks."""
+        try:
+            app_logger.info(f"[{target}] Returning to Home screen and locking phone...")
+            subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "3"], capture_output=True, timeout=5)
+            time.sleep(0.6)
+            if not self.is_locked(target):
+                # KEYCODE_SLEEP (223) sleeps cleanly without toggling an already-sleeping screen awake
+                res = subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "223"], capture_output=True, timeout=5)
+                time.sleep(0.4)
+                if res.returncode != 0 or not self.is_locked(target):
+                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "26"], capture_output=True, timeout=5)
+        except Exception as e:
+            app_logger.debug(f"[{target}] Return-home and re-lock notice: {e}")
+
     def dump_ui(self, target: str):
         """Dumps current on-screen UI hierarchy directly via exec-out and returns parsed ElementTree root."""
         try:
@@ -405,7 +420,8 @@ class DeviceManager:
 
     def resolve_contact_details(self, contact: str, app: str = "whatsapp") -> Dict[str, Any]:
         """Resolves saved aliases and ASCII search prefixes via ProfileStore with known_contacts.json fallback."""
-        raw = (contact or "").strip()
+        # Strip Instagram / multi-account bracketed suffix/prefix like "soulCutu [itx.jainam_]"
+        raw = re.sub(r"\s*\[[^\]\s]{1,40}\]\s*", " ", (contact or "")).strip()
         if not raw:
             return {"search_query": "", "display_name": "", "type": "person"}
 
@@ -751,11 +767,12 @@ class DeviceManager:
         the contact chat, and enters the chat thread without any risk of opening Notifications.
         """
         import time
-        contact_clean = (contact or "").strip()
+        contact_clean = re.sub(r"\s*\[[^\]\s]{1,40}\]\s*", " ", (contact or "")).strip()
         if not contact_clean:
             app_logger.warning("[Instagram] Refusing navigation: Contact name is empty.")
             return False
 
+        contact = contact_clean
         package = "com.instagram.android"
 
         for attempt in range(max_attempts):
@@ -792,30 +809,63 @@ class DeviceManager:
                         continue
                 return True
 
-            # State 2: Are we in the "New Message" search screen?
-            new_msg_search = self.find_node_by_id(ui_state, "com.instagram.android:id/search_edit_text")
+            # State 2: Are we in the "New Message" / DM Search screen?
+            new_msg_search = self._find_first_node_by_ids(
+                ui_state,
+                [
+                    "com.instagram.android:id/search_edit_text",
+                    "com.instagram.android:id/search_bar_real_text_view",
+                    "com.instagram.android:id/recipients_search_edit_text",
+                ],
+            )
             if new_msg_search is not None:
-                app_logger.info(f"In Instagram New Message screen. Typing contact '{contact}'...")
+                search_bounds = self._parse_bounds(new_msg_search.get("bounds", ""))
+                search_bottom = search_bounds[3] if search_bounds else 320
+                existing_txt = (new_msg_search.get("text") or "").strip()
+                ig_placeholders = {"search", "search...", "search…", "to:", "to", "ask meta ai or search"}
+                app_logger.info(f"In Instagram New Message screen. Searching '{contact}'...")
                 coords = self.get_node_center(new_msg_search)
                 if coords:
                     subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
-                    time.sleep(0.5)
-                contact_safe = self._sanitize_adb_text(contact)
-                subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", contact_safe])
-                time.sleep(2.0)
+                    time.sleep(0.4)
+                if existing_txt and existing_txt.lower() not in ig_placeholders and contact.lower() != existing_txt.lower():
+                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "123"])
+                    for _ in range(min(len(existing_txt) + 2, 40)):
+                        subprocess.run([self.adb_path, "-s", target, "shell", "input", "keyevent", "67"])
+                    existing_txt = ""
+                if contact.lower() != existing_txt.lower():
+                    contact_safe = self._sanitize_adb_text(contact)
+                    subprocess.run([self.adb_path, "-s", target, "shell", "input", "text", contact_safe])
+                    time.sleep(2.0)
 
                 ui_results = self.dump_ui(target)
                 if ui_results is not None:
                     target_row = None
+                    fallback_row = None
+                    preferred_ig_ids = {
+                        "com.instagram.android:id/row_user_primary_name",
+                        "com.instagram.android:id/row_user_secondary_name",
+                        "com.instagram.android:id/row_search_user_username",
+                        "com.instagram.android:id/row_inbox_username",
+                    }
                     for node in ui_results.iter("node"):
-                        txt = node.get("text", "")
-                        desc = node.get("content-desc", "")
+                        rid = node.get("resource-id", "")
+                        if "search" in rid and "edit" in rid:
+                            continue
+                        center = self.get_node_center(node)
+                        if center and search_bottom > 0 and center[1] <= search_bottom:
+                            continue
+                        txt = (node.get("text") or "").strip()
+                        desc = (node.get("content-desc") or "").strip()
                         if contact.lower() in txt.lower() or contact.lower() in desc.lower():
-                            if node.get("resource-id") in ["com.instagram.android:id/row_user_primary_name", "com.instagram.android:id/row_user_secondary_name"]:
+                            if rid in preferred_ig_ids:
                                 target_row = node
                                 break
-                    if target_row is not None:
-                        coords = self.get_node_center(target_row)
+                            if fallback_row is None and (txt or desc):
+                                fallback_row = node
+                    chosen = target_row if target_row is not None else fallback_row
+                    if chosen is not None:
+                        coords = self.get_node_center(chosen)
                         if coords:
                             subprocess.run([self.adb_path, "-s", target, "shell", "input", "tap", str(coords[0]), str(coords[1])])
                             time.sleep(1.5)
@@ -826,15 +876,22 @@ class DeviceManager:
             inbox_bar = self.find_node_by_id(ui_state, "com.instagram.android:id/direct_inbox_action_bar")
             new_msg_btn = None
             for node in ui_state.iter("node"):
-                if node.get("content-desc") == "New Message":
+                desc_low = (node.get("content-desc") or "").strip().lower()
+                if desc_low in ("new message", "new chat", "compose"):
                     new_msg_btn = node
                     break
 
             if inbox_bar is not None or new_msg_btn is not None:
-                # 3a: Check if contact is ALREADY in the active DM inbox list!
+                # 3a: Check if contact is ALREADY visible in the active DM inbox list!
                 for node in ui_state.iter("node"):
-                    txt = node.get("text", "")
-                    if contact.lower() in txt.lower() and node.get("resource-id") in ["com.instagram.android:id/row_inbox_username", "com.instagram.android:id/row_inbox_digest"]:
+                    txt = (node.get("text") or "").strip()
+                    rid = node.get("resource-id", "")
+                    center = self.get_node_center(node)
+                    in_list_y = (center is None or center[1] > 260)
+                    if txt and in_list_y and contact.lower() in txt.lower() and (
+                        rid in ["com.instagram.android:id/row_inbox_username", "com.instagram.android:id/row_inbox_digest"]
+                        or "row_inbox" in rid
+                    ):
                         coords = self.get_node_center(node)
                         if coords:
                             app_logger.info(f"Contact '{contact}' found directly in DM inbox list at {coords}. Tapping...")
@@ -870,6 +927,7 @@ class DeviceManager:
 
     def execute_action(self, intent: str, entity: str, **kwargs) -> str:
         """Executes a semantic action on the primary connected device."""
+        intent = (intent or "").strip().lower().replace(" ", "_")
         if intent == "arm_wireless":
             return self.arm_wireless_adb().get("message", "Wireless ADB check completed.")
 
@@ -893,7 +951,7 @@ class DeviceManager:
                 else:
                     return "Cannot execute action. Failed to connect to device."
 
-        if intent == "get_battery":
+        if intent in ("get_battery", "get_status", "getstatus", "phone_status", "battery", "status"):
             level = self.get_battery_level(target)
             return f"Your phone battery is currently at {level}."
 
@@ -1033,13 +1091,14 @@ class DeviceManager:
                 return f"Failed to search: {e}"
 
         if intent == "send_message":
+            contact = re.sub(r"\s*\[[^\]\s]{1,40}\]\s*", " ", (entity or "")).strip()
+            if not contact:
+                app_logger.warning(f"[{target}] send_message rejected: No recipient contact specified.")
+                return "Cannot send message: No recipient contact was specified."
+            unlocked = False
             try:
-                contact = (entity or "").strip()
-                if not contact:
-                    app_logger.warning(f"[{target}] send_message rejected: No recipient contact specified.")
-                    return "Cannot send message: No recipient contact was specified."
-
                 self.unlock_device(target)
+                unlocked = True
                 message = kwargs.get("message", "")
                 raw_app = kwargs.get("app", "whatsapp")
                 app = raw_app.lower() if raw_app else "whatsapp"
@@ -1201,8 +1260,12 @@ class DeviceManager:
             except Exception as e:
                 app_logger.error(f"Failed to send message: {e}")
                 return f"Failed to send message: {e}"
+            finally:
+                if unlocked and kwargs.get("lock_after", True):
+                    self._return_home_and_lock(target)
 
         if intent == "send_file":
+            unlocked_file_ui = False
             try:
                 contact = (entity or "").strip()
                 file_path = kwargs.get("file_path") or ""
@@ -1236,6 +1299,7 @@ class DeviceManager:
                 display_name = details.get("display_name", search_q)
 
                 self.unlock_device(target)
+                unlocked_file_ui = True
                 if not self._open_whatsapp_chat(target, search_q, display_name=display_name):
                     return f"Pushed '{fname}' to your phone, but could not open WhatsApp chat '{display_name}'."
 
@@ -1306,17 +1370,24 @@ class DeviceManager:
             except Exception as e:
                 app_logger.error(f"Failed to send file on WhatsApp: {e}")
                 return f"Failed to send file on WhatsApp: {e}"
+            finally:
+                if unlocked_file_ui and kwargs.get("lock_after", True):
+                    self._return_home_and_lock(target)
 
         if intent == "scan_phone":
             from backend.devices.phone_scanner import scan_phone_context
-            snapshot = scan_phone_context(self.adb_path, target, dump_ui_fn=self.dump_ui)
-            merged = snapshot.get("profile_merge", {})
-            return (
-                f"Phone scan complete for {target}: found {snapshot.get('contacts_count', 0)} contacts, "
-                f"{snapshot.get('packages_count', 0)} apps, {snapshot.get('files_count', 0)} files, "
-                f"and {len(snapshot.get('whatsapp_chats_visible', []))} visible WhatsApp chats "
-                f"(+{merged.get('added_contacts', 0)} new contacts, +{merged.get('added_chats', 0)} new chats learned)."
-            )
+            try:
+                snapshot = scan_phone_context(self.adb_path, target, dump_ui_fn=self.dump_ui)
+                merged = snapshot.get("profile_merge", {})
+                return (
+                    f"Phone scan complete for {target}: found {snapshot.get('contacts_count', 0)} contacts, "
+                    f"{snapshot.get('packages_count', 0)} apps, {snapshot.get('files_count', 0)} files, "
+                    f"and {len(snapshot.get('whatsapp_chats_visible', []))} visible WhatsApp chats "
+                    f"(+{merged.get('added_contacts', 0)} new contacts, +{merged.get('added_chats', 0)} new chats learned)."
+                )
+            finally:
+                if kwargs.get("lock_after", True):
+                    self._return_home_and_lock(target)
 
         if intent == "transfer_file":
             try:

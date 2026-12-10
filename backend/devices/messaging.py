@@ -10,6 +10,7 @@ class IncomingMessage(BaseModel):
     sender: str
     platform: str = "whatsapp"  # whatsapp | telegram | instagram | sms | gmail | discord | app
     pkg: str = ""
+    source_sig: str = ""
     message: str
     suggested_reply: str
     timestamp: float
@@ -95,6 +96,7 @@ class MessagingHub:
         suggested_reply: Optional[str] = None,
         events_manager = None,
         pkg: str = "",
+        source_sig: str = "",
     ) -> IncomingMessage:
         """
         Registers an incoming message, generates an autonomous reply draft,
@@ -109,6 +111,7 @@ class MessagingHub:
             sender=sender,
             platform=platform.lower(),
             pkg=pkg,
+            source_sig=source_sig,
             message=message,
             suggested_reply=suggested_reply,
             timestamp=time.time(),
@@ -156,7 +159,8 @@ class MessagingHub:
             return {"status": "error", "message": "No active message found to reply to."}
 
         target_msg.status = "sent"
-        self.active_message = None
+        if self.active_message and self.active_message.id == target_msg.id:
+            self.active_message = None
 
         app_logger.info(f"[MessagingHub] Sending reply to '{target_msg.sender}' on {target_msg.platform}: '{reply_text}'")
 
@@ -201,11 +205,30 @@ class MessagingHub:
             "dispatch_result": dispatch_result
         }
 
-    async def dismiss_message(self, message_id: Optional[str] = None, events_manager = None) -> Dict[str, Any]:
+    async def dismiss_message(
+        self,
+        message_id: Optional[str] = None,
+        clear_all: bool = False,
+        events_manager = None,
+    ) -> Dict[str, Any]:
         """
-        Dismisses the active heads-up message without sending a reply.
+        Dismisses a specific message (or clears all active notifications) without sending a reply.
         """
-        if self.active_message:
+        if clear_all:
+            for m in self.history:
+                if m.status == "pending":
+                    m.status = "dismissed"
+            self.active_message = None
+            dismissed_id = "__all__"
+        elif message_id:
+            dismissed_id = message_id
+            for m in reversed(self.history):
+                if m.id == message_id:
+                    m.status = "dismissed"
+                    break
+            if self.active_message and self.active_message.id == message_id:
+                self.active_message = None
+        elif self.active_message:
             self.active_message.status = "dismissed"
             dismissed_id = self.active_message.id
             self.active_message = None
@@ -217,11 +240,37 @@ class MessagingHub:
                 import json
                 await events_manager.broadcast(json.dumps({
                     "type": "MESSAGE_DISMISSED",
-                    "payload": {"id": dismissed_id}
+                    "payload": {"id": dismissed_id, "clear_all": clear_all}
                 }))
             except Exception as e:
                 app_logger.error(f"[MessagingHub] Failed to broadcast MESSAGE_DISMISSED: {e}")
 
-        return {"status": "success", "message": "Message dismissed."}
+        return {"status": "success", "message": "Notifications cleared." if clear_all else "Message dismissed."}
+
+    async def sync_active_signatures(
+        self,
+        active_sigs: set,
+        events_manager = None,
+    ) -> List[str]:
+        """Auto-dismisses pending phone notifications once cleared/read on Android."""
+        dismissed_ids: List[str] = []
+        for m in self.history:
+            if m.status == "pending" and m.source_sig and m.source_sig not in active_sigs:
+                m.status = "dismissed"
+                dismissed_ids.append(m.id)
+                if self.active_message and self.active_message.id == m.id:
+                    self.active_message = None
+
+        if dismissed_ids and events_manager:
+            import json
+            for mid in dismissed_ids:
+                try:
+                    await events_manager.broadcast(json.dumps({
+                        "type": "MESSAGE_DISMISSED",
+                        "payload": {"id": mid, "reason": "phone_cleared"},
+                    }))
+                except Exception as e:
+                    app_logger.debug(f"[MessagingHub] Phone-sync dismiss broadcast notice: {e}")
+        return dismissed_ids
 
 messaging_hub = MessagingHub()

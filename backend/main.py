@@ -1724,6 +1724,7 @@ async def simulate_incoming_message(payload: dict = None):
     payload = payload or {}
     sender = payload.get("sender", "Devisri")
     platform = payload.get("platform", "whatsapp")
+    pkg = payload.get("pkg", "")
     message = payload.get("message", "Hey! Are you free for the meeting right now?")
     suggested_reply = payload.get("suggested_reply")
 
@@ -1732,6 +1733,7 @@ async def simulate_incoming_message(payload: dict = None):
         platform=platform,
         message=message,
         suggested_reply=suggested_reply,
+        pkg=pkg,
         events_manager=events_ws_manager
     )
     return {"status": "success", "simulated": True, "data": msg.dict()}
@@ -1753,8 +1755,10 @@ async def dismiss_incoming_message(payload: dict = None):
     from backend.devices.messaging import messaging_hub
     payload = payload or {}
     message_id = payload.get("message_id")
+    clear_all = bool(payload.get("clear_all", False))
     res = await messaging_hub.dismiss_message(
         message_id=message_id,
+        clear_all=clear_all,
         events_manager=events_ws_manager
     )
     return res
@@ -1768,17 +1772,40 @@ async def poll_phone_notifications(include_existing: bool = False):
         notification_watcher.poll_once,
         None,
         False if include_existing else None,
+        bool(include_existing),
     )
+    pending_by_sig = {
+        m.source_sig: m
+        for m in messaging_hub.history
+        if m.status == "pending" and m.source_sig
+    }
     dispatched = []
     for item in fresh:
+        sig = item.get("signature", "")
+        if sig and sig in pending_by_sig:
+            existing_msg = pending_by_sig[sig]
+            await events_ws_manager.broadcast(json.dumps({
+                "type": "INCOMING_MESSAGE",
+                "payload": existing_msg.dict(),
+            }))
+            dispatched.append(existing_msg.dict())
+            continue
         msg = await messaging_hub.receive_message(
             sender=item["sender"],
             platform=item["platform"],
             message=item["message"],
+            pkg=item.get("pkg", ""),
+            source_sig=sig,
             events_manager=events_ws_manager,
         )
         dispatched.append(msg.dict())
-    return {"status": "ok", "count": len(dispatched), "messages": dispatched}
+    dismissed_ids: list = []
+    if notification_watcher.last_poll_valid:
+        dismissed_ids = await messaging_hub.sync_active_signatures(
+            notification_watcher.last_active_sigs,
+            events_manager=events_ws_manager,
+        )
+    return {"status": "ok", "count": len(dispatched), "messages": dispatched, "dismissed_ids": dismissed_ids}
 
 @app.get("/api/messaging/watcher/status")
 async def notification_watcher_status():

@@ -69,6 +69,7 @@ interface NovaState {
   enqueueHeadsUp: (headsUp: IncomingMessagePayload) => void;
   setHeadsUpOpen: (open: boolean) => void;
   dismissHeadsUp: (id?: string) => void;
+  clearNotifications: () => void;
   addMessage: (msg: Message) => void;
   updateLastMessage: (content: string) => void;
   replaceLastMessage: (content: string) => void;
@@ -108,7 +109,7 @@ export const useNovaStore = create<NovaState>((set) => ({
   enqueueHeadsUp: (headsUp) =>
     set((state) => {
       const filtered = state.notificationQueue.filter((item) => item.id !== headsUp.id);
-      const nextQueue = [headsUp, ...filtered].slice(0, 10);
+      const nextQueue = [headsUp, ...filtered].slice(0, 25);
       return {
         activeHeadsUp: headsUp,
         notificationQueue: nextQueue,
@@ -130,6 +131,13 @@ export const useNovaStore = create<NovaState>((set) => ({
         activeHeadsUp: remaining.length > 0 ? remaining[0] : null,
         isHeadsUpOpen: false,
       };
+    }),
+
+  clearNotifications: () =>
+    set({
+      notificationQueue: [],
+      activeHeadsUp: null,
+      isHeadsUpOpen: false,
     }),
 
   setWorkspaceData: (data) => set({ workspaceData: data }),

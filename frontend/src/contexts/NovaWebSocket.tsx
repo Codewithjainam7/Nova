@@ -143,7 +143,11 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
             break;
           case 'MESSAGE_REPLIED':
           case 'MESSAGE_DISMISSED':
-            useNovaStore.getState().dismissHeadsUp(data.payload?.id);
+            if (data.payload?.clear_all) {
+              useNovaStore.getState().clearNotifications();
+            } else {
+              useNovaStore.getState().dismissHeadsUp(data.payload?.id);
+            }
             break;
           case 'ACTION_CONFIRM_REQUIRED':
             if (data.payload) {
