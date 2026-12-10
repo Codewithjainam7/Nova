@@ -131,7 +131,7 @@ class ADAOrchestrator:
         ))
         needs_ops = any(k in low for k in (
             "research", "compare", "document", "report", "project", "organize",
-            "plan", "summarize", "browser", "analyze",
+            "plan", "summarize", "browser", "analyze", "investigate", "traceback", "error", "milestone",
         ))
 
         if needs_sys:
@@ -152,17 +152,39 @@ class ADAOrchestrator:
 
         if needs_ops or not tasks:
             dep_ids = [tasks[0].task_id] if tasks else []
-            intent = "research" if any(k in low for k in ("research", "search online", "compare")) else "project_tracking"
-            tools = [ToolScope.RESEARCH] if intent == "research" else [ToolScope.PROJECT_TRACKING]
+            if "compare" in low:
+                intent = "compare_options"
+                tools = [ToolScope.RESEARCH]
+            elif any(k in low for k in ("research", "search online", "look up")):
+                intent = "research"
+                tools = [ToolScope.RESEARCH]
+            elif "organize" in low:
+                intent = "organize_files"
+                tools = [ToolScope.FILES_SCOPED]
+            elif "browser" in low or "http://" in low or "https://" in low:
+                intent = "browser_workflow"
+                tools = [ToolScope.BROWSER]
+            elif any(k in low for k in ("traceback", "investigate error", "debug log")):
+                intent = "investigate_error"
+                tools = [ToolScope.PROJECT_TRACKING]
+            elif any(k in low for k in ("draft report", "write report", "prepare document", "prepare report")):
+                intent = "docs_drafting"
+                tools = [ToolScope.DOCS_DRAFTING]
+            else:
+                intent = "project_tracking"
+                tools = [ToolScope.PROJECT_TRACKING]
+
             tasks.append(
                 DelegationTask(
                     mission_id=mission.mission_id,
-                    title="Operational analysis & tracking",
+                    title=f"LEON {intent.replace('_', ' ')}",
                     description=mission.objective,
                     target_agent=AgentId.LEON,
                     intent=intent,
                     required_tools=tools,
-                    requested_permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
+                    requested_permission_level=(
+                        PermissionLevel.LEVEL_2_ROUTINE if intent == "organize_files" else PermissionLevel.LEVEL_1_READ_ONLY
+                    ),
                     dependencies=dep_ids,
                     inputs={"workspace": mission.workspace, "query": mission.objective},
                     acceptance_criteria=["Structured operational findings compiled with evidence."],
