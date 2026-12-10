@@ -104,6 +104,18 @@ def bootstrap_di():
     except Exception as ae:
         app_logger.warning(f"Three-agent foundation bootstrap warning: {ae}")
 
+    # Register Phase 5 Event Intelligence & Communication Singletons
+    try:
+        from backend.events import NovaEventBus, NotificationPolicyEngine, nova_event_bus, notification_policy
+        from backend.communication import AndroidCompanionBridge, CallManager, android_bridge, call_manager
+
+        di_container.register_singleton(NovaEventBus, nova_event_bus)
+        di_container.register_singleton(NotificationPolicyEngine, notification_policy)
+        di_container.register_singleton(AndroidCompanionBridge, android_bridge)
+        di_container.register_singleton(CallManager, call_manager)
+    except Exception as ce:
+        app_logger.warning(f"Phase 5 communication bootstrap warning: {ce}")
+
     # Local-only hardware/desktop/audio engines (skipped cleanly in cloud mode)
     if not is_cloud_mode():
         for mod_path, cls_name in [

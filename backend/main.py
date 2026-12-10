@@ -254,7 +254,14 @@ async def remote_perimeter_guard(request: Request, call_next):
     from backend.core.auth import remote_auth
 
     path = request.url.path or "/"
-    public_paths = {"/health", "/ready", "/mobile", "/api/cloud/auth/login", "/api/cloud/auth/status"}
+    public_paths = {
+        "/health",
+        "/ready",
+        "/mobile",
+        "/api/cloud/auth/login",
+        "/api/cloud/auth/status",
+        "/api/communication/devices/pair",
+    }
     if request.method == "OPTIONS" or path in public_paths or not remote_auth.is_remote_request(request):
         return await call_next(request)
 
@@ -310,6 +317,9 @@ app.include_router(touchpad_router)
 
 from backend.cloud.tunnel import router as cloud_router
 app.include_router(cloud_router)
+
+from backend.communication.router import router as communication_router
+app.include_router(communication_router)
 
 from fastapi.responses import HTMLResponse
 from backend.cloud.tunnel import get_mobile_hub

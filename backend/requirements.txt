@@ -17,3 +17,5 @@ openwakeword
 whisper
 cartesia
 python-dotenv
+aiortc
+google-auth
