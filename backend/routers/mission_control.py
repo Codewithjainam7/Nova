@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from typing import Any, Dict, List, Optional
 
@@ -9,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.agents.coordination import SharedMissionStore, ThreeAgentRegistry
-from backend.agents.coordination.schema import PermissionLevel
+from backend.agents.coordination.schema import MissionStatus, PermissionLevel
 from backend.agents.orchestrator import ADAOrchestrator
 from backend.autonomous.antigravity_adapter import AntigravityAdapter
 from backend.autonomous.git_manager import GitWorkspaceManager
@@ -55,6 +56,7 @@ class CreateMissionPayload(BaseModel):
     acceptance_criteria: List[str] = Field(default_factory=list)
     unattended_authorized: bool = True
     requires_local_hardware: bool = False
+    auto_run: bool = False
 
 
 class MissionActionReasonPayload(BaseModel):
@@ -109,9 +111,9 @@ async def get_agents_status(request: Request):
         "role_summary": "External software development execution engine (isolated worktree + verification).",
         "permission_level": "SCOPED_WORKTREE",
         "tool_scopes": ["git_worktree", "code_edit", "test_verification"],
-        "status": "available" if agy_info.get("installed") else "unavailable",
-        "cli_path": agy_info.get("cli_path", ""),
-        "cli_version": agy_info.get("version", ""),
+        "status": "available" if (agy_info.get("available") or agy_info.get("installed")) else "unavailable",
+        "cli_path": agy_info.get("binary") or agy_info.get("cli_path", ""),
+        "cli_version": agy_info.get("version") or "",
     })
 
     git_status = GitWorkspaceManager().inspect_repo(os.getcwd())
@@ -206,6 +208,39 @@ async def create_three_agent_mission(payload: CreateMissionPayload, request: Req
         emitter="ada_orchestrator",
     ).event
     await nova_event_bus.publish_event(evt)
+
+    if payload.auto_run and away_gate.get("allowed", True):
+        async def _run_bg(mid: str) -> None:
+            try:
+                orch.plan_mission(mid)
+                res_m = await orch.run_mission(mid)
+                done_evt_type = (
+                    "mission_completed"
+                    if res_m.status == MissionStatus.COMPLETED
+                    else ("mission_blocked" if res_m.status in (MissionStatus.BLOCKED, MissionStatus.AWAITING_APPROVAL) else "mission_failed")
+                )
+                done_evt = EventClassifier.classify(
+                    source=EventSource.MISSION,
+                    event_type=done_evt_type,
+                    title=f"Mission {res_m.status.value}: {res_m.objective[:70]}",
+                    summary=res_m.error or (res_m.final_report or {}).get("summary_text", ""),
+                    mission_id=res_m.mission_id,
+                    emitter="ada_orchestrator",
+                ).event
+                await call_manager.process_event(done_evt)
+            except Exception as bg_err:
+                m_cur = orch.mission_store.load(mid)
+                if m_cur:
+                    m_cur.error = str(bg_err)
+                    orch.mission_store.add_checkpoint(
+                        m_cur,
+                        status=MissionStatus.FAILED,
+                        actor="ada",
+                        note=f"Background mission error: {bg_err}",
+                    )
+
+        asyncio.create_task(_run_bg(mission.mission_id))
+
     return {
         "status": "ok",
         "mission": mission.model_dump(mode="json"),

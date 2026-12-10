@@ -8,7 +8,6 @@ from backend.core.logger import app_logger
 from backend.desktop.schema import DesktopAction, DesktopActionType
 
 try:
-    import pywinauto
     import pyautogui
     import pyperclip
     import win32api
@@ -325,7 +324,8 @@ class WindowsApplicationManager:
                         _focus_window(app_name_or_path)
                 except Exception as e:
                     app_logger.warning(f"os.startfile failed: {e}. Falling back to pywinauto.")
-                    # fallback to pywinauto if it's an exe that needs hooking
+                    # Lazy-import pywinauto inside worker thread so STA COM doesn't pollute Uvicorn's main event loop
+                    import pywinauto
                     pywinauto.Application(backend="uia").start(exe_name)
                     _focus_window(app_name_or_path)
 
@@ -355,7 +355,8 @@ class WindowsWindowManager:
 
         def _find_window():
             try:
-                # connect to the window by title regex
+                # Lazy-import pywinauto inside worker thread to avoid OleMainThreadWndName hangs on asyncio main loop
+                import pywinauto
                 app = pywinauto.Desktop(backend="uia")
                 dlg = app.window(title_re=f".*{window_title}.*")
                 return dlg

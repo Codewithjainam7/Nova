@@ -46,8 +46,10 @@ interface MissionItem {
   evidence: string[];
   error?: string | null;
   checkpoints?: { status: string; actor: string; note: string; created_at: string }[];
+  specialist_reports?: { agent: string; status: string; summary: string; verification?: { passed?: boolean; evidence?: string[] } }[];
   final_report?: {
     summary_text?: string;
+    completion_tier?: string;
     verified_evidence?: string[];
     unverified_items?: string[];
     remaining_risks?: string[];
@@ -104,7 +106,7 @@ interface StructuredBriefing {
 
 type ControlSubTab = 'missions' | 'approvals' | 'events_calls' | 'briefing';
 
-const API_BASE = 'http://127.0.0.1:8000';
+const API_BASE = (import.meta as any).env?.VITE_API_BASE || 'http://127.0.0.1:8000';
 
 export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ onToast }) => {
   const [subTab, setSubTab] = useState<ControlSubTab>('missions');
@@ -124,55 +126,78 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
     if (onToast) onToast(msg);
   };
 
-  const refreshAll = useCallback(async () => {
-    setLoading(true);
+  const fetchBriefing = useCallback(async () => {
     try {
-      const [agR, mR, apR, cR, awR, bR] = await Promise.allSettled([
-        fetch(`${API_BASE}/api/agents`),
-        fetch(`${API_BASE}/api/missions`),
-        fetch(`${API_BASE}/api/approvals`),
-        fetch(`${API_BASE}/api/calls`),
-        fetch(`${API_BASE}/api/away-mode`),
-        fetch(`${API_BASE}/api/briefing/structured`),
-      ]);
-
-      if (agR.status === 'fulfilled' && agR.value.ok) {
-        const d = await agR.value.json();
-        setAgents(d.agents || []);
-        setGitInfo(d.git || {});
-        if (d.away_mode) setAwayMode(d.away_mode);
-      }
-      if (mR.status === 'fulfilled' && mR.value.ok) {
-        const d = await mR.value.json();
-        setMissions(d.missions || []);
-      }
-      if (apR.status === 'fulfilled' && apR.value.ok) {
-        const d = await apR.value.json();
-        setApprovals(d.pending || []);
-      }
-      if (cR.status === 'fulfilled' && cR.value.ok) {
-        const d = await cR.value.json();
-        setCalls(d.calls || []);
-        setEvents(d.events || []);
-      }
-      if (awR.status === 'fulfilled' && awR.value.ok) {
-        const d = await awR.value.json();
-        if (d.away_mode) setAwayMode(d.away_mode);
-      }
-      if (bR.status === 'fulfilled' && bR.value.ok) {
-        const d = await bR.value.json();
+      const bRes = await fetch(`${API_BASE}/api/briefing/structured`);
+      if (bRes.ok) {
+        const d = await bRes.json();
         setBriefing(d.briefing || null);
       }
+    } catch {}
+  }, []);
+
+  const refreshAll = useCallback(async (includeBriefing: boolean = false) => {
+    setLoading(true);
+    try {
+      await Promise.allSettled([
+        fetch(`${API_BASE}/api/agents`).then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          setAgents(d.agents || []);
+          setGitInfo(d.git || {});
+          if (d.away_mode) setAwayMode(d.away_mode);
+        }),
+        fetch(`${API_BASE}/api/missions`).then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          setMissions(d.missions || []);
+        }),
+        fetch(`${API_BASE}/api/approvals`).then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          setApprovals(d.pending || []);
+        }),
+        fetch(`${API_BASE}/api/calls`).then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          setCalls(d.calls || []);
+          setEvents(d.events || []);
+        }),
+        fetch(`${API_BASE}/api/away-mode`).then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d.away_mode) setAwayMode(d.away_mode);
+        }),
+        includeBriefing ? fetchBriefing() : Promise.resolve(),
+      ]);
     } catch {
       // Backend unreachable silently ignored
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchBriefing]);
 
   useEffect(() => {
-    refreshAll();
+    refreshAll(true);
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (subTab === 'briefing' && !briefing) {
+      fetchBriefing();
+    }
+  }, [subTab, briefing, fetchBriefing]);
+
+  // Poll gently while any mission is actively executing in background (without re-calling cloud LLM briefing)
+  useEffect(() => {
+    const hasActive = missions.some((m) =>
+      ['assigned', 'planning', 'running', 'verifying'].includes((m.status || '').toLowerCase()),
+    );
+    if (!hasActive) return;
+    const timer = setInterval(() => {
+      refreshAll(false);
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [missions, refreshAll]);
 
   const toggleAwayMode = async () => {
     const endpoint = awayMode.enabled ? '/api/away-mode/disable' : '/api/away-mode/enable';
@@ -186,8 +211,12 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
         const d = await res.json();
         setAwayMode(d.away_mode);
         notify(d.away_mode?.enabled ? 'Away Mode enabled (PC must stay powered on).' : 'Away Mode disabled.');
+      } else {
+        notify(`Away Mode update failed (${res.status}).`);
       }
-    } catch {}
+    } catch {
+      notify('Backend unreachable while toggling Away Mode.');
+    }
   };
 
   const handleCreateMission = async (e: React.FormEvent) => {
@@ -197,14 +226,18 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
       const res = await fetch(`${API_BASE}/api/missions/create`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ objective: newObjective.trim(), priority: 'normal' }),
+        body: JSON.stringify({ objective: newObjective.trim(), priority: 'normal', auto_run: true }),
       });
       if (res.ok) {
         setNewObjective('');
         notify('Mission assigned to ADA.');
         refreshAll();
+      } else {
+        notify(`Failed to assign mission (${res.status}).`);
       }
-    } catch {}
+    } catch {
+      notify('Backend unreachable while assigning mission.');
+    }
   };
 
   const handleMissionControl = async (missionId: string, action: 'pause' | 'resume' | 'cancel') => {
@@ -217,8 +250,12 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
       if (res.ok) {
         notify(`Mission ${action}d.`);
         refreshAll();
+      } else {
+        notify(`Failed to ${action} mission (${res.status}).`);
       }
-    } catch {}
+    } catch {
+      notify(`Backend unreachable while attempting to ${action} mission.`);
+    }
   };
 
   const handleResolveApproval = async (item: ApprovalItem, approved: boolean) => {
@@ -236,8 +273,12 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
       if (res.ok) {
         notify(approved ? 'Approval granted.' : 'Request rejected.');
         refreshAll();
+      } else {
+        notify(`Approval update failed (${res.status}).`);
       }
-    } catch {}
+    } catch {
+      notify('Backend unreachable while resolving approval.');
+    }
   };
 
   const selectedMission = missions.find((m) => m.mission_id === selectedMissionId) || null;
@@ -290,7 +331,7 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
             {awayMode.enabled ? 'Disable Away Mode' : 'Enable Away Mode'}
           </button>
           <button
-            onClick={refreshAll}
+            onClick={() => refreshAll(true)}
             disabled={loading}
             className="px-3 py-2 rounded-xl text-xs bg-white/10 border border-white/15 text-slate-100 hover:bg-white/15 flex items-center gap-1.5 cursor-pointer"
           >
@@ -469,6 +510,21 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
               ) : (
                 <div className="space-y-2.5 text-xs">
                   <div className="font-semibold text-white">{selectedMission.objective}</div>
+                  {selectedMission.final_report?.summary_text && (
+                    <div className="p-2.5 rounded bg-white/[0.04] border border-white/10 text-slate-200 whitespace-pre-wrap">
+                      {selectedMission.final_report.summary_text}
+                    </div>
+                  )}
+                  {(selectedMission.specialist_reports || []).length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-cyan-300 font-semibold">Specialist Reports:</div>
+                      {selectedMission.specialist_reports!.map((rep, idx) => (
+                        <div key={idx} className="p-2 rounded bg-white/[0.03] border border-white/10 text-[11px] text-slate-200">
+                          <span className="font-mono font-bold text-cyan-200">{rep.agent}</span> ({rep.status}): {rep.summary}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                   {selectedMission.evidence?.length > 0 && (
                     <div className="space-y-1">
                       <div className="text-emerald-300 font-semibold">Verified Evidence:</div>

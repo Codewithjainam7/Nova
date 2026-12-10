@@ -9,6 +9,8 @@ import re
 import sys
 import time
 import queue
+import atexit
+import tempfile
 import subprocess
 import threading
 from typing import Optional, Dict, Any
@@ -48,6 +50,50 @@ class CloudflareTunnelManager:
         # Locate cloudflared binary
         root_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
         self.binary_path = os.path.join(root_dir, "backend", "cloud", "bin", "cloudflared.exe")
+        self._active_port: Optional[int] = None
+        atexit.register(self.stop_tunnel)
+
+    @staticmethod
+    def _detect_runtime_port(default_port: int = 8000) -> int:
+        argv = list(sys.argv or [])
+        for i, arg in enumerate(argv):
+            if arg == "--port" and i + 1 < len(argv):
+                try:
+                    return int(argv[i + 1])
+                except ValueError:
+                    pass
+            elif arg.startswith("--port="):
+                try:
+                    return int(arg.split("=", 1)[1])
+                except ValueError:
+                    pass
+        return default_port
+
+    @staticmethod
+    def _pidfile_for_port(port: int) -> str:
+        return os.path.join(tempfile.gettempdir(), f"ada_cloudflared_{port}.pid")
+
+    @classmethod
+    def _reap_stale_pidfile(cls, port: int) -> None:
+        pf = cls._pidfile_for_port(port)
+        if not os.path.exists(pf):
+            return
+        try:
+            raw_pid = open(pf, "r", encoding="utf-8").read().strip()
+            pid = int(raw_pid) if raw_pid.isdigit() else 0
+            if pid > 0 and sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(pid)],
+                    capture_output=True,
+                    creationflags=0x08000000,
+                    timeout=3,
+                )
+        except Exception:
+            pass
+        try:
+            os.remove(pf)
+        except OSError:
+            pass
 
     def get_status(self) -> Dict[str, Any]:
         with self._lock:
@@ -97,10 +143,12 @@ class CloudflareTunnelManager:
         except Exception:
             pass
 
-    def start_tunnel(self, port: int = 8000, timeout: int = 20, force: bool = False) -> Optional[str]:
+    def start_tunnel(self, port: Optional[int] = None, timeout: int = 20, force: bool = False) -> Optional[str]:
         if (not force) and os.getenv("ADA_ENABLE_TUNNEL", "1").strip().lower() in ("0", "false", "no", "off"):
             app_logger.info("[CloudflareTunnel] Auto-tunnel disabled via ADA_ENABLE_TUNNEL=0 (running local-only).")
             return None
+
+        target_port = port if port is not None else self._detect_runtime_port(8000)
 
         with self._lock:
             if self.is_running and self.public_url:
@@ -116,16 +164,17 @@ class CloudflareTunnelManager:
                 app_logger.warning(f"[CloudflareTunnel] Binary not found at {self.binary_path}; running local-only.")
                 return None
 
-            # Ensure previous stalled handle is terminated before launching a replacement
+            # Ensure previous stalled handle & any orphaned tunnel for this port are terminated first
             if self.process is not None:
                 self._terminate_proc(self.process)
                 self.process = None
+            self._reap_stale_pidfile(target_port)
 
             try:
                 cmd = [
                     self.binary_path,
                     "tunnel",
-                    "--url", f"http://127.0.0.1:{port}",
+                    "--url", f"http://127.0.0.1:{target_port}",
                     "--no-autoupdate"
                 ]
                 app_logger.info(f"[CloudflareTunnel] Starting tunnel: {' '.join(cmd)}")
@@ -141,6 +190,12 @@ class CloudflareTunnelManager:
                     creationflags=creationflags
                 )
                 self.process = proc
+                self._active_port = target_port
+                try:
+                    with open(self._pidfile_for_port(target_port), "w", encoding="utf-8") as pf:
+                        pf.write(str(proc.pid))
+                except Exception:
+                    pass
 
                 line_q: "queue.Queue[Optional[str]]" = queue.Queue()
 
@@ -231,6 +286,12 @@ class CloudflareTunnelManager:
         with self._lock:
             self._terminate_proc(self.process)
             self.process = None
+            if self._active_port is not None:
+                try:
+                    os.remove(self._pidfile_for_port(self._active_port))
+                except OSError:
+                    pass
+                self._active_port = None
             self.is_running = False
             self.public_url = None
             self.started_at = None

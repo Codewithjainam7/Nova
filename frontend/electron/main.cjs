@@ -64,7 +64,7 @@ function checkBackendHealth(callback) {
     res.resume();
   });
   req.on('error', () => done(false));
-  req.setTimeout(6000, () => {
+  req.setTimeout(8000, () => {
     req.destroy();
     done(false);
   });
@@ -74,41 +74,65 @@ let isSpawningBackend = false;
 let consecutiveHealthMisses = 0;
 let hasSeenHealthyBackend = false;
 
+function isPortListening(port, host = '127.0.0.1', cb) {
+  const net = require('net');
+  const sock = new net.Socket();
+  let settled = false;
+  const finish = (open) => {
+    if (settled) return;
+    settled = true;
+    try { sock.destroy(); } catch {}
+    cb(open);
+  };
+  sock.setTimeout(1200);
+  sock.once('connect', () => finish(true));
+  sock.once('timeout', () => finish(false));
+  sock.once('error', () => finish(false));
+  sock.connect(port, host);
+}
+
 function ensureBackendRunning() {
   if (isSpawningBackend) return;
   checkBackendHealth((running) => {
     if (!running) {
       consecutiveHealthMisses += 1;
-      if (hasSeenHealthyBackend && consecutiveHealthMisses < 2) return;
+      if (hasSeenHealthyBackend && consecutiveHealthMisses < 3) return;
       if (isSpawningBackend) return;
-      consecutiveHealthMisses = 0;
-      isSpawningBackend = true;
-      console.log('[Electron] Backend not detected on :8000. Spawning Python backend daemon (silent)...');
-      const projectRoot = path.resolve(__dirname, '../../');
-      // Use pythonw.exe to guarantee no terminal or console window is ever spawned on Windows
-      const pythonExe = path.join(projectRoot, 'backend', '.venv', 'Scripts', 'pythonw.exe');
-
-      try {
-        const logPath = path.join(projectRoot, 'backend_daemon.log');
-        let outLog = 'ignore';
-        try {
-          outLog = fs.openSync(logPath, 'a');
-        } catch {
-          console.warn('[Electron] Could not open backend_daemon.log exclusively, proceeding with ignore.');
+      isPortListening(8000, '127.0.0.1', (portOpen) => {
+        if (portOpen) {
+          // Port 8000 is already bound/starting; avoid spawning duplicate uvicorn instance on 0.0.0.0:8000
+          return;
         }
-        backendProcess = spawn(pythonExe, ['-m', 'uvicorn', 'backend.main:app', '--host', '0.0.0.0', '--port', '8000'], {
-          cwd: projectRoot,
-          detached: true,
-          stdio: ['ignore', outLog, outLog],
-          windowsHide: true
-        });
-        backendProcess.unref();
-        console.log('[Electron] Backend daemon spawned silently with PID:', backendProcess.pid);
-      } catch (err) {
-        console.error('[Electron] Failed to auto-spawn backend:', err);
-      } finally {
-        setTimeout(() => { isSpawningBackend = false; }, 15000);
-      }
+        if (isSpawningBackend) return;
+        consecutiveHealthMisses = 0;
+        isSpawningBackend = true;
+        console.log('[Electron] Backend not detected on :8000. Spawning Python backend daemon (silent)...');
+        const projectRoot = path.resolve(__dirname, '../../');
+        // Use pythonw.exe to guarantee no terminal or console window is ever spawned on Windows
+        const pythonExe = path.join(projectRoot, 'backend', '.venv', 'Scripts', 'pythonw.exe');
+
+        try {
+          const logPath = path.join(projectRoot, 'backend_daemon.log');
+          let outLog = 'ignore';
+          try {
+            outLog = fs.openSync(logPath, 'a');
+          } catch {
+            console.warn('[Electron] Could not open backend_daemon.log exclusively, proceeding with ignore.');
+          }
+          backendProcess = spawn(pythonExe, ['-m', 'uvicorn', 'backend.main:app', '--host', '0.0.0.0', '--port', '8000'], {
+            cwd: projectRoot,
+            detached: true,
+            stdio: ['ignore', outLog, outLog],
+            windowsHide: true
+          });
+          backendProcess.unref();
+          console.log('[Electron] Backend daemon spawned silently with PID:', backendProcess.pid);
+        } catch (err) {
+          console.error('[Electron] Failed to auto-spawn backend:', err);
+        } finally {
+          setTimeout(() => { isSpawningBackend = false; }, 35000);
+        }
+      });
     } else {
       hasSeenHealthyBackend = true;
       consecutiveHealthMisses = 0;

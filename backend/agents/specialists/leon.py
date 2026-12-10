@@ -648,23 +648,33 @@ class LEONSpecialist(BaseSpecialistAgent):
 
         exc_matches = re.findall(r"([A-Za-z_]+(?:Error|Exception))\s*:\s*([^\r\n]+)", err_text)
         file_refs = re.findall(r'File\s+"([^"]+)",\s+line\s+(\d+)', err_text)
+        defs_found = re.findall(r"^\s*(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)", err_text, re.MULTILINE)
         low = err_text.lower()
         needs_wesker = any(
             k in low
-            for k in ("address already in use", "port", "eaddrinuse", "service unavailable", "connection refused", "winerror 10048")
+            for k in ("address already in use", "eaddrinuse", "service unavailable", "connection refused", "winerror 10048")
         )
 
-        actions.append("Analyzed error/traceback signatures")
+        actions.append("Analyzed source/error signatures")
         findings = [{
+            "file_path": raw_file or None,
+            "line_count": len(err_text.splitlines()),
+            "symbols_sampled": defs_found[:15],
             "exceptions": [{"type": t, "message": m.strip()} for t, m in exc_matches[:5]],
             "file_locations": [{"file": f, "line": int(ln)} for f, ln in file_refs[:6]],
             "requires_system_diagnostics": needs_wesker,
         }]
         ev = [
-            f"Detected {len(exc_matches)} exception signature(s) and {len(file_refs)} source frame(s)."
+            f"Detected {len(exc_matches)} exception signature(s), {len(defs_found)} symbol(s), and {len(file_refs)} source frame(s)."
         ]
         if raw_file:
-            ev.append(f"Verified inspection of '{raw_file}'.")
+            ev.append(f"Verified inspection of '{raw_file}' ({len(err_text.splitlines())} line(s)).")
+
+        default_summary = (
+            f"Inspected '{os.path.basename(raw_file)}' ({len(err_text.splitlines())} lines, {len(defs_found)} symbols)."
+            if raw_file
+            else "Error investigation completed; reviewed log patterns."
+        )
 
         return self.build_result(
             mission_id=task.mission_id,
@@ -672,8 +682,8 @@ class LEONSpecialist(BaseSpecialistAgent):
             status=MissionStatus.COMPLETED,
             summary=(
                 f"Investigated error: {exc_matches[-1][0]}: {exc_matches[-1][1]}"
-                if exc_matches
-                else "Error investigation completed; reviewed log patterns."
+                if (exc_matches and task.intent != "code_review")
+                else default_summary
             ),
             findings=findings,
             actions_performed=actions,

@@ -69,8 +69,8 @@ class RemoteAuthManager:
                 return self._ephemeral_secret
 
     def get_or_init_pin(self) -> str:
-        """Returns configured ADA_MOBILE_PIN or generates & persists a random 6-digit local PIN."""
-        env_pin = os.getenv("ADA_MOBILE_PIN", "").strip()
+        """Returns configured ADA_MOBILE_PIN / ANDROID_PIN or generates & persists a random 6-digit local PIN."""
+        env_pin = (os.getenv("ADA_MOBILE_PIN", "") or os.getenv("ANDROID_PIN", "")).strip()
         if env_pin:
             return env_pin
 
@@ -149,7 +149,11 @@ class RemoteAuthManager:
             first_ip = fwd.split(",")[0].strip()
             if not self.is_loopback_ip(first_ip):
                 return True
-        host_hdr = headers.get("host", "").split(":")[0].strip().lower()
+        raw_host = headers.get("host", "").strip().lower()
+        if raw_host.startswith("["):
+            host_hdr = raw_host[1:].split("]", 1)[0]
+        else:
+            host_hdr = raw_host.split(":", 1)[0]
         if host_hdr and host_hdr not in ("127.0.0.1", "localhost", "::1", "testserver"):
             return True
         client = getattr(request_or_ws, "client", None)

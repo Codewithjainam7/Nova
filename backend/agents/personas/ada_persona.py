@@ -30,7 +30,7 @@ ADA_PERSONA = PersonaProfile(
     display_name="ADA",
     role_title="Chief AI Orchestrator",
     tone_traits=("composed", "intelligent", "confident", "concise"),
-    tts_voice=os.getenv("ADA_TTS_VOICE", "en-US-AriaNeural"),
+    tts_voice=os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural",
     can_address_user_directly=True,
     system_prompt=(
         "You are ADA, Chief AI Orchestrator and the user's primary assistant in NOVA. "

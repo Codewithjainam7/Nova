@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import os
-from typing import Any, Dict, List, Optional
+import re
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from backend.agents.coordination.agent_registry import ThreeAgentRegistry
 from backend.agents.coordination.delegation import DelegationCoordinator
@@ -24,8 +25,10 @@ from backend.agents.coordination.shared_context import SharedMissionStore
 from backend.agents.personas import ADA_PERSONA
 from backend.agents.specialists.leon import LEONSpecialist
 from backend.agents.specialists.wesker import WESKERSpecialist
-from backend.autonomous.antigravity_adapter import AntigravityAdapter
 from backend.core.logger import app_logger
+
+if TYPE_CHECKING:
+    from backend.autonomous.antigravity_adapter import AntigravityAdapter
 
 
 class ADAOrchestrator:
@@ -54,7 +57,9 @@ class ADAOrchestrator:
         self.coordinator.register_specialist(AgentId.LEON.value, self.leon)
         self.coordinator.register_specialist(AgentId.WESKER.value, self.wesker)
 
-    def get_antigravity_adapter(self) -> AntigravityAdapter:
+    def get_antigravity_adapter(self) -> "AntigravityAdapter":
+        from backend.autonomous.antigravity_adapter import AntigravityAdapter
+
         if self._antigravity is None:
             self._antigravity = AntigravityAdapter(mission_store=self.mission_store)
         elif self._antigravity.mission_store is None:
@@ -130,41 +135,74 @@ class ADAOrchestrator:
         self.mission_store.save(mission)
         return mission
 
+    @staticmethod
+    def _has_kw(low: str, *keywords: str) -> bool:
+        for kw in keywords:
+            if " " in kw or "." in kw or "-" in kw or "/" in kw:
+                if kw in low:
+                    return True
+            else:
+                if re.search(rf"\b{re.escape(kw)}s?\b", low):
+                    return True
+        return False
+
+    @staticmethod
+    def _extract_file_path(objective: str) -> str:
+        m = re.search(
+            r"(?:[A-Za-z]:)?[\w./\\-]+\.(?:py|tsx?|jsx?|kt|java|md|json|ya?ml|css|html|log)\b",
+            objective,
+        )
+        return m.group(0).strip() if m else ""
+
     def _decompose_objective(self, mission: MissionRecord) -> List[DelegationTask]:
         """Deterministically routes an objective across WESKER / LEON until compound planner binds."""
         low = mission.objective.lower()
         tasks: List[DelegationTask] = []
+        extracted_file = self._extract_file_path(mission.objective)
 
-        needs_sys = any(k in low for k in (
-            "diagnostic", "process", "port", "disk", "storage", "cpu", "ram",
-            "gpu", "service", "powershell", "cmd", "secret", "health", "git status",
+        explicit_code_inspection = bool(extracted_file) or self._has_kw(
+            low, "code review", "inspect", "endpoint", "traceback", "refactor", "debug log"
+        )
+        explicit_os_health = self._has_kw(
+            low,
+            "system health", "system diagnostics", "pc health", "hardware health",
+            "cpu", "ram", "gpu", "disk", "storage", "port audit", "listening port",
+            "open port", "process audit", "running process", "windows service",
+            "powershell", "cmd", "secret scan", "secret", "git status",
             "startup", "dev env", "python --version", "node --version", "restart nova",
-        ))
-        needs_ops = any(k in low for k in (
+            "diagnostic",
+        )
+        needs_sys = explicit_os_health or (
+            not explicit_code_inspection
+            and self._has_kw(low, "health", "port", "process", "service")
+        )
+        needs_ops = explicit_code_inspection or self._has_kw(
+            low,
             "research", "compare", "document", "report", "project", "organize",
-            "plan", "summarize", "browser", "analyze", "investigate", "traceback", "error", "milestone",
-        ))
+            "plan", "summarize", "summary", "browser", "analyze", "investigate",
+            "traceback", "error", "milestone", "audit", "review",
+        )
 
         if needs_sys:
-            if "secret" in low:
+            if self._has_kw(low, "secret"):
                 sys_intent = "secret_scan"
                 sys_tools = [ToolScope.SECURITY_AUDIT]
-            elif "startup" in low:
+            elif self._has_kw(low, "startup"):
                 sys_intent = "startup_audit"
                 sys_tools = [ToolScope.SECURITY_AUDIT]
-            elif "port" in low:
+            elif self._has_kw(low, "port", "listening port", "open port", "port audit"):
                 sys_intent = "port_audit"
                 sys_tools = [ToolScope.WINDOWS_READONLY]
-            elif "process" in low:
+            elif self._has_kw(low, "process", "running process", "process audit"):
                 sys_intent = "process_audit"
                 sys_tools = [ToolScope.WINDOWS_READONLY]
-            elif "dev env" in low or "python --version" in low or "node --version" in low:
+            elif self._has_kw(low, "dev env", "python --version", "node --version"):
                 sys_intent = "dev_env_audit"
                 sys_tools = [ToolScope.WINDOWS_READONLY]
-            elif "restart nova" in low:
+            elif self._has_kw(low, "restart nova"):
                 sys_intent = "restart_nova_service"
                 sys_tools = [ToolScope.WINDOWS_SERVICE_ALLOWLIST]
-            elif "powershell" in low or "cmd" in low or "git status" in low:
+            elif self._has_kw(low, "powershell", "cmd", "git status"):
                 sys_intent = "run_command"
                 sys_tools = [ToolScope.WINDOWS_READONLY]
             else:
@@ -195,22 +233,29 @@ class ADAOrchestrator:
 
         if needs_ops or not tasks:
             dep_ids = [tasks[0].task_id] if tasks else []
-            if "compare" in low:
+            leon_inputs: Dict[str, Any] = {"workspace": mission.workspace, "query": mission.objective}
+            if self._has_kw(low, "compare"):
                 intent = "compare_options"
                 tools = [ToolScope.RESEARCH]
-            elif any(k in low for k in ("research", "search online", "look up")):
+            elif self._has_kw(low, "research", "search online", "look up"):
                 intent = "research"
                 tools = [ToolScope.RESEARCH]
-            elif "organize" in low:
+            elif self._has_kw(low, "organize"):
                 intent = "organize_files"
                 tools = [ToolScope.FILES_SCOPED]
             elif "browser" in low or "http://" in low or "https://" in low:
                 intent = "browser_workflow"
                 tools = [ToolScope.BROWSER]
-            elif any(k in low for k in ("traceback", "investigate error", "debug log")):
-                intent = "investigate_error"
+            elif self._has_kw(low, "traceback", "investigate error", "debug log") or extracted_file:
+                intent = "code_review" if (extracted_file and not self._has_kw(low, "traceback", "error")) else "investigate_error"
                 tools = [ToolScope.PROJECT_TRACKING]
-            elif any(k in low for k in ("draft report", "write report", "prepare document", "prepare report")):
+                if extracted_file:
+                    ws_root = mission.workspace or os.getcwd()
+                    resolved_fp = os.path.abspath(os.path.join(ws_root, extracted_file)) if not os.path.isabs(extracted_file) else extracted_file
+                    leon_inputs["file_path"] = resolved_fp
+                else:
+                    leon_inputs["error_text"] = mission.objective
+            elif self._has_kw(low, "draft report", "write report", "prepare document", "prepare report"):
                 intent = "docs_drafting"
                 tools = [ToolScope.DOCS_DRAFTING]
             else:
@@ -229,7 +274,7 @@ class ADAOrchestrator:
                         PermissionLevel.LEVEL_2_ROUTINE if intent == "organize_files" else PermissionLevel.LEVEL_1_READ_ONLY
                     ),
                     dependencies=dep_ids,
-                    inputs={"workspace": mission.workspace, "query": mission.objective},
+                    inputs=leon_inputs,
                     acceptance_criteria=["Structured operational findings compiled with evidence."],
                 )
             )

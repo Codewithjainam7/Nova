@@ -919,6 +919,8 @@ async def get_briefing_endpoint(boot: bool = False):
         briefing = await engine.generate_boot_briefing()
     else:
         briefing = await engine.generate_comprehensive_briefing()
+    if briefing:
+        _ensure_tts_task(briefing)
     return {"status": "ok", "briefing": briefing}
 
 class MissionRunPayload(BaseModel):
@@ -1009,7 +1011,41 @@ _EDGE_TTS_FAMILY: Optional[int] = None
 
 
 def _clean_tts_text(raw: str) -> str:
-    return (raw or "").replace("*", "").replace("#", "").replace("`", "").strip()
+    txt = (raw or "").replace("\u202f", " ").replace("\u00a0", " ").replace("\u2014", ", ").replace("\u2013", ", ")
+    txt = txt.replace("*", "").replace("#", "").replace("`", "")
+    return " ".join(txt.split()).strip()
+
+
+def _split_tts_chunks(clean_text: str, max_chars: int = 220) -> List[str]:
+    """Splits long briefings into natural sentence chunks so EdgeTTS streams quickly without timeouts."""
+    if len(clean_text) <= max_chars:
+        return [clean_text] if clean_text else []
+    import re
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", clean_text) if s.strip()]
+    chunks: List[str] = []
+    cur = ""
+    for sent in sentences:
+        if len(cur) + len(sent) + 1 <= max_chars:
+            cur = f"{cur} {sent}".strip() if cur else sent
+        else:
+            if cur:
+                chunks.append(cur)
+            if len(sent) <= max_chars:
+                cur = sent
+            else:
+                parts = re.split(r"(?<=[,;:])\s+", sent)
+                sub = ""
+                for p in parts:
+                    if len(sub) + len(p) + 1 <= max_chars:
+                        sub = f"{sub} {p}".strip() if sub else p
+                    else:
+                        if sub:
+                            chunks.append(sub)
+                        sub = p
+                cur = sub
+    if cur:
+        chunks.append(cur)
+    return chunks or [clean_text]
 
 
 def _cache_tts_payload(cache_key: Tuple[str, str], payload: Tuple[bytes, str]) -> Tuple[bytes, str]:
@@ -1082,7 +1118,7 @@ async def _synthesize_winsdk_wav(clean_text: str) -> bytes:
         return b""
 
 
-async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, timeout_s: float = 9.5) -> Optional[bytes]:
+async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, timeout_s: float = 14.0) -> Optional[bytes]:
     """Runs one EdgeTTS synthesis attempt over a specific IP address family (IPv6 or IPv4)."""
     global _EDGE_TTS_FAMILY
     import aiohttp
@@ -1096,7 +1132,7 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
             rate="+12%",
             connector=conn,
             connect_timeout=6,
-            receive_timeout=12,
+            receive_timeout=max(12, int(timeout_s)),
         )
         audio_chunks: List[bytes] = []
 
@@ -1119,25 +1155,26 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
     return None
 
 
-async def _synthesize_edgetts_hedged(clean_text: str, target_voice: str) -> Optional[bytes]:
-    """Fetches EdgeTTS audio reliably across Wi-Fi & 5G hotspots, hedging slow cellular bursts cleanly."""
+async def _synthesize_edgetts_single(clean_text: str, target_voice: str) -> Optional[bytes]:
+    """Fetches EdgeTTS audio reliably across Wi-Fi & 5G hotspots for one bounded text chunk."""
     families = await _probe_edgetts_families()
-    primary = asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=10.0))
-    done, _ = await asyncio.wait({primary}, timeout=3.5)
+    dyn_timeout = max(12.0, min(28.0, 8.0 + len(clean_text) / 30.0))
+    primary = asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=dyn_timeout))
+    done, _ = await asyncio.wait({primary}, timeout=4.5)
     if primary in done:
         res = primary.result()
         if res:
             return res
 
-    # Primary socket is still waiting (>3.5s): hedge fresh socket + alternate family concurrently (up to 10s)
+    # Primary socket is still waiting (>4.5s): hedge fresh socket + alternate family concurrently
     hedged = [
-        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=8.5)),
-        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[1], timeout_s=8.5)),
+        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=dyn_timeout)),
+        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[1], timeout_s=dyn_timeout)),
     ]
     if not primary.done():
         hedged.append(primary)
     try:
-        for fut in asyncio.as_completed(hedged, timeout=9.5):
+        for fut in asyncio.as_completed(hedged, timeout=dyn_timeout):
             try:
                 res = await fut
                 if res:
@@ -1151,6 +1188,18 @@ async def _synthesize_edgetts_hedged(clean_text: str, target_voice: str) -> Opti
             if not t.done():
                 t.cancel()
     return None
+
+
+async def _synthesize_edgetts_hedged(clean_text: str, target_voice: str) -> Optional[bytes]:
+    """Synthesizes long briefings cleanly by chunking sentences concurrently with EdgeTTS Sonia voice."""
+    chunks = _split_tts_chunks(clean_text, max_chars=240)
+    if len(chunks) <= 1:
+        return await _synthesize_edgetts_single(clean_text, target_voice)
+    parts = await asyncio.gather(*(_synthesize_edgetts_single(ch, target_voice) for ch in chunks))
+    if all(parts):
+        return b"".join(p for p in parts if p)
+    # Retry failed whole text once before any offline fallback
+    return await _synthesize_edgetts_single(clean_text, target_voice)
 
 
 async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[bytes, str]:
@@ -1296,14 +1345,19 @@ async def api_tts(
     conn = aiohttp.TCPConnector(family=primary_fam, ttl_dns_cache=300)
     stream_iter = None
     handed_off = False
+    chunks = _split_tts_chunks(content_text, max_chars=240)
+    stream_text = chunks[0] if chunks else content_text
+    remaining_chunks = chunks[1:] if len(chunks) > 1 else []
+    remaining_tasks = [asyncio.create_task(_synthesize_edgetts_single(ch, target_voice)) for ch in remaining_chunks]
+
     try:
         communicate = edge_tts.Communicate(
-            content_text,
+            stream_text,
             target_voice,
             rate="+12%",
             connector=conn,
             connect_timeout=6,
-            receive_timeout=12,
+            receive_timeout=14,
         )
         stream_iter = communicate.stream().__aiter__()
 
@@ -1313,20 +1367,30 @@ async def api_tts(
                 if item.get("type") == "audio" and item.get("data"):
                     return item["data"]
 
-        first_chunk = await asyncio.wait_for(_pull_first_chunk(), timeout=7.5)
+        first_chunk = await asyncio.wait_for(_pull_first_chunk(), timeout=9.0)
         if first_chunk:
             _EDGE_TTS_FAMILY = primary_fam
             handed_off = True
 
-            async def _mp3_stream(first=first_chunk, it=stream_iter, active_conn=conn):
+            async def _mp3_stream(first=first_chunk, it=stream_iter, active_conn=conn, tail_tasks=remaining_tasks):
                 buf = [first]
                 yield first
+                all_ok = True
                 try:
                     async for item in it:
                         if item.get("type") == "audio" and item.get("data"):
                             d = item["data"]
                             buf.append(d)
                             yield d
+                    for idx, t in enumerate(tail_tasks):
+                        part = await t
+                        if not part:
+                            part = await _synthesize_edgetts_single(remaining_chunks[idx], target_voice)
+                        if part:
+                            buf.append(part)
+                            yield part
+                        else:
+                            all_ok = False
                 finally:
                     try:
                         await it.aclose()
@@ -1334,7 +1398,7 @@ async def api_tts(
                         pass
                     if not getattr(active_conn, "closed", True):
                         await active_conn.close()
-                    if buf:
+                    if buf and all_ok:
                         _cache_tts_payload(cache_key, (b"".join(buf), "audio/mpeg"))
 
             _schedule_unmute()
@@ -1344,6 +1408,9 @@ async def api_tts(
                 headers={"X-ADA-Voice": target_voice},
             )
     except Exception as e:
+        for t in remaining_tasks:
+            if not t.done():
+                t.cancel()
         if _EDGE_TTS_FAMILY == primary_fam:
             _EDGE_TTS_FAMILY = None
         app_logger.warning(f"[API TTS] Streaming EdgeTTS fam={primary_fam} hedged fallback: {e}")

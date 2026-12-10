@@ -263,6 +263,61 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
         self.assertEqual(aw_off.status_code, 200)
         self.assertFalse(aw_off.json()["away_mode"]["enabled"])
 
+    def test_runtime_regressions_routing_auth_agy_tts(self):
+        from unittest.mock import patch
+        from types import SimpleNamespace
+        from backend.core.auth import RemoteAuthManager
+        from backend.autonomous.antigravity_adapter import AntigravityAdapter
+        import backend.main as main_mod
+
+        # 1. ANDROID_PIN fallback & IPv6 loopback host handling
+        tmp_pin_mgr = RemoteAuthManager()
+        with patch.dict(os.environ, {"ADA_MOBILE_PIN": "", "ANDROID_PIN": "654321"}, clear=False):
+            self.assertEqual(tmp_pin_mgr.get_or_init_pin(), "654321")
+
+        req_v6 = SimpleNamespace(
+            client=SimpleNamespace(host="::1"),
+            headers={"host": "[::1]:8000"},
+        )
+        self.assertFalse(remote_auth.is_remote_request(req_v6))
+
+        # 2. Antigravity availability mapping in /api/agents
+        with patch.object(
+            AntigravityAdapter,
+            "check_availability",
+            return_value={"available": True, "binary": "C:\\agy.EXE", "version": "1.5.27"},
+        ):
+            ag_resp = self.client.get("/api/agents", headers=self.headers)
+        self.assertEqual(ag_resp.status_code, 200)
+        agy_row = next(a for a in ag_resp.json()["agents"] if a["agent_id"] == "antigravity")
+        self.assertEqual(agy_row["status"], "available")
+        self.assertEqual(agy_row["cli_version"], "1.5.27")
+
+        # 3. Word-boundary & code-inspection routing (no false WESKER port_audit on "report" or code files)
+        orch = ADAOrchestrator(mission_store=self.test_store)
+        m_rep = orch.create_mission(objective="Research FastAPI lifespan best practices and prepare report")
+        tasks_rep = orch._decompose_objective(m_rep)
+        self.assertTrue(tasks_rep)
+        self.assertTrue(all(t.target_agent == AgentId.LEON for t in tasks_rep))
+
+        m_code = orch.create_mission(
+            objective="Inspect backend/core/auth.py health endpoint protection without editing",
+            workspace=os.getcwd(),
+        )
+        tasks_code = orch._decompose_objective(m_code)
+        self.assertEqual([t.target_agent for t in tasks_code], [AgentId.LEON])
+        self.assertEqual(tasks_code[0].intent, "code_review")
+        self.assertTrue(tasks_code[0].inputs.get("file_path", "").endswith("auth.py"))
+
+        # 4. Briefing TTS normalization & sentence chunking
+        cleaned = main_mod._clean_tts_text("Time is 03:03\u202fAM \u2014 all nominal.")
+        self.assertNotIn("\u202f", cleaned)
+        self.assertNotIn("\u2014", cleaned)
+        long_txt = "Sentence one confirms status. " * 12
+        chunks = main_mod._split_tts_chunks(long_txt.strip(), max_chars=120)
+        self.assertGreater(len(chunks), 2)
+        self.assertTrue(all(len(c) <= 120 for c in chunks))
+
 
 if __name__ == "__main__":
     unittest.main()
