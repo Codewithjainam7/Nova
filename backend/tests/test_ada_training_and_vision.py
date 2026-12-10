@@ -1517,6 +1517,39 @@ class TestADATrainingAndVision(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(connected_eps, ["192.168.0.104:46731", "192.168.0.104:48123"])
 
+        # Verify arm_wireless_adb applies safe global settings, reads wlan0 IP directly, arms 5555, and connects <ip>:5555
+        dm_arm = DeviceManager.__new__(DeviceManager)
+        dm_arm.adb_path = "adb.exe"
+        dm_arm.devices_file = str(Path(tempfile.gettempdir()) / "test_known_devices_arm.json")
+        dm_arm.connected_devices = []
+        dm_arm._save_devices = lambda: None
+        DeviceManager._armed_usb_timestamps.clear()
+
+        arm_cmds = []
+
+        def _fake_arm_run(cmd, *args, **kwargs):
+            arm_cmds.append(cmd)
+            s = " ".join(cmd)
+            if "addr show wlan0" in s:
+                return _FakeProc("    inet 192.168.0.104/24 brd 192.168.0.255 scope global dynamic wlan0\n")
+            if "getprop service.adb.tcp.port" in s:
+                return _FakeProc("\n")
+            if "connect 192.168.0.104:5555" in s:
+                return _FakeProc("connected to 192.168.0.104:5555\n")
+            return _FakeProc("")
+
+        with patch.object(dm_arm, "get_connected_devices", return_value=["givgp7sgyp8lhm8p"]), \
+             patch("backend.devices.core.subprocess.run", side_effect=_fake_arm_run), \
+             patch("backend.devices.core.time.sleep"):
+            arm_res = dm_arm.arm_wireless_adb()
+
+        self.assertEqual(arm_res["status"], "ok")
+        self.assertEqual(arm_res["wireless_device"], "192.168.0.104:5555")
+        self.assertIn("adb_allowed_connection_time=0", arm_res["settings_applied"])
+        self.assertIn("wifi_sleep_policy=2", arm_res["settings_applied"])
+        self.assertEqual(dm_arm.connected_devices[0], "192.168.0.104:5555")
+        self.assertTrue(any(c[-2:] == ["tcpip", "5555"] for c in arm_cmds))
+
     def test_file_explorer_organize_subfolder_categories_and_protect_projects(self):
         from backend.desktop.controllers.file_explorer_controller import FileExplorerController
         from backend.planner.core import PlannerCore

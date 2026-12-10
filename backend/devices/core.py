@@ -4,6 +4,7 @@ import os
 import re
 import socket
 import sys
+import threading
 import time
 import subprocess
 from typing import Dict, Any, Optional, List
@@ -21,6 +22,8 @@ class DeviceManager:
     """Manages connections and commands to external devices (like Android phones via ADB)."""
 
     _adb_verified: bool = False
+    _armed_usb_timestamps: Dict[str, float] = {}
+    _arming_usb_serials: set = set()
 
     def __init__(self):
         self.connected_devices = []
@@ -250,6 +253,11 @@ class DeviceManager:
                     elif state == "offline" and ":" in serial:
                         offline_wireless.append(serial)
             if devices:
+                if auto_discover:
+                    usb_serials = [d for d in devices if ":" not in d]
+                    has_fixed_5555 = any(d.endswith(":5555") for d in devices)
+                    if usb_serials and not has_fixed_5555:
+                        self._maybe_arm_usb_async(usb_serials[0])
                 return devices
         except Exception:
             pass
@@ -1445,28 +1453,103 @@ class DeviceManager:
 
         return f"Unknown intent: {intent}"
 
-    def arm_wireless_adb(self) -> Dict[str, Any]:
-        """Enables ADB over TCP/IP port 5555 on an attached USB Android phone and connects wirelessly."""
-        usb_devices = [d for d in self.get_connected_devices(auto_discover=False) if ":" not in d]
-        if not usb_devices:
-            wireless = [d for d in self.get_connected_devices(auto_discover=True) if ":" in d]
-            if wireless:
-                return {"status": "ok", "message": f"Wireless ADB already active on {wireless[0]}.", "device": wireless[0]}
-            return {"status": "error", "message": "No USB Android device detected to arm wireless ADB."}
-
-        usb_id = usb_devices[0]
+    def _get_usb_wlan_ip(self, usb_id: str) -> Optional[str]:
+        """Reads the active Wi-Fi IPv4 address from a USB-connected Android device."""
         try:
-            res = subprocess.run([self.adb_path, "-s", usb_id, "tcpip", "5555"], capture_output=True, text=True, timeout=8)
-            if res.returncode != 0:
-                return {"status": "error", "message": (res.stderr or res.stdout or "tcpip 5555 failed").strip()}
-            time.sleep(1.0)
-            discovered = self.discover_and_reconnect()
-            wireless_id = next((d for d in discovered if ":" in d), None)
+            res = subprocess.run(
+                [self.adb_path, "-s", usb_id, "shell", "ip", "-f", "inet", "addr", "show", "wlan0"],
+                capture_output=True, text=True, timeout=4,
+            )
+            m = re.search(r"inet\s+(\d+\.\d+\.\d+\.\d+)/", res.stdout or "")
+            if m and self._is_private_host_ip(m.group(1)):
+                return m.group(1)
+        except Exception:
+            pass
+        return None
+
+    def _maybe_arm_usb_async(self, usb_id: str):
+        """Arms fixed TCP/IP 5555 & keep-awake settings in the background whenever USB is plugged in."""
+        now = time.monotonic()
+        last_ts = DeviceManager._armed_usb_timestamps.get(usb_id, -9999.0)
+        if usb_id in DeviceManager._arming_usb_serials or (now - last_ts) < 120.0:
+            return
+        DeviceManager._arming_usb_serials.add(usb_id)
+
+        def _worker():
+            try:
+                DeviceManager._armed_usb_timestamps[usb_id] = time.monotonic()
+                phone_ip = self._get_usb_wlan_ip(usb_id)
+                if phone_ip and self._probe_tcp_port(phone_ip, 5555, timeout=0.25):
+                    self.connect(f"{phone_ip}:5555")
+                    return
+                self.arm_wireless_adb(usb_id=usb_id)
+            except Exception as e:
+                app_logger.debug(f"[Auto-ADB] Background USB arm notice: {e}")
+            finally:
+                DeviceManager._arming_usb_serials.discard(usb_id)
+
+        threading.Thread(target=_worker, daemon=True, name=f"arm-usb-{usb_id[:8]}").start()
+
+    def arm_wireless_adb(self, usb_id: Optional[str] = None) -> Dict[str, Any]:
+        """Configures safe keep-awake ADB settings and arms fixed TCP/IP port 5555 on an attached USB phone."""
+        if not usb_id:
+            usb_devices = [d for d in self.get_connected_devices(auto_discover=False) if ":" not in d]
+            if not usb_devices:
+                wireless = [d for d in self.get_connected_devices(auto_discover=True) if ":" in d]
+                if wireless:
+                    return {"status": "ok", "message": f"Wireless ADB already active on {wireless[0]}.", "device": wireless[0]}
+                return {"status": "error", "message": "No USB Android device detected to arm wireless ADB."}
+            usb_id = usb_devices[0]
+
+        try:
+            # 1. Disable 7-day ADB authorization timeout & prevent Wi-Fi sleep while plugged/awake (official global settings)
+            settings_applied = []
+            for key, val in (("adb_allowed_connection_time", "0"), ("wifi_sleep_policy", "2")):
+                try:
+                    s_res = subprocess.run(
+                        [self.adb_path, "-s", usb_id, "shell", "settings", "put", "global", key, val],
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    if s_res.returncode == 0:
+                        settings_applied.append(f"{key}={val}")
+                except Exception:
+                    pass
+
+            # 2. Read phone Wi-Fi IP directly over USB
+            phone_ip = self._get_usb_wlan_ip(usb_id)
+
+            # 3. Ensure adbd listens on fixed port 5555
+            prop_res = subprocess.run(
+                [self.adb_path, "-s", usb_id, "shell", "getprop", "service.adb.tcp.port"],
+                capture_output=True, text=True, timeout=4,
+            )
+            already_5555 = (prop_res.stdout or "").strip() == "5555"
+            if not already_5555:
+                res = subprocess.run([self.adb_path, "-s", usb_id, "tcpip", "5555"], capture_output=True, text=True, timeout=8)
+                if res.returncode != 0:
+                    return {"status": "error", "message": (res.stderr or res.stdout or "tcpip 5555 failed").strip()}
+                time.sleep(1.5)
+
+            # 4. Connect directly to <phone_ip>:5555 (or fall back to mDNS/ARP sweep) and persist in known_devices.json
+            wireless_id = None
+            if phone_ip:
+                candidate = f"{phone_ip}:5555"
+                if self.connect(candidate):
+                    wireless_id = candidate
+            if not wireless_id:
+                discovered = self.discover_and_reconnect()
+                wireless_id = next((d for d in discovered if ":" in d), None)
+
+            DeviceManager._armed_usb_timestamps[usb_id] = time.monotonic()
             return {
                 "status": "ok",
                 "usb_device": usb_id,
                 "wireless_device": wireless_id,
-                "message": f"Armed ADB port 5555 on {usb_id}" + (f" and linked {wireless_id}." if wireless_id else "."),
+                "settings_applied": settings_applied,
+                "message": (
+                    f"Armed ADB port 5555 on {usb_id}"
+                    + (f" and linked {wireless_id}." if wireless_id else ".")
+                ),
             }
         except Exception as e:
             return {"status": "error", "message": f"Failed to arm wireless ADB: {e}"}
