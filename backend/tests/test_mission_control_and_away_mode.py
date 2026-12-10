@@ -318,6 +318,24 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
         self.assertGreater(len(chunks), 2)
         self.assertTrue(all(len(c) <= 120 for c in chunks))
 
+        # 5. Media controller active-session selection (playing beats stale paused current)
+        from backend.island.media_controller import _select_active_session
+
+        class _Sess:
+            def __init__(self, pb_status):
+                self._st = pb_status
+
+            def get_playback_info(self):
+                return SimpleNamespace(playback_status=self._st)
+
+        paused_cur = _Sess(5)
+        playing_spotify = _Sess(4)
+        fake_mgr = SimpleNamespace(
+            get_sessions=lambda: [paused_cur, playing_spotify],
+            get_current_session=lambda: paused_cur,
+        )
+        self.assertIs(_select_active_session(fake_mgr), playing_spotify)
+
 
 if __name__ == "__main__":
     unittest.main()
