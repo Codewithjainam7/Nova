@@ -339,6 +339,99 @@ class KernelPipeline:
                         content=reply_txt
                     )
 
+            # Three-Agent Specialist Delegation & Voice Fast-Path (ADA -> LEON / WESKER)
+            import re as _agent_re
+            raw_clean = user_intent.strip()
+            both_spec_m = _agent_re.match(
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make|test)\s+(?:leon\s+and\s+wesker|wesker\s+and\s+leon|both\s+(?:agents?|specialists?))\b(.*)$",
+                raw_clean,
+                flags=_agent_re.IGNORECASE,
+            )
+            single_say_m = None if both_spec_m else _agent_re.match(
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make)\s+(leon|wesker)\s+(?:to\s+)?(?:say|speak|read|talk)\b[\s:,-]*(.*)$",
+                raw_clean,
+                flags=_agent_re.IGNORECASE,
+            )
+            single_task_m = None if (both_spec_m or single_say_m) else _agent_re.match(
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:(?:ask|tell|have|let|assign)\s+(leon|wesker)\s+(?:to\s+)?|run\s+(?:a\s+)?(?:three[- ]agent\s+)?mission\s+(?:to|for)?\s*)([\s\S]+)$",
+                raw_clean,
+                flags=_agent_re.IGNORECASE,
+            )
+
+            if both_spec_m or single_say_m or single_task_m:
+                from backend.agents.orchestrator import ADAOrchestrator
+                from backend.agents.coordination.schema import AgentId
+                orch = di_container.resolve(ADAOrchestrator)
+                if orch is None:
+                    orch = ADAOrchestrator()
+                    di_container.register_singleton(ADAOrchestrator, orch)
+
+                spoken_segments = []
+                if single_say_m:
+                    target_ag = single_say_m.group(1).lower()
+                    phrase = single_say_m.group(2).strip().strip('"\'')
+                    if not phrase or phrase.lower() in {"hello", "hi", "something", "anything", "introduce yourself", "intro", "status", "report"}:
+                        spoken_line = (
+                            "Leon S. Kennedy reporting. Research, file inspection, and operational drafting are standing by under ADA coordination."
+                            if target_ag == "leon"
+                            else "Albert Wesker here. All system diagnostics, port audits, and security verification protocols are operational."
+                        )
+                    else:
+                        spoken_line = phrase
+                    spoken_segments = [{"agent": target_ag, "text": spoken_line}]
+                    reply_txt = f"**[{target_ag.upper()}]**: {spoken_line}"
+                else:
+                    if both_spec_m:
+                        tail = (both_spec_m.group(1) or "").strip()
+                        tail_low = _agent_re.sub(r"^(?:to\s+)?(?:say|speak|talk|introduce|report|check|give\s+status)\s*", "", tail, flags=_agent_re.IGNORECASE).strip()
+                        if not tail_low or tail_low.lower() in {"something", "anything", "yourself", "yourselves", "hello", "status"}:
+                            objective_text = "Check system health, listening ports, and summarize project workspace readiness"
+                        else:
+                            objective_text = tail_low
+                    else:
+                        explicit_ag = single_task_m.group(1).lower() if single_task_m and single_task_m.group(1) else None
+                        objective_text = (single_task_m.group(2) if single_task_m else raw_clean).strip()
+                        if explicit_ag == "wesker" and not any(
+                            k in objective_text.lower()
+                            for k in ("health", "cpu", "ram", "gpu", "disk", "port", "process", "secret", "startup", "git", "diagnostic", "powershell", "cmd")
+                        ):
+                            objective_text = f"system diagnostics: {objective_text}"
+
+                    await self._stream_progress(session, "Delegating task via ADA Orchestrator...")
+                    mission = orch.create_mission(objective=objective_text, workspace=os.getcwd())
+                    planned = orch.plan_mission(mission.mission_id)
+                    if single_task_m and single_task_m.group(1):
+                        wanted_ag = single_task_m.group(1).lower()
+                        if wanted_ag == "leon" and not any(t.target_agent == AgentId.LEON for t in planned):
+                            mission = orch.create_mission(objective=f"analyze {objective_text}", workspace=os.getcwd())
+                            orch.plan_mission(mission.mission_id)
+                    res_m = await orch.run_mission(mission.mission_id)
+
+                    lines = [f"Mission `{res_m.mission_id}` ({res_m.status.value.upper()} • tier `{res_m.completion_tier.value}`):"]
+                    for rep in res_m.specialist_reports:
+                        ag_key = str(rep.agent or "ada").strip().lower()
+                        lines.append(f"• **[{rep.agent}]** ({rep.status}): {rep.summary}")
+                        if rep.summary:
+                            spoken_segments.append({"agent": ag_key, "text": rep.summary})
+                    if not spoken_segments:
+                        summary_txt = (res_m.final_report or {}).get("summary_text") or f"Mission {res_m.mission_id} finished with status {res_m.status.value}."
+                        lines.append(summary_txt)
+                        spoken_segments.append({"agent": "ada", "text": summary_txt})
+                    reply_txt = "\n".join(lines)
+
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(
+                    request_id=request.request_id,
+                    session_id=session.session_id,
+                    status=KernelState.COMPLETED,
+                    content=reply_txt,
+                    metrics={
+                        "spoken_segments": spoken_segments,
+                        "agent_voice": spoken_segments[0]["agent"] if len(spoken_segments) == 1 else "multi",
+                    },
+                )
+
             # Phase 4: Memory Integration (Two-Tier Cognitive Injection)
             session.update_state(KernelState.PLANNING)
             await self.event_bus.publish(KernelEventType.PLANNING_STARTED, session)

@@ -1718,15 +1718,36 @@ async def websocket_chat(websocket: WebSocket):
 
                 ast_msg.content = response.content if response.content else "Processing complete."
                 await chat.update_message(conv_id, ast_msg.message_id, ast_msg.content)
-                await _prewarm_tts(ast_msg.content, max_wait=4.5)
+                spoken_segments = None
+                if isinstance(getattr(response, "metrics", None), dict):
+                    raw_segs = response.metrics.get("spoken_segments")
+                    if isinstance(raw_segs, list) and raw_segs:
+                        spoken_segments = raw_segs
+                if spoken_segments:
+                    first_seg = spoken_segments[0]
+                    _ensure_tts_task(
+                        str(first_seg.get("text", "")),
+                        agent=first_seg.get("agent"),
+                    )
+                    for tail_seg in spoken_segments[1:]:
+                        _ensure_tts_task(
+                            str(tail_seg.get("text", "")),
+                            agent=tail_seg.get("agent"),
+                        )
+                else:
+                    await _prewarm_tts(ast_msg.content, max_wait=4.5)
+
+                msg_payload = {
+                    "id": ast_msg.message_id,
+                    "role": "assistant",
+                    "content": ast_msg.content,
+                }
+                if spoken_segments:
+                    msg_payload["spoken_segments"] = spoken_segments
 
                 await _send_safe({
                     "type": "message_complete",
-                    "message": {
-                        "id": ast_msg.message_id,
-                        "role": "assistant",
-                        "content": ast_msg.content
-                    }
+                    "message": msg_payload,
                 })
             except WebSocketDisconnect:
                 raise

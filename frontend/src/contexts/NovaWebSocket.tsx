@@ -97,18 +97,20 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
                 id: data.message?.id || Date.now().toString(),
                 role: data.message?.role || 'assistant',
                 content: data.message?.content || '',
-                timestamp: Date.now()
+                timestamp: Date.now(),
+                spoken_segments: data.message?.spoken_segments,
               });
             } else {
               const lastMsg = messages[messages.length - 1];
               if (lastMsg && lastMsg.role === 'assistant') {
-                replaceLastMessage(data.message?.content || '');
+                replaceLastMessage(data.message?.content || '', data.message?.spoken_segments);
               } else {
                 addMessage({
                   id: data.message?.id || Date.now().toString(),
                   role: data.message?.role || 'assistant',
                   content: data.message?.content || '',
-                  timestamp: Date.now()
+                  timestamp: Date.now(),
+                  spoken_segments: data.message?.spoken_segments,
                 });
               }
             }

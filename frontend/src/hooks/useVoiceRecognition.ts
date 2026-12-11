@@ -251,6 +251,137 @@ export const stopAdaSpeaking = () => {
  * Never uses Windows SAPI / Zira robotic voices.
  * Deduplicates calls to prevent two voices from ever playing at once.
  */
+export interface SpokenSegment {
+  text: string;
+  agent?: string;
+}
+
+export interface VoicePlaybackStatus {
+  active: boolean;
+  phase: 'idle' | 'synthesizing' | 'playing';
+  agent: string | null;
+}
+
+let activePlaybackSeqId = 0;
+let currentVoiceStatus: VoicePlaybackStatus = { active: false, phase: 'idle', agent: null };
+const voiceStatusListeners = new Set<(st: VoicePlaybackStatus) => void>();
+
+function setVoicePlaybackStatus(next: VoicePlaybackStatus) {
+  currentVoiceStatus = next;
+  voiceStatusListeners.forEach((cb) => {
+    try {
+      cb(next);
+    } catch {}
+  });
+}
+
+export function subscribeVoicePlayback(cb: (st: VoicePlaybackStatus) => void): () => void {
+  voiceStatusListeners.add(cb);
+  try {
+    cb(currentVoiceStatus);
+  } catch {}
+  return () => {
+    voiceStatusListeners.delete(cb);
+  };
+}
+
+export function stopSpeaking() {
+  activePlaybackSeqId += 1;
+  if (activeAudio) {
+    try {
+      activeAudio.pause();
+      activeAudio.currentTime = 0;
+    } catch {}
+    activeAudio = null;
+    activeAudioStartedAt = 0;
+  }
+  if (typeof window !== 'undefined' && window.speechSynthesis) {
+    try {
+      window.speechSynthesis.cancel();
+    } catch {}
+  }
+  setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
+}
+
+function playSingleUtterance(cleanText: string, normAgent: string, seqId: number, onFinished?: () => void) {
+  try {
+    const agentParam = normAgent ? `&agent=${encodeURIComponent(normAgent)}` : '';
+    const ttsUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}${agentParam}&_v=${ADA_TTS_BOOT_TOKEN}`;
+    const audio = new Audio(ttsUrl);
+    audio.preload = 'auto';
+    audio.playbackRate = 1.0;
+    activeAudio = audio;
+    activeAudioStartedAt = Date.now();
+    const speakerLabel = normAgent || 'ada';
+    setVoicePlaybackStatus({ active: true, phase: 'synthesizing', agent: speakerLabel });
+    console.info('[ADA Voice] Speaking:', speakerLabel, cleanText);
+
+    let finished = false;
+    const finishOnce = (continueNext: boolean) => {
+      if (finished) return;
+      finished = true;
+      if (activeAudio === audio) {
+        activeAudio = null;
+        activeAudioStartedAt = 0;
+      }
+      if (continueNext && seqId === activePlaybackSeqId && onFinished) {
+        onFinished();
+      } else if (seqId === activePlaybackSeqId) {
+        setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
+      }
+    };
+
+    audio.onplaying = () => {
+      if (seqId === activePlaybackSeqId && activeAudio === audio) {
+        setVoicePlaybackStatus({ active: true, phase: 'playing', agent: speakerLabel });
+      }
+    };
+    audio.onended = () => finishOnce(true);
+    audio.onerror = () => finishOnce(true);
+    audio.onpause = () => {
+      if (!audio.ended) finishOnce(false);
+    };
+
+    audio.play().catch((err) => {
+      console.warn('[ADA Voice] Audio playback note:', err);
+      finishOnce(true);
+    });
+  } catch (e) {
+    console.error('[ADA Voice] Playback initialization error:', e);
+    activeAudio = null;
+    activeAudioStartedAt = 0;
+    if (seqId === activePlaybackSeqId && onFinished) {
+      onFinished();
+    } else if (seqId === activePlaybackSeqId) {
+      setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
+    }
+  }
+}
+
+export const speakSequence = (segments: SpokenSegment[]) => {
+  const cleaned = (segments || [])
+    .map((seg) => ({
+      text: (seg.text || '').replace(/[*#_`]/g, '').trim(),
+      agent: (seg.agent || '').trim().toLowerCase(),
+    }))
+    .filter((seg) => seg.text.length > 0);
+  if (cleaned.length === 0) return;
+
+  stopSpeaking();
+  const seqId = activePlaybackSeqId;
+  const playAt = (idx: number) => {
+    if (seqId !== activePlaybackSeqId || idx >= cleaned.length) {
+      if (seqId === activePlaybackSeqId) {
+        setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
+      }
+      return;
+    }
+    const item = cleaned[idx];
+    playSingleUtterance(item.text, item.agent === 'ada' ? '' : item.agent, seqId, () => playAt(idx + 1));
+  };
+  playAt(0);
+};
+
 export const speakResponse = (text: string, agent?: string) => {
   if (!text || !text.trim()) return;
 
@@ -258,7 +389,8 @@ export const speakResponse = (text: string, agent?: string) => {
   if (!cleanText) return;
 
   const normAgent = agent ? agent.trim().toLowerCase() : '';
-  const dedupeKey = normAgent ? `${normAgent}:${cleanText}` : cleanText;
+  const resolvedAgent = normAgent === 'ada' ? '' : normAgent;
+  const dedupeKey = resolvedAgent ? `${resolvedAgent}:${cleanText}` : cleanText;
 
   // Prevent duplicate execution if triggered multiple times within 3 seconds
   const now = Date.now();
@@ -268,51 +400,7 @@ export const speakResponse = (text: string, agent?: string) => {
   lastSpokenText = dedupeKey;
   lastSpokenTime = now;
 
-  // Cancel any existing audio playback
-  if (activeAudio) {
-    try {
-      activeAudio.pause();
-      activeAudio.currentTime = 0;
-    } catch {}
-    activeAudio = null;
-    activeAudioStartedAt = 0;
-  }
-
-  // Make sure native browser speech synthesis is permanently silenced
-  if (typeof window !== 'undefined' && window.speechSynthesis) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {}
-  }
-
-  // Play via ADA V2 Studio Neural Voice or RVC specialist voice endpoint
-  try {
-    const agentParam = normAgent ? `&agent=${encodeURIComponent(normAgent)}` : '';
-    const ttsUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}${agentParam}&_v=${ADA_TTS_BOOT_TOKEN}`;
-    const audio = new Audio(ttsUrl);
-    audio.preload = 'auto';
-    audio.playbackRate = 1.0;
-    activeAudio = audio;
-    activeAudioStartedAt = Date.now();
-    console.info('[ADA Voice] Speaking:', cleanText);
-
-    const clearIfCurrent = () => {
-      if (activeAudio === audio) {
-        activeAudio = null;
-        activeAudioStartedAt = 0;
-      }
-    };
-    audio.onended = clearIfCurrent;
-    audio.onerror = clearIfCurrent;
-    audio.onpause = clearIfCurrent;
-
-    audio.play().catch((err) => {
-      console.warn('[ADA Voice] Audio playback note:', err);
-      clearIfCurrent();
-    });
-  } catch (e) {
-    console.error('[ADA Voice] Playback initialization error:', e);
-    activeAudio = null;
-    activeAudioStartedAt = 0;
-  }
+  stopSpeaking();
+  const seqId = activePlaybackSeqId;
+  playSingleUtterance(cleanText, resolvedAgent, seqId);
 };

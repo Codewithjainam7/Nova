@@ -472,6 +472,54 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
                 mock_comm.assert_called_once_with("Status verified.", "en-US-GuyNeural")
         asyncio.run(_check_synth_none())
 
+    def test_kernel_pipeline_chat_delegation_and_spoken_segments(self):
+        import asyncio
+        from backend.kernel.events import KernelEventBus
+        from backend.kernel.pipeline import KernelPipeline
+        from backend.kernel.schema import KernelRequest, KernelState
+        from backend.kernel.session import KernelSession
+
+        async def _run():
+            pipe = KernelPipeline(KernelEventBus())
+            sess1 = KernelSession()
+            r1 = await pipe.execute(
+                sess1,
+                KernelRequest(user_input="Ask Leon to say all diagnostics verified", conversation_id="conv_say"),
+            )
+            self.assertEqual(r1.status, KernelState.COMPLETED)
+            self.assertIn("[LEON]", r1.content)
+            self.assertEqual(
+                r1.metrics.get("spoken_segments"),
+                [{"agent": "leon", "text": "all diagnostics verified"}],
+            )
+
+            sess2 = KernelSession()
+            r2 = await pipe.execute(
+                sess2,
+                KernelRequest(
+                    user_input="Ask Wesker to check CPU, RAM, and system health",
+                    conversation_id="conv_wesker",
+                ),
+            )
+            self.assertEqual(r2.status, KernelState.COMPLETED)
+            segs2 = r2.metrics.get("spoken_segments") or []
+            self.assertTrue(any(s.get("agent") == "wesker" for s in segs2))
+
+            sess3 = KernelSession()
+            r3 = await pipe.execute(
+                sess3,
+                KernelRequest(
+                    user_input="Have Leon and Wesker check CPU, RAM, and analyze backend readiness",
+                    conversation_id="conv_both",
+                ),
+            )
+            self.assertEqual(r3.status, KernelState.COMPLETED)
+            segs3 = r3.metrics.get("spoken_segments") or []
+            agents_spoken = {s.get("agent") for s in segs3}
+            self.assertTrue({"wesker", "leon"}.issubset(agents_spoken), f"Expected both wesker and leon in {segs3}")
+
+        asyncio.run(_run())
+
 
 if __name__ == "__main__":
     unittest.main()

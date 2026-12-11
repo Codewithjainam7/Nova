@@ -10,7 +10,7 @@ import { GestureController } from './GestureController';
 import { SystemHUD } from './SystemHUD';
 import { WidgetCustomizerModal } from '../HUD/WidgetCustomizerModal';
 import { LiveVisionHUD } from '../Vision/LiveVisionHUD';
-import { useVoiceRecognition, speakResponse } from '../../hooks/useVoiceRecognition';
+import { useVoiceRecognition, speakResponse, speakSequence } from '../../hooks/useVoiceRecognition';
 import { useNovaWebSocket } from '../../contexts/NovaWebSocket';
 import { useNovaStore } from '../../store/useNovaStore';
 import { useWidgetStore } from '../../store/useWidgetStore';
@@ -70,15 +70,23 @@ export const BrainScene: React.FC = () => {
   // Watch for new assistant messages
   const lastAssistantMsg = messages.filter(m => m.role === 'assistant').slice(-1)[0];
   const lastAssistantContent = lastAssistantMsg?.content;
+  const lastSpokenMsgKeyRef = React.useRef<string>('');
 
-  // Update response when streaming completes
+  // Update response when streaming completes (play specialist RVC segments if present)
   React.useEffect(() => {
     if (lastAssistantContent && !isStreaming && lastAssistantContent !== 'Thinking...') {
       setResponse(lastAssistantContent);
       setIsProcessing(false);
-      speakResponse(lastAssistantContent);
+      const dedupeKey = `${lastAssistantMsg?.id || ''}:${lastAssistantContent}`;
+      if (lastSpokenMsgKeyRef.current === dedupeKey) return;
+      lastSpokenMsgKeyRef.current = dedupeKey;
+      if (lastAssistantMsg?.spoken_segments && lastAssistantMsg.spoken_segments.length > 0) {
+        speakSequence(lastAssistantMsg.spoken_segments);
+      } else {
+        speakResponse(lastAssistantContent);
+      }
     }
-  }, [lastAssistantContent, isStreaming]);
+  }, [lastAssistantContent, lastAssistantMsg, isStreaming]);
 
   const handleVoiceResult = useCallback((result: { transcript: string; isFinal: boolean }) => {
     if (result.isFinal) {

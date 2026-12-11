@@ -2,11 +2,17 @@ import { create } from 'zustand';
 
 export type Role = 'user' | 'assistant' | 'system';
 
+export interface SpokenSegmentPayload {
+  agent?: string;
+  text: string;
+}
+
 export interface Message {
   id: string;
   role: Role;
   content: string;
   timestamp: number;
+  spoken_segments?: SpokenSegmentPayload[];
 }
 
 export interface ExecutionStep {
@@ -74,7 +80,7 @@ interface NovaState {
   clearNotifications: () => void;
   addMessage: (msg: Message) => void;
   updateLastMessage: (content: string) => void;
-  replaceLastMessage: (content: string) => void;
+  replaceLastMessage: (content: string, spoken_segments?: SpokenSegmentPayload[]) => void;
   addExecutionStep: (step: ExecutionStep) => void;
   updateExecutionStep: (id: string, status: ExecutionStep['status']) => void;
   clearExecutionTimeline: () => void;
@@ -170,10 +176,14 @@ export const useNovaStore = create<NovaState>((set) => ({
     return { messages: msgs };
   }),
 
-  replaceLastMessage: (content) => set((state) => {
+  replaceLastMessage: (content, spoken_segments) => set((state) => {
     const msgs = [...state.messages];
     if (msgs.length > 0) {
-      msgs[msgs.length - 1].content = content;
+      msgs[msgs.length - 1] = {
+        ...msgs[msgs.length - 1],
+        content,
+        ...(spoken_segments && spoken_segments.length > 0 ? { spoken_segments } : {}),
+      };
     }
     return { messages: msgs };
   }),

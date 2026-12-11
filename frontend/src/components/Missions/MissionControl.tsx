@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Bot,
   Shield,
@@ -16,9 +16,16 @@ import {
   AlertTriangle,
   Plus,
   Volume2,
+  VolumeX,
 } from 'lucide-react';
 import clsx from 'clsx';
-import { speakResponse } from '../../hooks/useVoiceRecognition';
+import {
+  speakResponse,
+  speakSequence,
+  stopSpeaking,
+  subscribeVoicePlayback,
+  type VoicePlaybackStatus,
+} from '../../hooks/useVoiceRecognition';
 
 interface AgentStatusItem {
   agent_id: string;
@@ -136,6 +143,24 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
   const [selectedMissionId, setSelectedMissionId] = useState<string | null>(null);
   const [newObjective, setNewObjective] = useState('');
   const [loading, setLoading] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState<VoicePlaybackStatus>({ active: false, phase: 'idle', agent: null });
+  const [autoVoiceReports, setAutoVoiceReports] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('nova_mc_auto_voice');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const pendingSpokenMissionsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => subscribeVoicePlayback(setVoiceStatus), []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nova_mc_auto_voice', String(autoVoiceReports));
+    } catch {}
+  }, [autoVoiceReports]);
 
   const notify = (msg: string) => {
     if (onToast) onToast(msg);
@@ -149,6 +174,27 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
     notify(isRvc ? `Synthesizing ${key.toUpperCase()} RVC voice...` : `Speaking as ${key.toUpperCase()}...`);
     speakResponse(spoken, key === 'ada' ? undefined : key);
   };
+
+  const handleSpeakMissionReports = useCallback(
+    (mission: MissionItem) => {
+      const segs = (mission.specialist_reports || [])
+        .filter((r) => Boolean((r.summary || '').trim()))
+        .map((r) => ({
+          agent: (r.agent || 'ada').trim().toLowerCase(),
+          text: r.summary,
+        }));
+      if (segs.length === 0) {
+        const fallback = mission.final_report?.summary_text || mission.error || '';
+        if (fallback) {
+          speakResponse(fallback);
+        }
+        return;
+      }
+      notify(`Speaking ${segs.map((s) => s.agent.toUpperCase()).join(' & ')} report...`);
+      speakSequence(segs);
+    },
+    [],
+  );
 
   const fetchBriefing = useCallback(async () => {
     try {
@@ -174,7 +220,19 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
         fetch(`${API_BASE}/api/missions`).then(async (r) => {
           if (!r.ok) return;
           const d = await r.json();
-          setMissions(d.missions || []);
+          const list: MissionItem[] = d.missions || [];
+          setMissions(list);
+          for (const m of list) {
+            if (pendingSpokenMissionsRef.current.has(m.mission_id)) {
+              const st = (m.status || '').toLowerCase();
+              if (!['assigned', 'planning', 'running', 'verifying'].includes(st)) {
+                pendingSpokenMissionsRef.current.delete(m.mission_id);
+                if (autoVoiceReports) {
+                  handleSpeakMissionReports(m);
+                }
+              }
+            }
+          }
         }),
         fetch(`${API_BASE}/api/approvals`).then(async (r) => {
           if (!r.ok) return;
@@ -258,9 +316,16 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
         body: JSON.stringify({ objective: newObjective.trim(), priority: 'normal', auto_run: true }),
       });
       if (res.ok) {
+        const created = await res.json();
+        const createdId = created?.mission?.mission_id;
         setNewObjective('');
+        if (createdId) {
+          setSelectedMissionId(createdId);
+          pendingSpokenMissionsRef.current.add(createdId);
+        }
         notify('Mission assigned to ADA.');
         refreshAll();
+        setTimeout(() => refreshAll(false), 1200);
       } else {
         notify(`Failed to assign mission (${res.status}).`);
       }
@@ -347,7 +412,32 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {voiceStatus.active && (
+            <button
+              type="button"
+              onClick={stopSpeaking}
+              className="px-3 py-2 rounded-xl text-xs font-mono bg-emerald-500/20 border border-emerald-400/50 text-emerald-100 hover:bg-rose-500/25 hover:border-rose-400/50 flex items-center gap-1.5 cursor-pointer"
+              title="Click to stop voice playback"
+            >
+              <Volume2 className="w-3.5 h-3.5 animate-pulse" />
+              {voiceStatus.phase === 'synthesizing' ? 'Synth' : 'Speaking'}: {(voiceStatus.agent || 'ADA').toUpperCase()} • Stop
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setAutoVoiceReports((v) => !v)}
+            className={clsx(
+              'px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer transition-colors',
+              autoVoiceReports
+                ? 'bg-emerald-500/15 border-emerald-400/45 text-emerald-100 hover:bg-emerald-500/25'
+                : 'bg-white/[0.06] border-white/15 text-slate-300 hover:bg-white/10',
+            )}
+            title="Automatically speak specialist reports in LEON & WESKER RVC voices when missions complete"
+          >
+            {autoVoiceReports ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            Auto-Voice: {autoVoiceReports ? 'ON' : 'OFF'}
+          </button>
           <button
             onClick={toggleAwayMode}
             className={clsx(
@@ -402,10 +492,24 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
                   type="button"
                   onClick={() => handlePlayAgentVoice(ag.agent_id)}
                   title={agentVoices[ag.agent_id.toLowerCase()]?.engine || `Test ${ag.agent_id.toUpperCase()} voice`}
-                  className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30 flex items-center gap-1 cursor-pointer shrink-0"
+                  className={clsx(
+                    'px-2 py-0.5 rounded-full text-[10px] font-mono border flex items-center gap-1 cursor-pointer shrink-0 transition-colors',
+                    voiceStatus.active && (voiceStatus.agent || 'ada') === ag.agent_id.toLowerCase()
+                      ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100'
+                      : 'bg-cyan-500/15 border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30',
+                  )}
                 >
-                  <Volume2 className="w-3 h-3" />
-                  {agentVoices[ag.agent_id.toLowerCase()]?.available && (ag.agent_id.toLowerCase() === 'leon' || ag.agent_id.toLowerCase() === 'wesker')
+                  <Volume2
+                    className={clsx(
+                      'w-3 h-3',
+                      voiceStatus.active && (voiceStatus.agent || 'ada') === ag.agent_id.toLowerCase() && 'animate-pulse',
+                    )}
+                  />
+                  {voiceStatus.active && (voiceStatus.agent || 'ada') === ag.agent_id.toLowerCase()
+                    ? voiceStatus.phase === 'synthesizing'
+                      ? 'Synth...'
+                      : 'Speaking'
+                    : agentVoices[ag.agent_id.toLowerCase()]?.available && (ag.agent_id.toLowerCase() === 'leon' || ag.agent_id.toLowerCase() === 'wesker')
                     ? 'RVC Voice'
                     : 'Voice'}
                 </button>
@@ -561,7 +665,17 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
                   )}
                   {(selectedMission.specialist_reports || []).length > 0 && (
                     <div className="space-y-1">
-                      <div className="text-cyan-300 font-semibold">Specialist Reports:</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-cyan-300 font-semibold">Specialist Reports:</div>
+                        <button
+                          type="button"
+                          onClick={() => handleSpeakMissionReports(selectedMission)}
+                          className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30 flex items-center gap-1 text-[10px] font-mono cursor-pointer"
+                        >
+                          <Volume2 className="w-3 h-3" />
+                          Speak All
+                        </button>
+                      </div>
                       {selectedMission.specialist_reports!.map((rep, idx) => {
                         const repAgentKey = (rep.agent || '').trim().toLowerCase();
                         return (
