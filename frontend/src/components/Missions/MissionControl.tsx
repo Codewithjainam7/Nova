@@ -15,8 +15,10 @@ import {
   FileCheck2,
   AlertTriangle,
   Plus,
+  Volume2,
 } from 'lucide-react';
 import clsx from 'clsx';
+import { speakResponse } from '../../hooks/useVoiceRecognition';
 
 interface AgentStatusItem {
   agent_id: string;
@@ -106,11 +108,24 @@ interface StructuredBriefing {
 
 type ControlSubTab = 'missions' | 'approvals' | 'events_calls' | 'briefing';
 
+interface VoiceEngineInfo {
+  agent_id: string;
+  available: boolean;
+  engine: string;
+}
+
+const VOICE_PREVIEW_SAMPLES: Record<string, string> = {
+  ada: 'ADA systems online. All monitoring and autonomous workflows are standing by, sir.',
+  leon: 'Leon S. Kennedy reporting. Research findings are compiled and verified.',
+  wesker: 'Albert Wesker here. All system diagnostics and security audits are within parameters.',
+};
+
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || 'http://127.0.0.1:8000';
 
 export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ onToast }) => {
   const [subTab, setSubTab] = useState<ControlSubTab>('missions');
   const [agents, setAgents] = useState<AgentStatusItem[]>([]);
+  const [agentVoices, setAgentVoices] = useState<Record<string, VoiceEngineInfo>>({});
   const [gitInfo, setGitInfo] = useState<GitStatusInfo>({});
   const [missions, setMissions] = useState<MissionItem[]>([]);
   const [approvals, setApprovals] = useState<ApprovalItem[]>([]);
@@ -124,6 +139,15 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
 
   const notify = (msg: string) => {
     if (onToast) onToast(msg);
+  };
+
+  const handlePlayAgentVoice = (agentId: string, text?: string) => {
+    const key = agentId.trim().toLowerCase();
+    const spoken = (text || '').trim() || VOICE_PREVIEW_SAMPLES[key];
+    if (!spoken) return;
+    const isRvc = key === 'leon' || key === 'wesker';
+    notify(isRvc ? `Synthesizing ${key.toUpperCase()} RVC voice...` : `Speaking as ${key.toUpperCase()}...`);
+    speakResponse(spoken, key === 'ada' ? undefined : key);
   };
 
   const fetchBriefing = useCallback(async () => {
@@ -167,6 +191,11 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
           if (!r.ok) return;
           const d = await r.json();
           if (d.away_mode) setAwayMode(d.away_mode);
+        }),
+        fetch(`${API_BASE}/api/agents/voices`).then(async (r) => {
+          if (!r.ok) return;
+          const d = await r.json();
+          if (d.voices) setAgentVoices(d.voices);
         }),
         includeBriefing ? fetchBriefing() : Promise.resolve(),
       ]);
@@ -364,8 +393,23 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
               </span>
             </div>
             <div className="text-xs text-slate-300 truncate">{ag.name}</div>
-            <div className="text-[11px] font-mono text-slate-400 truncate">
-              {ag.cli_version ? `CLI ${ag.cli_version}` : ag.permission_level}
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-[11px] font-mono text-slate-400 truncate">
+                {ag.cli_version ? `CLI ${ag.cli_version}` : ag.permission_level}
+              </div>
+              {VOICE_PREVIEW_SAMPLES[ag.agent_id.toLowerCase()] && (
+                <button
+                  type="button"
+                  onClick={() => handlePlayAgentVoice(ag.agent_id)}
+                  title={agentVoices[ag.agent_id.toLowerCase()]?.engine || `Test ${ag.agent_id.toUpperCase()} voice`}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Volume2 className="w-3 h-3" />
+                  {agentVoices[ag.agent_id.toLowerCase()]?.available && (ag.agent_id.toLowerCase() === 'leon' || ag.agent_id.toLowerCase() === 'wesker')
+                    ? 'RVC Voice'
+                    : 'Voice'}
+                </button>
+              )}
             </div>
           </div>
         ))}
@@ -518,11 +562,27 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
                   {(selectedMission.specialist_reports || []).length > 0 && (
                     <div className="space-y-1">
                       <div className="text-cyan-300 font-semibold">Specialist Reports:</div>
-                      {selectedMission.specialist_reports!.map((rep, idx) => (
-                        <div key={idx} className="p-2 rounded bg-white/[0.03] border border-white/10 text-[11px] text-slate-200">
-                          <span className="font-mono font-bold text-cyan-200">{rep.agent}</span> ({rep.status}): {rep.summary}
-                        </div>
-                      ))}
+                      {selectedMission.specialist_reports!.map((rep, idx) => {
+                        const repAgentKey = (rep.agent || '').trim().toLowerCase();
+                        return (
+                          <div key={idx} className="p-2 rounded bg-white/[0.03] border border-white/10 text-[11px] text-slate-200 flex items-start justify-between gap-2">
+                            <div>
+                              <span className="font-mono font-bold text-cyan-200">{rep.agent}</span> ({rep.status}): {rep.summary}
+                            </div>
+                            {VOICE_PREVIEW_SAMPLES[repAgentKey] && (
+                              <button
+                                type="button"
+                                onClick={() => handlePlayAgentVoice(repAgentKey, rep.summary)}
+                                title={`Listen in ${repAgentKey.toUpperCase()}'s voice`}
+                                className="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30 flex items-center gap-1 text-[10px] font-mono shrink-0 cursor-pointer"
+                              >
+                                <Volume2 className="w-3 h-3" />
+                                Listen
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                   {selectedMission.evidence?.length > 0 && (

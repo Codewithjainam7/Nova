@@ -251,18 +251,21 @@ export const stopAdaSpeaking = () => {
  * Never uses Windows SAPI / Zira robotic voices.
  * Deduplicates calls to prevent two voices from ever playing at once.
  */
-export const speakResponse = (text: string) => {
+export const speakResponse = (text: string, agent?: string) => {
   if (!text || !text.trim()) return;
 
   const cleanText = text.replace(/[*#_`]/g, '').trim();
   if (!cleanText) return;
 
+  const normAgent = agent ? agent.trim().toLowerCase() : '';
+  const dedupeKey = normAgent ? `${normAgent}:${cleanText}` : cleanText;
+
   // Prevent duplicate execution if triggered multiple times within 3 seconds
   const now = Date.now();
-  if (cleanText === lastSpokenText && (now - lastSpokenTime < 3000)) {
+  if (dedupeKey === lastSpokenText && (now - lastSpokenTime < 3000)) {
     return;
   }
-  lastSpokenText = cleanText;
+  lastSpokenText = dedupeKey;
   lastSpokenTime = now;
 
   // Cancel any existing audio playback
@@ -282,9 +285,10 @@ export const speakResponse = (text: string) => {
     } catch {}
   }
 
-  // Play exclusively via the ADA V2 Studio Neural Voice backend endpoint
+  // Play via ADA V2 Studio Neural Voice or RVC specialist voice endpoint
   try {
-    const ttsUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}&_v=${ADA_TTS_BOOT_TOKEN}`;
+    const agentParam = normAgent ? `&agent=${encodeURIComponent(normAgent)}` : '';
+    const ttsUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}${agentParam}&_v=${ADA_TTS_BOOT_TOKEN}`;
     const audio = new Audio(ttsUrl);
     audio.preload = 'auto';
     audio.playbackRate = 1.0;

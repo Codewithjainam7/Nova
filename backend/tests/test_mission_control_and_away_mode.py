@@ -377,6 +377,101 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
             time.sleep(0.35)
             self.assertEqual(released_flags, [True])
 
+    def test_rvc_voice_engine_and_api_tts_specialist_routing(self):
+        import asyncio
+        import numpy as np
+        from unittest.mock import AsyncMock, patch
+        import backend.main as main_mod
+        from backend.agents.personas.leon_persona import LEON_PERSONA
+        from backend.agents.personas.wesker_persona import WESKER_PERSONA
+        from backend.voice.providers import SpeechSynthesizer
+        from backend.voice.rvc_engine import (
+            decode_audio_bytes_16k,
+            encode_mp3_bytes,
+            rvc_voice_engine,
+        )
+
+        # 1. Personas keep governance locked (never address user directly) & base voices set
+        self.assertFalse(LEON_PERSONA.can_address_user_directly)
+        self.assertFalse(WESKER_PERSONA.can_address_user_directly)
+        self.assertEqual(rvc_voice_engine.normalize_agent_id("LEON"), "leon")
+        self.assertEqual(rvc_voice_engine.normalize_agent_id("rvc-wesker"), "wesker")
+        self.assertIsNone(rvc_voice_engine.normalize_agent_id("ada"))
+        self.assertEqual(rvc_voice_engine.get_base_tts_voice("leon"), "en-US-GuyNeural")
+        self.assertEqual(rvc_voice_engine.get_base_tts_voice("wesker"), "en-GB-RyanNeural")
+
+        # 2. PyAV in-memory MP3 encode/decode roundtrip check at 40 kHz (non-standard MPEG rate -> 44.1 kHz)
+        t = np.arange(8000, dtype=np.float32) / 40000.0
+        pcm_in = 0.25 * np.sin(2.0 * np.pi * 220.0 * t).astype(np.float32)
+        encoded_mp3 = encode_mp3_bytes(pcm_in, sample_rate=40000)
+        self.assertGreater(len(encoded_mp3), 500)
+        decoded_16k = decode_audio_bytes_16k(encoded_mp3)
+        self.assertGreater(decoded_16k.size, 2500)
+
+        # 3. GET /api/agents/voices status endpoint reports ADA, LEON, WESKER
+        v_resp = self.client.get("/api/agents/voices", headers=self.headers)
+        self.assertEqual(v_resp.status_code, 200)
+        voices_payload = v_resp.json()["voices"]
+        self.assertIn("ada", voices_payload)
+        self.assertIn("leon", voices_payload)
+        self.assertIn("wesker", voices_payload)
+
+        # 4. /api/tts routes LEON & WESKER through their base EdgeTTS voices -> RVC engine, preserving ADA Sonia
+        seen_calls = []
+
+        async def _fake_edgetts_hedged(clean_text, target_voice):
+            seen_calls.append(("tts", clean_text, target_voice))
+            return encoded_mp3
+
+        def _fake_convert_mp3(agent_id, mp3_bytes):
+            seen_calls.append(("rvc", agent_id, len(mp3_bytes)))
+            return b"RVC_MP3_" + agent_id.encode("ascii") + mp3_bytes[:32]
+
+        main_mod._TTS_CACHE.clear()
+        with (
+            patch.object(main_mod, "_synthesize_edgetts_hedged", side_effect=_fake_edgetts_hedged),
+            patch.object(rvc_voice_engine, "is_available", return_value=True),
+            patch.object(rvc_voice_engine, "convert_mp3", side_effect=_fake_convert_mp3),
+        ):
+            r_leon = self.client.get("/api/tts", params={"text": "Leon unit check", "agent": "leon"}, headers=self.headers)
+            self.assertEqual(r_leon.status_code, 200)
+            self.assertEqual(r_leon.headers.get("X-ADA-Voice"), "rvc-leon")
+            self.assertTrue(r_leon.content.startswith(b"RVC_MP3_leon"))
+
+            r_wesker = self.client.get("/api/tts", params={"text": "Wesker unit check", "agent": "wesker"}, headers=self.headers)
+            self.assertEqual(r_wesker.status_code, 200)
+            self.assertEqual(r_wesker.headers.get("X-ADA-Voice"), "rvc-wesker")
+            self.assertTrue(r_wesker.content.startswith(b"RVC_MP3_wesker"))
+
+            # Graceful fallback when convert_mp3 returns None
+            with patch.object(rvc_voice_engine, "convert_mp3", return_value=None):
+                r_fb = self.client.get("/api/tts", params={"text": "Leon fallback line", "agent": "leon"}, headers=self.headers)
+                self.assertEqual(r_fb.status_code, 200)
+                self.assertEqual(r_fb.content, encoded_mp3)
+
+        self.assertIn(("tts", "Leon unit check", "en-US-GuyNeural"), seen_calls)
+        self.assertIn(("tts", "Wesker unit check", "en-GB-RyanNeural"), seen_calls)
+        self.assertIn(("rvc", "leon", len(encoded_mp3)), seen_calls)
+        self.assertIn(("rvc", "wesker", len(encoded_mp3)), seen_calls)
+
+        # 5. SpeechSynthesizer instantiates cleanly and passes agent_id cleanly
+        synth = SpeechSynthesizer()
+        self.assertEqual(synth.voice, os.getenv("ADA_VOICE", "en-GB-SoniaNeural"))
+        async def _check_synth_none():
+            with (
+                patch("edge_tts.Communicate") as mock_comm,
+                patch.object(rvc_voice_engine, "is_available", return_value=True),
+                patch.object(rvc_voice_engine, "convert_mp3", return_value=b"SYNTH_RVC_LEON"),
+            ):
+                class _FakeComm:
+                    async def stream(self):
+                        yield {"type": "audio", "data": encoded_mp3}
+                mock_comm.return_value = _FakeComm()
+                res = await synth.synthesize("Status verified.", agent_id="leon")
+                self.assertEqual(res, b"SYNTH_RVC_LEON")
+                mock_comm.assert_called_once_with("Status verified.", "en-US-GuyNeural")
+        asyncio.run(_check_synth_none())
+
 
 if __name__ == "__main__":
     unittest.main()

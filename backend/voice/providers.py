@@ -1,6 +1,6 @@
 import asyncio
 import os
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Optional
 from backend.core.logger import app_logger
 try:
     from faster_whisper import WhisperModel
@@ -95,20 +95,34 @@ class SpeechSynthesizer:
             except ImportError:
                 pass
 
-    async def synthesize(self, text: str) -> bytes:
+    async def synthesize(self, text: str, agent_id: Optional[str] = None) -> bytes:
         clean_text = text.replace("*", "").replace("#", "").replace("`", "").strip()
-        app_logger.info(f"[SpeechSynthesizer] Synthesizing speech with voice '{self.voice}': {clean_text[:40]}...")
+        from backend.voice.rvc_engine import rvc_voice_engine
 
-        # 1. Primary: High-Definition Edge Neural Voice (ADA V2 Voice Pack)
+        norm_agent = rvc_voice_engine.normalize_agent_id(agent_id)
+        target_voice = rvc_voice_engine.get_base_tts_voice(norm_agent) if norm_agent else self.voice
+        app_logger.info(
+            f"[SpeechSynthesizer] Synthesizing speech with voice '{target_voice}' (agent={norm_agent or 'ada'}): {clean_text[:40]}..."
+        )
+
+        # 1. Primary: High-Definition Edge Neural Voice (+ optional RVC specialist voice conversion)
         try:
             import edge_tts
-            communicate = edge_tts.Communicate(clean_text, self.voice)
+            communicate = edge_tts.Communicate(clean_text, target_voice)
             audio_chunks = []
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
                     audio_chunks.append(chunk["data"])
             if audio_chunks:
-                return b"".join(audio_chunks)
+                raw_mp3 = b"".join(audio_chunks)
+                if norm_agent and rvc_voice_engine.is_available(norm_agent):
+                    try:
+                        converted = await asyncio.to_thread(rvc_voice_engine.convert_mp3, norm_agent, raw_mp3)
+                        if converted:
+                            return converted
+                    except Exception as rvc_err:
+                        app_logger.warning(f"[SpeechSynthesizer] RVC conversion fallback for '{norm_agent}': {rvc_err}")
+                return raw_mp3
         except Exception as ee:
             app_logger.warning(f"[SpeechSynthesizer] EdgeTTS notice: {ee}")
 

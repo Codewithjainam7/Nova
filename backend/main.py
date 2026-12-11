@@ -1202,15 +1202,31 @@ async def _synthesize_edgetts_hedged(clean_text: str, target_voice: str) -> Opti
     return await _synthesize_edgetts_single(clean_text, target_voice)
 
 
-async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[bytes, str]:
-    """Synthesizes EdgeTTS Sonia neural audio reliably across Wi-Fi and mobile hotspots."""
-    cache_key = (clean_text, target_voice)
+async def _synthesize_tts_bytes(
+    clean_text: str,
+    target_voice: str,
+    rvc_agent: Optional[str] = None,
+) -> Tuple[bytes, str]:
+    """Synthesizes EdgeTTS neural audio and optionally applies local RVC character voice conversion."""
+    from backend.voice.rvc_engine import rvc_voice_engine
+
+    norm_agent = rvc_voice_engine.normalize_agent_id(rvc_agent)
+    use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
+    resolved_voice = rvc_voice_engine.get_base_tts_voice(norm_agent) if norm_agent else target_voice
+    cache_key = (clean_text, f"rvc:{norm_agent}" if use_rvc else resolved_voice)
     if cache_key in _TTS_CACHE:
         _TTS_CACHE.move_to_end(cache_key)
         return _TTS_CACHE[cache_key]
 
-    mp3_bytes = await _synthesize_edgetts_hedged(clean_text, target_voice)
+    mp3_bytes = await _synthesize_edgetts_hedged(clean_text, resolved_voice)
     if mp3_bytes:
+        if use_rvc and norm_agent:
+            try:
+                rvc_mp3 = await asyncio.to_thread(rvc_voice_engine.convert_mp3, norm_agent, mp3_bytes)
+                if rvc_mp3:
+                    return _cache_tts_payload(cache_key, (rvc_mp3, "audio/mpeg"))
+            except Exception as rvc_err:
+                app_logger.warning(f"[API TTS] RVC conversion fallback for '{norm_agent}': {rvc_err}")
         return _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
 
     wav_bytes = await _synthesize_winsdk_wav(clean_text)
@@ -1219,12 +1235,24 @@ async def _synthesize_tts_bytes(clean_text: str, target_voice: str) -> Tuple[byt
     return (b"", "audio/mpeg")
 
 
-def _ensure_tts_task(text: str, voice: Optional[str] = None) -> Optional[asyncio.Task]:
+def _ensure_tts_task(
+    text: str,
+    voice: Optional[str] = None,
+    agent: Optional[str] = None,
+) -> Optional[asyncio.Task]:
+    from backend.voice.rvc_engine import rvc_voice_engine
+
     clean_text = _clean_tts_text(text)
     if not clean_text:
         return None
-    target_voice = voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural")
-    cache_key = (clean_text, target_voice)
+    norm_agent = rvc_voice_engine.normalize_agent_id(agent or voice)
+    use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
+    target_voice = (
+        rvc_voice_engine.get_base_tts_voice(norm_agent)
+        if norm_agent
+        else (voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural"))
+    )
+    cache_key = (clean_text, f"rvc:{norm_agent}" if use_rvc else target_voice)
     if cache_key in _TTS_CACHE:
         _TTS_CACHE.move_to_end(cache_key)
         return None
@@ -1234,7 +1262,7 @@ def _ensure_tts_task(text: str, voice: Optional[str] = None) -> Optional[asyncio
 
     async def _runner() -> Tuple[bytes, str]:
         try:
-            return await _synthesize_tts_bytes(clean_text, target_voice)
+            return await _synthesize_tts_bytes(clean_text, target_voice, rvc_agent=norm_agent)
         finally:
             _TTS_INFLIGHT.pop(cache_key, None)
 
@@ -1260,32 +1288,46 @@ async def _prewarm_tts(text: str, max_wait: float = 2.8):
 async def api_tts(
     request: Request,
     text: Optional[str] = None,
-    voice: Optional[str] = None
+    voice: Optional[str] = None,
+    agent: Optional[str] = None,
 ):
     """
     ADA V2 Studio Neural Voice Synthesizer
-    Serves pre-warmed/cached audio instantaneously (<2ms) or streams EdgeTTS chunks progressively.
+    Serves pre-warmed/cached audio instantaneously (<2ms), applies local RVC character
+    voices for 'leon' and 'wesker', or streams EdgeTTS Sonia progressively.
     Default: 'en-GB-SoniaNeural' (ADA's signature witty British studio persona).
     """
+    from backend.voice.rvc_engine import rvc_voice_engine
+
     content_text = text or ""
-    if not content_text and request.method == "POST":
+    if request.method == "POST":
         try:
             body = await request.json()
-            content_text = body.get("text", "")
+            if not content_text:
+                content_text = body.get("text", "")
             voice = voice or body.get("voice")
+            agent = agent or body.get("agent")
         except Exception:
-            try:
-                raw_bytes = await request.body()
-                content_text = raw_bytes.decode('utf-8')
-            except Exception:
-                pass
+            if not content_text:
+                try:
+                    raw_bytes = await request.body()
+                    content_text = raw_bytes.decode('utf-8')
+                except Exception:
+                    pass
 
     content_text = _clean_tts_text(content_text)
     if not content_text:
         return Response(status_code=400, content="Missing text")
 
-    target_voice = voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural")
-    cache_key = (content_text, target_voice)
+    rvc_agent = rvc_voice_engine.normalize_agent_id(agent or voice)
+    use_rvc = bool(rvc_agent and rvc_voice_engine.is_available(rvc_agent))
+    target_voice = (
+        rvc_voice_engine.get_base_tts_voice(rvc_agent)
+        if rvc_agent
+        else (voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural"))
+    )
+    voice_header = f"rvc-{rvc_agent}" if use_rvc else target_voice
+    cache_key = (content_text, f"rvc:{rvc_agent}" if use_rvc else target_voice)
 
     wake_service = getattr(request.app.state, "wake_service", None)
     if wake_service:
@@ -1311,7 +1353,7 @@ async def api_tts(
                 "Content-Length": str(len(audio_bytes)),
                 "Accept-Ranges": "bytes",
                 "Cache-Control": "public, max-age=3600",
-                "X-ADA-Voice": target_voice,
+                "X-ADA-Voice": voice_header,
             },
         )
 
@@ -1329,11 +1371,33 @@ async def api_tts(
                         "Content-Length": str(len(audio_bytes)),
                         "Accept-Ranges": "bytes",
                         "Cache-Control": "public, max-age=3600" if is_neural else "no-store",
-                        "X-ADA-Voice": target_voice if is_neural else "fallback",
+                        "X-ADA-Voice": voice_header if is_neural else "fallback",
                     },
                 )
         except Exception:
             pass
+
+    # 1b. Specialist RVC path ('leon' / 'wesker'): full EdgeTTS -> RVC conversion + cache
+    if use_rvc and rvc_agent:
+        try:
+            task = _ensure_tts_task(content_text, voice=target_voice, agent=rvc_agent)
+            if task is not None:
+                audio_bytes, media_type = await task
+                if audio_bytes:
+                    is_neural = (media_type == "audio/mpeg")
+                    _schedule_unmute()
+                    return Response(
+                        content=audio_bytes,
+                        media_type=media_type,
+                        headers={
+                            "Content-Length": str(len(audio_bytes)),
+                            "Accept-Ranges": "bytes",
+                            "Cache-Control": "public, max-age=3600" if is_neural else "no-store",
+                            "X-ADA-Voice": voice_header if is_neural else "fallback",
+                        },
+                    )
+        except Exception as rvc_api_err:
+            app_logger.warning(f"[API TTS] RVC path fallback for '{rvc_agent}': {rvc_api_err}")
 
     # 2. Direct uncached request: fast stream on primary IP family (7.5s), then hedged EdgeTTS retry before ever falling back
     global _EDGE_TTS_FAMILY
@@ -1454,6 +1518,36 @@ async def api_tts(
         )
 
     return Response(status_code=500, content="TTS synthesis failed")
+
+
+@app.get("/api/agents/voices")
+async def get_agent_voices():
+    """Return installed voice engine status for ADA, LEON, and WESKER."""
+    from backend.voice.rvc_engine import rvc_voice_engine
+
+    status = rvc_voice_engine.get_status()
+    ada_voice = os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural"
+    status["voices"]["ada"] = {
+        "agent_id": "ada",
+        "display_name": "ADA (Executive British Sonia)",
+        "available": True,
+        "loaded": True,
+        "model_file": None,
+        "index_file": None,
+        "base_tts_voice": ada_voice,
+        "pitch_shift": 0,
+        "engine": f"EdgeTTS Neural ({ada_voice})",
+    }
+    return status
+
+
+@app.post("/api/agents/voices/preload")
+async def preload_agent_voices(agent: Optional[str] = None):
+    """Warm RVC v2 models in RAM for lower first-play latency."""
+    from backend.voice.rvc_engine import rvc_voice_engine
+
+    loaded = await asyncio.to_thread(rvc_voice_engine.preload, agent)
+    return {"ok": True, "loaded": loaded, "status": rvc_voice_engine.get_status()}
 
 import io
 
