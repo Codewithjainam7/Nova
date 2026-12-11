@@ -393,18 +393,18 @@ class KernelPipeline:
                         objective_text = (single_task_m.group(2) if single_task_m else raw_clean).strip()
                         if explicit_ag == "wesker" and not any(
                             k in objective_text.lower()
-                            for k in ("health", "cpu", "ram", "gpu", "disk", "port", "process", "secret", "startup", "git", "diagnostic", "powershell", "cmd")
+                            for k in ("health", "cpu", "ram", "gpu", "disk", "port", "process", "secret", "startup", "git", "diagnostic", "powershell", "cmd", "security", "firewall", "hardening", "vulnerability", "safe")
                         ):
                             objective_text = f"system diagnostics: {objective_text}"
 
                     await self._stream_progress(session, "Delegating task via ADA Orchestrator...")
                     mission = orch.create_mission(objective=objective_text, workspace=os.getcwd())
-                    planned = orch.plan_mission(mission.mission_id)
+                    planned = (await orch.plan_mission_async(mission.mission_id)).tasks
                     if single_task_m and single_task_m.group(1):
                         wanted_ag = single_task_m.group(1).lower()
                         if wanted_ag == "leon" and not any(t.target_agent == AgentId.LEON for t in planned):
                             mission = orch.create_mission(objective=f"analyze {objective_text}", workspace=os.getcwd())
-                            orch.plan_mission(mission.mission_id)
+                            await orch.plan_mission_async(mission.mission_id)
                     res_m = await orch.run_mission(mission.mission_id)
 
                     lines = [f"Mission `{res_m.mission_id}` ({res_m.status.value.upper()} • tier `{res_m.completion_tier.value}`):"]

@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
+from backend.agents.cognitive_brain import AgentCognitiveBrain, agent_cognitive_brain
 from backend.agents.coordination.schema import (
     AgentId,
     AgentResultSchema,
@@ -56,6 +57,7 @@ class WESKERSpecialist(BaseSpecialistAgent):
         approval_manager: Optional[SecurityApprovalManager] = None,
         audit_log: Optional[ActionAuditLog] = None,
         service_controller: Optional[Callable[[str], Tuple[bool, str]]] = None,
+        brain: Optional[AgentCognitiveBrain] = None,
     ):
         self._injected_terminal = terminal_controller
         self._authorized_roots = [Path(r).resolve() for r in (authorized_roots or [])]
@@ -64,6 +66,7 @@ class WESKERSpecialist(BaseSpecialistAgent):
         self.audit_log = audit_log or action_audit_log
         self.approval_manager = approval_manager or SecurityApprovalManager(audit_log=self.audit_log)
         self.service_controller = service_controller
+        self.brain = brain or agent_cognitive_brain
 
     def _resolve_roots(self, task: DelegationTask, context: Optional[Dict[str, Any]]) -> List[Path]:
         roots = list(self._authorized_roots)
@@ -114,6 +117,24 @@ class WESKERSpecialist(BaseSpecialistAgent):
             )
         except Exception:
             return "Read-only system baseline check attempted."
+
+    async def _synthesize_readonly(
+        self,
+        task: DelegationTask,
+        capability_id: str,
+        grounded_data: Any,
+        baseline_summary: str,
+        context: Optional[Dict[str, Any]],
+    ) -> Tuple[str, str]:
+        return await self.brain.reason_and_synthesize(
+            agent_id="wesker",
+            task_title=task.title,
+            intent=task.intent or capability_id,
+            objective=task.description or baseline_summary,
+            grounded_data=grounded_data,
+            fallback_summary=baseline_summary,
+            prior_reports=(context or {}).get("prior_reports"),
+        )
 
     async def execute_task(
         self,
@@ -237,26 +258,32 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 )
 
             ok = bool(res["executed"] and res["returncode"] == 0)
-            summary = (
+            baseline_sum = (
                 f"Allowlisted read-only command exited cleanly (code {res['returncode']}, {res['duration_ms']}ms)."
                 if ok
                 else f"Read-only command exited with code {res['returncode']}: {res.get('stderr') or res.get('reason')}"
             )
-            self._audit(task, cap.capability_id, command, "LEVEL_1", "completed" if ok else "failed", ok, summary)
+            cmd_findings = [{
+                "command": command,
+                "cwd": res.get("cwd"),
+                "returncode": res["returncode"],
+                "stdout": res["stdout"],
+                "stderr": res["stderr"],
+                "truncated": res["truncated"],
+                "duration_ms": res["duration_ms"],
+            }]
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, cmd_findings, baseline_sum, context
+            )
+            if detail:
+                cmd_findings[0]["analysis"] = detail
+            self._audit(task, cap.capability_id, command, "LEVEL_1", "completed" if ok else "failed", ok, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
                 status=MissionStatus.COMPLETED if ok else MissionStatus.FAILED,
                 summary=summary,
-                findings=[{
-                    "command": command,
-                    "cwd": res.get("cwd"),
-                    "returncode": res["returncode"],
-                    "stdout": res["stdout"],
-                    "stderr": res["stderr"],
-                    "truncated": res["truncated"],
-                    "duration_ms": res["duration_ms"],
-                }],
+                findings=cmd_findings,
                 actions_performed=[f"CommandPolicyEngine.execute_readonly('{command}')"],
                 passed=ok,
                 evidence=[f"exit={res['returncode']}, stdout_bytes={len(res['stdout'])}"] if ok else [res.get("stderr") or res.get("reason", "command failed")],
@@ -281,24 +308,36 @@ class WESKERSpecialist(BaseSpecialistAgent):
                     permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
                 )
             tel = collect_system_telemetry()
-            summary = f"System telemetry: CPU {tel['cpu_percent']}%, RAM {tel['memory_percent']}% ({tel['memory_used_gb']}/{tel['memory_total_gb']} GB)."
-            self._audit(task, cap.capability_id, "system_telemetry", "LEVEL_1", "completed", True, summary)
+            top_procs = inspect_processes(limit=5)
+            tel_payload = {**tel, "top_processes": top_procs}
+            baseline_sum = f"System telemetry: CPU {tel['cpu_percent']}%, RAM {tel['memory_percent']}% ({tel['memory_used_gb']}/{tel['memory_total_gb']} GB)."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, tel_payload, baseline_sum, context
+            )
+            if detail:
+                tel_payload["analysis"] = detail
+            self._audit(task, cap.capability_id, "system_telemetry", "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
                 status=MissionStatus.COMPLETED,
                 summary=summary,
-                findings=[tel],
+                findings=[tel_payload],
                 actions_performed=["collect_system_telemetry()"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
         if cap.capability_id == "sys.processes":
             procs = inspect_processes(filter_name=inputs.get("filter"), limit=int(inputs.get("limit", 12)))
-            summary = f"Inspected {len(procs)} running process(es)."
-            self._audit(task, cap.capability_id, str(inputs.get("filter") or "all"), "LEVEL_1", "completed", True, summary)
+            baseline_sum = f"Inspected {len(procs)} running process(es)."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, {"processes": procs[:8]}, baseline_sum, context
+            )
+            if detail and procs:
+                procs[0]["analysis"] = detail
+            self._audit(task, cap.capability_id, str(inputs.get("filter") or "all"), "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -307,7 +346,7 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=procs,
                 actions_performed=["inspect_processes()"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
@@ -315,8 +354,13 @@ class WESKERSpecialist(BaseSpecialistAgent):
             raw_port = inputs.get("port")
             target_port = int(raw_port) if raw_port is not None else None
             port_info = inspect_ports(target_port=target_port)
-            summary = f"Port audit found {port_info['listener_count']} listening TCP endpoint(s)."
-            self._audit(task, cap.capability_id, f"port={target_port}", "LEVEL_1", "completed", True, summary)
+            baseline_sum = f"Port audit found {port_info['listener_count']} listening TCP endpoint(s)."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, port_info, baseline_sum, context
+            )
+            if detail:
+                port_info["analysis"] = detail
+            self._audit(task, cap.capability_id, f"port={target_port}", "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -325,14 +369,19 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=[port_info],
                 actions_performed=["inspect_ports()"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
         if cap.capability_id == "sys.services_read":
             svcs = inspect_windows_services(filter_name=inputs.get("filter"), limit=int(inputs.get("limit", 20)))
-            summary = f"Inspected {len(svcs)} Windows service(s) read-only."
-            self._audit(task, cap.capability_id, str(inputs.get("filter") or "all"), "LEVEL_1", "completed", True, summary)
+            baseline_sum = f"Inspected {len(svcs)} Windows service(s) read-only."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, {"services": svcs[:10]}, baseline_sum, context
+            )
+            if detail and svcs:
+                svcs[0]["analysis"] = detail
+            self._audit(task, cap.capability_id, str(inputs.get("filter") or "all"), "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -341,15 +390,20 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=svcs,
                 actions_performed=["inspect_windows_services()"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
         if cap.capability_id == "sys.dev_env":
             dev_info = inspect_dev_environment(cmd_policy, cwd=roots[0])
             ok_count = sum(1 for v in dev_info["runtimes"].values() if v.get("ok"))
-            summary = f"Dev environment diagnostics checked {len(dev_info['runtimes'])} runtime(s) ({ok_count} responsive)."
-            self._audit(task, cap.capability_id, str(roots[0]), "LEVEL_1", "completed", True, summary)
+            baseline_sum = f"Dev environment diagnostics checked {len(dev_info['runtimes'])} runtime(s) ({ok_count} responsive)."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, dev_info, baseline_sum, context
+            )
+            if detail:
+                dev_info["analysis"] = detail
+            self._audit(task, cap.capability_id, str(roots[0]), "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -358,14 +412,19 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=[dev_info],
                 actions_performed=["inspect_dev_environment()"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
         if cap.capability_id == "sys.startup_audit":
             audit_data = inspect_startup_audit(workspace=roots[0] if roots else None)
-            summary = f"Startup audit inspected {audit_data['hkcu_run_count']} user Run key(s) and {len(audit_data['workspace_startup_scripts'])} launcher script(s)."
-            self._audit(task, cap.capability_id, str(roots[0]), "LEVEL_1", "completed", True, summary)
+            baseline_sum = f"Startup audit inspected {audit_data['hkcu_run_count']} user Run key(s) and {len(audit_data['workspace_startup_scripts'])} launcher script(s)."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, audit_data, baseline_sum, context
+            )
+            if detail:
+                audit_data["analysis"] = detail
+            self._audit(task, cap.capability_id, str(roots[0]), "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -374,7 +433,7 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=[audit_data],
                 actions_performed=["inspect_startup_audit()"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
@@ -393,11 +452,16 @@ class WESKERSpecialist(BaseSpecialistAgent):
                     evidence=[err_msg],
                     permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
                 )
-            summary = (
+            baseline_sum = (
                 f"Secret scan inspected {scan_res['files_scanned']} file(s) and found "
                 f"{scan_res['secret_hits_count']} redacted potential exposure(s)."
             )
-            self._audit(task, cap.capability_id, str(scan_dir), "LEVEL_1", "completed", True, summary)
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, scan_res, baseline_sum, context
+            )
+            if detail:
+                scan_res["analysis"] = detail
+            self._audit(task, cap.capability_id, str(scan_dir), "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -406,7 +470,42 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=[scan_res],
                 actions_performed=[f"scan_exposed_secrets('{scan_res['scanned_root']}')"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
+                permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
+            )
+
+        if cap.capability_id == "sys.security_advisory":
+            tel = collect_system_telemetry()
+            port_info = inspect_ports()
+            startup_info = inspect_startup_audit(workspace=roots[0] if roots else None)
+            posture = {
+                "telemetry": tel,
+                "listening_port_count": port_info.get("listener_count", 0),
+                "sample_ports": port_info.get("listeners", [])[:10],
+                "startup_run_keys": startup_info.get("hkcu_run_count", 0),
+            }
+            baseline_sum = (
+                f"Security posture check complete: CPU {tel['cpu_percent']}%, RAM {tel['memory_percent']}%, "
+                f"{posture['listening_port_count']} listening TCP endpoint(s)."
+            )
+            summary, detail = await self.brain.answer_advisory(
+                agent_id="wesker",
+                question=task.description or str(inputs.get("scope") or "Security posture assessment"),
+                grounded_context=posture,
+                fallback_summary=baseline_sum,
+            )
+            if detail:
+                posture["analysis"] = detail
+            self._audit(task, cap.capability_id, "security_advisory", "LEVEL_1", "completed", True, baseline_sum)
+            return self.build_result(
+                mission_id=task.mission_id,
+                task_id=task.task_id,
+                status=MissionStatus.COMPLETED,
+                summary=summary,
+                findings=[posture],
+                actions_performed=["collect_system_telemetry()", "inspect_ports()", "inspect_startup_audit()"],
+                passed=True,
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 
@@ -424,8 +523,13 @@ class WESKERSpecialist(BaseSpecialistAgent):
                     evidence=[log_msg],
                     permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
                 )
-            summary = f"Read tail from '{log_data['file']}' ({log_data['total_lines']} total lines)."
-            self._audit(task, cap.capability_id, log_path, "LEVEL_1", "completed", True, summary)
+            baseline_sum = f"Read tail from '{log_data['file']}' ({log_data['total_lines']} total lines)."
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, log_data, baseline_sum, context
+            )
+            if detail:
+                log_data["analysis"] = detail
+            self._audit(task, cap.capability_id, log_path, "LEVEL_1", "completed", True, baseline_sum)
             return self.build_result(
                 mission_id=task.mission_id,
                 task_id=task.task_id,
@@ -434,7 +538,7 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 findings=[log_data],
                 actions_performed=[f"read_authorized_log('{log_path}')"],
                 passed=True,
-                evidence=[summary],
+                evidence=[baseline_sum],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 

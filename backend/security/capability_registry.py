@@ -120,6 +120,16 @@ class SecurityCapabilityRegistry:
                 allow_unattended=True,
             ),
             SystemCapabilityDescriptor(
+                capability_id="sys.security_advisory",
+                intent="security_advisory",
+                permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
+                tool_scope=ToolScope.SECURITY_AUDIT,
+                description="Assess host security posture, open ports, and system telemetry read-only with analytical recommendations.",
+                expected_impact="None (read-only telemetry, ports, and policy advisory).",
+                requires_approval=False,
+                allow_unattended=True,
+            ),
+            SystemCapabilityDescriptor(
                 capability_id="sys.service_restart_nova",
                 intent="restart_nova_service",
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,

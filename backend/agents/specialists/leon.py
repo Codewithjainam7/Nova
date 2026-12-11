@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from backend.agents.cognitive_brain import AgentCognitiveBrain, agent_cognitive_brain
 from backend.agents.coordination.schema import (
     AgentId,
     AgentResultSchema,
@@ -66,11 +67,13 @@ class LEONSpecialist(BaseSpecialistAgent):
         browser_engine: Optional[Any] = None,
         file_controller: Optional[Any] = None,
         authorized_roots: Optional[List[str | Path]] = None,
+        brain: Optional[AgentCognitiveBrain] = None,
     ):
         self._research_engine = research_engine
         self._browser_engine = browser_engine
         self._file_controller = file_controller
         self._authorized_roots = [Path(r).resolve() for r in (authorized_roots or [])]
+        self.brain = brain or agent_cognitive_brain
 
     def _get_research_engine(self):
         if self._research_engine is None:
@@ -215,10 +218,10 @@ class LEONSpecialist(BaseSpecialistAgent):
             )
 
         if intent == "research":
-            return await self._handle_research(task)
+            return await self._handle_research(task, context)
         if intent == "compare_options":
-            return await self._handle_compare_options(task)
-        if intent in ("project_tracking", "project_summary", "analyze_requirements", "general"):
+            return await self._handle_compare_options(task, context)
+        if intent in ("project_tracking", "project_summary", "analyze_requirements", "qa_analysis", "general"):
             return await self._handle_project_tracking(task, context)
         if intent == "docs_drafting":
             return await self._handle_docs_drafting(task, context)
@@ -240,7 +243,11 @@ class LEONSpecialist(BaseSpecialistAgent):
             permission_level=task.requested_permission_level,
         )
 
-    async def _handle_research(self, task: DelegationTask) -> AgentResultSchema:
+    async def _handle_research(
+        self,
+        task: DelegationTask,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> AgentResultSchema:
         query = str((task.inputs or {}).get("query") or task.description).strip()
         engine = self._get_research_engine()
         try:
@@ -276,11 +283,23 @@ class LEONSpecialist(BaseSpecialistAgent):
             )
 
         evidence = [f"Source: {s['title']} ({s['url'] or 'no-url'})" for s in sources[:3]]
+        fallback_summary = f"Collected {len(sources)} referenced source(s) for '{query}'."
+        spoken_summary, detail = await self.brain.reason_and_synthesize(
+            agent_id="leon",
+            task_title=task.title,
+            intent="research",
+            objective=query,
+            grounded_data={"sources": sources},
+            fallback_summary=fallback_summary,
+            prior_reports=(context or {}).get("prior_reports"),
+        )
+        if detail:
+            sources[0]["analysis"] = detail
         return self.build_result(
             mission_id=task.mission_id,
             task_id=task.task_id,
             status=MissionStatus.COMPLETED,
-            summary=f"Collected {len(sources)} referenced source(s) for '{query}'.",
+            summary=spoken_summary,
             findings=sources,
             actions_performed=[f"Executed WebResearchEngine.execute_search('{query}')"],
             passed=True,
@@ -288,7 +307,11 @@ class LEONSpecialist(BaseSpecialistAgent):
             permission_level=task.requested_permission_level,
         )
 
-    async def _handle_compare_options(self, task: DelegationTask) -> AgentResultSchema:
+    async def _handle_compare_options(
+        self,
+        task: DelegationTask,
+        context: Optional[Dict[str, Any]] = None,
+    ) -> AgentResultSchema:
         inputs = task.inputs or {}
         options = [str(o).strip() for o in (inputs.get("options") or []) if str(o).strip()]
         topic = str(inputs.get("topic") or task.description).strip()
@@ -317,15 +340,30 @@ class LEONSpecialist(BaseSpecialistAgent):
                 evidence.append(f"{opt}: {len(refs)} source(s) retrieved (top: {refs[0].get('url') or refs[0].get('title')})")
 
         verified_any = any(c["source_count"] > 0 for c in comparisons)
+        fallback_summary = (
+            f"Compared {len(comparisons)} options ({', '.join(options[:5])}) with source citations."
+            if verified_any
+            else "Option comparison failed: zero live sources retrieved."
+        )
+        summary_out = fallback_summary
+        if verified_any:
+            spoken_summary, detail = await self.brain.reason_and_synthesize(
+                agent_id="leon",
+                task_title=task.title,
+                intent="compare_options",
+                objective=topic,
+                grounded_data={"options": options[:5], "comparisons": comparisons},
+                fallback_summary=fallback_summary,
+                prior_reports=(context or {}).get("prior_reports"),
+            )
+            summary_out = spoken_summary
+            if detail and comparisons:
+                comparisons[0]["comparison_analysis"] = detail
         return self.build_result(
             mission_id=task.mission_id,
             task_id=task.task_id,
             status=MissionStatus.COMPLETED if verified_any else MissionStatus.FAILED,
-            summary=(
-                f"Compared {len(comparisons)} options ({', '.join(options[:5])}) with source citations."
-                if verified_any
-                else "Option comparison failed: zero live sources retrieved."
-            ),
+            summary=summary_out,
             findings=comparisons,
             actions_performed=[f"Compared options via WebResearchEngine: {', '.join(options[:5])}"],
             passed=verified_any,
@@ -394,11 +432,38 @@ class LEONSpecialist(BaseSpecialistAgent):
             findings.append({"task": task.description, "checked_at": datetime.now(timezone.utc).isoformat()})
             evidence.append("Structured operational plan verified.")
 
+        fallback_summary = f"LEON project status prepared for '{task.title}'."
+        prior_reports = (context or {}).get("prior_reports") or []
+        readme_snippet = ""
+        if workspace and os.path.isdir(workspace) and not prior_reports:
+            readme_p = Path(workspace) / "README.md"
+            if readme_p.exists() and readme_p.is_file():
+                try:
+                    readme_snippet = readme_p.read_text(encoding="utf-8", errors="replace")[:500]
+                except Exception:
+                    pass
+
+        question = str(inputs.get("query") or task.description or task.title).strip()
+        grounded_ctx: Dict[str, Any] = {"findings": findings}
+        if readme_snippet:
+            grounded_ctx["readme_excerpt"] = readme_snippet
+        spoken_summary, detail = await self.brain.reason_and_synthesize(
+            agent_id="leon",
+            task_title=task.title,
+            intent=(task.intent or "project_tracking").lower(),
+            objective=question,
+            grounded_data=grounded_ctx,
+            fallback_summary=fallback_summary,
+            prior_reports=prior_reports,
+        )
+        if detail and findings:
+            findings[0]["analysis"] = detail
+
         return self.build_result(
             mission_id=task.mission_id,
             task_id=task.task_id,
             status=MissionStatus.COMPLETED,
-            summary=f"LEON project status prepared for '{task.title}'.",
+            summary=spoken_summary,
             findings=findings,
             actions_performed=actions,
             passed=True,
@@ -444,7 +509,29 @@ class LEONSpecialist(BaseSpecialistAgent):
             )
 
         title = str(inputs.get("title") or task.title).strip()
-        body = str(inputs.get("content") or inputs.get("outline") or task.description).strip()
+        raw_body = str(inputs.get("content") or inputs.get("outline") or "").strip()
+        prior_reports = (context or {}).get("prior_reports") or []
+        doc_summary = ""
+        if raw_body:
+            body = raw_body
+        else:
+            spoken_summary, detail = await self.brain.reason_and_synthesize(
+                agent_id="leon",
+                task_title=title,
+                intent="docs_drafting",
+                objective=task.description,
+                grounded_data={"workspace": inputs.get("workspace") or (context or {}).get("workspace"), "prior_reports": prior_reports},
+                fallback_summary=f"Drafted and verified document at '{out_path}'.",
+                prior_reports=prior_reports,
+            )
+            doc_summary = spoken_summary
+            if detail:
+                body = f"## Executive Summary\n{spoken_summary}\n\n## Detailed Analysis\n{detail}"
+            elif prior_reports:
+                joined = "\n\n".join(f"### {r.get('agent', 'Agent')} ({r.get('status', '')})\n{r.get('summary', '')}" for r in prior_reports)
+                body = f"## Objective\n{task.description}\n\n## Findings\n{joined}"
+            else:
+                body = task.description
         rendered = (
             f"# {title}\n\n"
             f"*Prepared by LEON for ADA — {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}*\n\n"
@@ -462,12 +549,18 @@ class LEONSpecialist(BaseSpecialistAgent):
             )
         )
         passed = ver_res.status == VerificationStatus.SUCCESS
+        fallback_doc_sum = f"Drafted and verified document at '{out_path}'."
+        final_summary = (
+            f"Drafted and verified document at '{out_path.name}'. {doc_summary}"
+            if (passed and doc_summary and doc_summary != fallback_doc_sum)
+            else (fallback_doc_sum if passed else f"Failed verifying document '{out_path}'.")
+        )
         return self.build_result(
             mission_id=task.mission_id,
             task_id=task.task_id,
             status=MissionStatus.COMPLETED if passed else MissionStatus.FAILED,
-            summary=f"Drafted and verified document at '{out_path}'." if passed else f"Failed verifying document '{out_path}'.",
-            findings=[{"output_path": str(out_path), "bytes": len(rendered.encode("utf-8"))}],
+            summary=final_summary,
+            findings=[{"output_path": str(out_path), "bytes": len(rendered.encode("utf-8")), "analysis": body}],
             actions_performed=[f"Wrote Markdown document '{out_path}'"],
             passed=passed,
             evidence=[f"FilesystemVerification confirmed '{out_path}' exists." if passed else "Verification missing file."],
@@ -643,8 +736,11 @@ class LEONSpecialist(BaseSpecialistAgent):
                     evidence=[f"Missing file: {fp}"],
                     permission_level=task.requested_permission_level,
                 )
-            err_text = (fp.read_text(encoding="utf-8", errors="replace")[-6000:] + "\n" + err_text).strip()
+            full_file_text = fp.read_text(encoding="utf-8", errors="replace")
+            err_text = (full_file_text + "\n" + err_text).strip()
             actions.append(f"Read authorized file '{fp}'")
+        else:
+            full_file_text = ""
 
         exc_matches = re.findall(r"([A-Za-z_]+(?:Error|Exception))\s*:\s*([^\r\n]+)", err_text)
         file_refs = re.findall(r'File\s+"([^"]+)",\s+line\s+(\d+)', err_text)
@@ -656,9 +752,10 @@ class LEONSpecialist(BaseSpecialistAgent):
         )
 
         actions.append("Analyzed source/error signatures")
+        line_cnt = len(full_file_text.splitlines()) if full_file_text else len(err_text.splitlines())
         findings = [{
             "file_path": raw_file or None,
-            "line_count": len(err_text.splitlines()),
+            "line_count": line_cnt,
             "symbols_sampled": defs_found[:15],
             "exceptions": [{"type": t, "message": m.strip()} for t, m in exc_matches[:5]],
             "file_locations": [{"file": f, "line": int(ln)} for f, ln in file_refs[:6]],
@@ -668,23 +765,47 @@ class LEONSpecialist(BaseSpecialistAgent):
             f"Detected {len(exc_matches)} exception signature(s), {len(defs_found)} symbol(s), and {len(file_refs)} source frame(s)."
         ]
         if raw_file:
-            ev.append(f"Verified inspection of '{raw_file}' ({len(err_text.splitlines())} line(s)).")
+            ev.append(f"Verified inspection of '{raw_file}' ({line_cnt} line(s)).")
 
         default_summary = (
-            f"Inspected '{os.path.basename(raw_file)}' ({len(err_text.splitlines())} lines, {len(defs_found)} symbols)."
+            f"Inspected '{os.path.basename(raw_file)}' ({line_cnt} lines, {len(defs_found)} symbols)."
             if raw_file
             else "Error investigation completed; reviewed log patterns."
         )
+        fallback_summary = (
+            f"Investigated error: {exc_matches[-1][0]}: {exc_matches[-1][1]}"
+            if (exc_matches and task.intent != "code_review")
+            else default_summary
+        )
+        code_excerpt = (
+            (full_file_text[:2800] + "\n...\n" + full_file_text[-1800:])
+            if len(full_file_text) > 4800
+            else (full_file_text or err_text[:4000])
+        )
+        spoken_summary, detail = await self.brain.reason_and_synthesize(
+            agent_id="leon",
+            task_title=task.title,
+            intent=task.intent,
+            objective=task.description,
+            grounded_data={
+                "file": os.path.basename(raw_file) if raw_file else None,
+                "line_count": line_cnt,
+                "symbols": defs_found[:15],
+                "exceptions": findings[0]["exceptions"],
+                "needs_wesker": needs_wesker,
+                "excerpt": code_excerpt,
+            },
+            fallback_summary=fallback_summary,
+            prior_reports=(context or {}).get("prior_reports"),
+        )
+        if detail:
+            findings[0]["analysis"] = detail
 
         return self.build_result(
             mission_id=task.mission_id,
             task_id=task.task_id,
             status=MissionStatus.COMPLETED,
-            summary=(
-                f"Investigated error: {exc_matches[-1][0]}: {exc_matches[-1][1]}"
-                if (exc_matches and task.intent != "code_review")
-                else default_summary
-            ),
+            summary=spoken_summary,
             findings=findings,
             actions_performed=actions,
             passed=True,

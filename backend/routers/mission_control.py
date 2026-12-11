@@ -212,7 +212,7 @@ async def create_three_agent_mission(payload: CreateMissionPayload, request: Req
     if payload.auto_run and away_gate.get("allowed", True):
         async def _run_bg(mid: str) -> None:
             try:
-                orch.plan_mission(mid)
+                await orch.plan_mission_async(mid)
                 res_m = await orch.run_mission(mid)
                 done_evt_type = (
                     "mission_completed"

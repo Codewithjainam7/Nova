@@ -6,6 +6,7 @@ import os
 import re
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
+from backend.agents.cognitive_brain import AgentCognitiveBrain, agent_cognitive_brain
 from backend.agents.coordination.agent_registry import ThreeAgentRegistry
 from backend.agents.coordination.delegation import DelegationCoordinator
 from backend.agents.coordination.mission_reports import MissionReportBuilder
@@ -44,6 +45,7 @@ class ADAOrchestrator:
         leon: Optional[LEONSpecialist] = None,
         wesker: Optional[WESKERSpecialist] = None,
         antigravity_adapter: Optional[AntigravityAdapter] = None,
+        brain: Optional[AgentCognitiveBrain] = None,
     ):
         self.registry = registry or ThreeAgentRegistry()
         self.mission_store = mission_store or SharedMissionStore()
@@ -51,8 +53,9 @@ class ADAOrchestrator:
             registry=self.registry,
             mission_store=self.mission_store,
         )
-        self.leon = leon or LEONSpecialist()
-        self.wesker = wesker or WESKERSpecialist()
+        self.brain = brain or agent_cognitive_brain
+        self.leon = leon or LEONSpecialist(brain=self.brain)
+        self.wesker = wesker or WESKERSpecialist(brain=self.brain)
         self._antigravity = antigravity_adapter
         self.coordinator.register_specialist(AgentId.LEON.value, self.leon)
         self.coordinator.register_specialist(AgentId.WESKER.value, self.wesker)
@@ -154,16 +157,172 @@ class ADAOrchestrator:
         )
         return m.group(0).strip() if m else ""
 
+    @staticmethod
+    def _extract_options(objective: str) -> List[str]:
+        m = re.search(
+            r"(?:compare|between|choose\s+between)?\s*([A-Za-z0-9_.+/# -]{2,45}?)\s+(?:vs\.?|versus|or)\s+([A-Za-z0-9_.+/# -]{2,45}?)(?:\s+(?:for|on|in|to|with)\b|[?.!,]|$)",
+            objective,
+            flags=re.IGNORECASE,
+        )
+        if not m:
+            return []
+        left = re.sub(r"^(?:ask\s+\w+\s+to\s+|please\s+)?(?:compare|between)\s+", "", m.group(1), flags=re.IGNORECASE).strip(" :,-")
+        right = m.group(2).strip(" :,-")
+        if left and right and left.lower() != right.lower():
+            return [left, right]
+        return []
+
+    @staticmethod
+    def _extract_allowlisted_service(objective: str) -> str:
+        low = objective.lower()
+        if "adb" in low:
+            return "adb_server"
+        if "frontend" in low or "vite" in low:
+            return "nova_frontend_dev"
+        if "backend" in low or "nova service" in low or "nova_backend" in low or "server" in low:
+            return "nova_backend"
+        return ""
+
+    @staticmethod
+    def _extract_url(objective: str) -> str:
+        m = re.search(r"https?://[^\s'\"<>]+", objective, flags=re.IGNORECASE)
+        return m.group(0).strip() if m else ""
+
+    @staticmethod
+    def _extract_folder(objective: str, workspace: str) -> str:
+        win_m = re.search(r"([A-Za-z]:\\[^\s'\";]+)", objective)
+        if win_m:
+            return win_m.group(1).strip()
+        for folder_name in ("Downloads", "Desktop", "Documents"):
+            if re.search(rf"\b{folder_name.lower()}\b", objective.lower()):
+                return os.path.join(os.path.expanduser("~"), folder_name)
+        return workspace or os.getcwd()
+
+    @staticmethod
+    def _scope_for_str(scope_name: str, intent: str) -> ToolScope:
+        mapping = {
+            "windows_readonly": ToolScope.WINDOWS_READONLY,
+            "windows_service_allowlist": ToolScope.WINDOWS_SERVICE_ALLOWLIST,
+            "security_audit": ToolScope.SECURITY_AUDIT,
+            "research": ToolScope.RESEARCH,
+            "project_tracking": ToolScope.PROJECT_TRACKING,
+            "docs_drafting": ToolScope.DOCS_DRAFTING,
+            "files_scoped": ToolScope.FILES_SCOPED,
+            "browser": ToolScope.BROWSER,
+        }
+        if scope_name in mapping:
+            return mapping[scope_name]
+        if intent in ("organize_files", "preview_files"):
+            return ToolScope.FILES_SCOPED
+        return ToolScope.PROJECT_TRACKING
+
+    async def plan_mission_async(self, mission_id: str) -> MissionRecord:
+        """Intelligently plan mission steps with ADA's LLM brain when complex, else deterministic fallback."""
+        mission = self.mission_store.load(mission_id)
+        if not mission:
+            raise KeyError(f"Mission '{mission_id}' not found.")
+
+        baseline_tasks = self._decompose_objective(mission)
+        low = mission.objective.lower()
+        baseline_agents = {t.target_agent.value for t in baseline_tasks}
+        baseline_intents = {t.intent for t in baseline_tasks}
+        has_generic_only = baseline_intents.issubset({"project_tracking", "qa_analysis"})
+        is_complex = (
+            has_generic_only
+            and len(mission.objective.split()) >= 5
+        ) and not any(bad in low for bad in ("-encodedcommand", "-enc", "reg query", "powershell", "rm -rf"))
+
+        planned_tasks = baseline_tasks
+        if is_complex:
+            baseline_dicts = [
+                {
+                    "agent": t.target_agent.value,
+                    "intent": t.intent,
+                    "title": t.title,
+                    "depends_on_prev": bool(t.dependencies),
+                }
+                for t in baseline_tasks
+            ]
+            llm_steps = await self.brain.plan_mission_steps(
+                objective=mission.objective,
+                workspace=mission.workspace,
+                baseline_steps=baseline_dicts,
+            )
+            llm_agents = {s["agent"] for s in (llm_steps or [])}
+            if llm_steps and baseline_agents.issubset(llm_agents):
+                built: List[DelegationTask] = []
+                extracted_file = self._extract_file_path(mission.objective)
+                extracted_url = self._extract_url(mission.objective)
+                for step in llm_steps:
+                    ag_enum = AgentId.WESKER if step["agent"] == "wesker" else AgentId.LEON
+                    intent = step["intent"]
+                    inputs = dict(step.get("inputs") or {})
+                    inputs.setdefault("workspace", mission.workspace)
+                    if ag_enum == AgentId.LEON:
+                        inputs.setdefault("query", mission.objective)
+                        if intent == "compare_options" and not inputs.get("options"):
+                            opts = self._extract_options(mission.objective)
+                            if opts:
+                                inputs["options"] = opts
+                        if intent in ("code_review", "investigate_error") and extracted_file and not inputs.get("file_path"):
+                            ws_root = mission.workspace or os.getcwd()
+                            inputs["file_path"] = os.path.abspath(os.path.join(ws_root, extracted_file)) if not os.path.isabs(extracted_file) else extracted_file
+                        if intent == "browser_workflow" and extracted_url and not inputs.get("url"):
+                            inputs["url"] = extracted_url
+                        if intent in ("organize_files", "preview_files") and not inputs.get("folder"):
+                            inputs["folder"] = self._extract_folder(mission.objective, mission.workspace)
+                    else:
+                        inputs.setdefault("scope", mission.objective)
+                        if intent == "restart_nova_service" and not inputs.get("service"):
+                            svc = self._extract_allowlisted_service(mission.objective)
+                            if svc:
+                                inputs["service"] = svc
+                        if intent == "run_command" and not inputs.get("command") and "git status" in low:
+                            inputs["command"] = "git status"
+
+                    perm = PermissionLevel.LEVEL_1_READ_ONLY
+                    if intent in ("restart_nova_service", "organize_files"):
+                        perm = PermissionLevel.LEVEL_2_ROUTINE
+
+                    dep_ids = [built[-1].task_id] if (step.get("depends_on_prev") and built) else []
+                    built.append(
+                        DelegationTask(
+                            mission_id=mission.mission_id,
+                            title=step["title"],
+                            description=mission.objective,
+                            target_agent=ag_enum,
+                            intent=intent,
+                            required_tools=[self._scope_for_str(step["tool_scope"], intent)],
+                            requested_permission_level=perm,
+                            dependencies=dep_ids,
+                            inputs=inputs,
+                            acceptance_criteria=[
+                                "Diagnostics output and verification captured."
+                                if ag_enum == AgentId.WESKER
+                                else "Structured operational findings compiled with evidence."
+                            ],
+                        )
+                    )
+                if built:
+                    planned_tasks = built
+
+        return self.plan_mission(mission_id, tasks=planned_tasks)
+
     def _decompose_objective(self, mission: MissionRecord) -> List[DelegationTask]:
-        """Deterministically routes an objective across WESKER / LEON until compound planner binds."""
+        """Deterministically routes an objective across WESKER / LEON and extracts structured inputs."""
         low = mission.objective.lower()
         tasks: List[DelegationTask] = []
         extracted_file = self._extract_file_path(mission.objective)
+        extracted_options = self._extract_options(mission.objective)
+        extracted_url = self._extract_url(mission.objective)
 
         explicit_code_inspection = bool(extracted_file) or self._has_kw(
             low, "code review", "inspect", "endpoint", "traceback", "refactor", "debug log"
         )
-        explicit_os_health = self._has_kw(
+        explicit_security_advisory = self._has_kw(
+            low, "security posture", "security audit", "hardening", "vulnerability", "firewall", "is my pc safe"
+        )
+        explicit_os_health = explicit_security_advisory or self._has_kw(
             low,
             "system health", "system diagnostics", "pc health", "hardware health",
             "cpu", "ram", "gpu", "disk", "storage", "port audit", "listening port",
@@ -181,10 +340,16 @@ class ADAOrchestrator:
             "research", "compare", "document", "report", "project", "organize",
             "plan", "summarize", "summary", "browser", "analyze", "investigate",
             "traceback", "error", "milestone", "audit", "review",
-        )
+        ) or (
+            not explicit_os_health
+            and self._has_kw(low, "explain", "why", "how", "what", "recommend", "architecture", "advise")
+        ) or bool(extracted_options) or bool(extracted_url)
 
         if needs_sys:
-            if self._has_kw(low, "secret"):
+            if explicit_security_advisory and not self._has_kw(low, "secret", "port", "process", "startup"):
+                sys_intent = "security_advisory"
+                sys_tools = [ToolScope.SECURITY_AUDIT]
+            elif self._has_kw(low, "secret"):
                 sys_intent = "secret_scan"
                 sys_tools = [ToolScope.SECURITY_AUDIT]
             elif self._has_kw(low, "startup"):
@@ -212,6 +377,10 @@ class ADAOrchestrator:
             sys_inputs = {"scope": mission.objective, "workspace": mission.workspace}
             if sys_intent == "run_command" and "git status" in low:
                 sys_inputs["command"] = "git status"
+            if sys_intent == "restart_nova_service":
+                svc = self._extract_allowlisted_service(mission.objective)
+                if svc:
+                    sys_inputs["service"] = svc
 
             tasks.append(
                 DelegationTask(
@@ -234,18 +403,23 @@ class ADAOrchestrator:
         if needs_ops or not tasks:
             dep_ids = [tasks[0].task_id] if tasks else []
             leon_inputs: Dict[str, Any] = {"workspace": mission.workspace, "query": mission.objective}
-            if self._has_kw(low, "compare"):
+            if self._has_kw(low, "compare") or extracted_options:
                 intent = "compare_options"
                 tools = [ToolScope.RESEARCH]
+                if extracted_options:
+                    leon_inputs["options"] = extracted_options
             elif self._has_kw(low, "research", "search online", "look up"):
                 intent = "research"
                 tools = [ToolScope.RESEARCH]
             elif self._has_kw(low, "organize"):
                 intent = "organize_files"
                 tools = [ToolScope.FILES_SCOPED]
-            elif "browser" in low or "http://" in low or "https://" in low:
+                leon_inputs["folder"] = self._extract_folder(mission.objective, mission.workspace)
+            elif "browser" in low or extracted_url:
                 intent = "browser_workflow"
                 tools = [ToolScope.BROWSER]
+                if extracted_url:
+                    leon_inputs["url"] = extracted_url
             elif self._has_kw(low, "traceback", "investigate error", "debug log") or extracted_file:
                 intent = "code_review" if (extracted_file and not self._has_kw(low, "traceback", "error")) else "investigate_error"
                 tools = [ToolScope.PROJECT_TRACKING]
@@ -258,6 +432,9 @@ class ADAOrchestrator:
             elif self._has_kw(low, "draft report", "write report", "prepare document", "prepare report"):
                 intent = "docs_drafting"
                 tools = [ToolScope.DOCS_DRAFTING]
+            elif self._has_kw(low, "explain", "why", "how", "what", "recommend", "architecture", "advise"):
+                intent = "qa_analysis"
+                tools = [ToolScope.PROJECT_TRACKING]
             else:
                 intent = "project_tracking"
                 tools = [ToolScope.PROJECT_TRACKING]
@@ -336,7 +513,7 @@ class ADAOrchestrator:
             return mission
 
         if not mission.tasks:
-            mission = self.plan_mission(mission_id)
+            mission = await self.plan_mission_async(mission_id)
 
         self.mission_store.add_checkpoint(
             mission,
@@ -368,7 +545,12 @@ class ADAOrchestrator:
                 )
                 break
 
-            result = await self.coordinator.dispatch_task(mission, task, sender="ada")
+            task_ctx = {
+                "workspace": mission.workspace,
+                "mission_objective": mission.objective,
+                "prior_reports": [r.model_dump(mode="json") for r in mission.specialist_reports],
+            }
+            result = await self.coordinator.dispatch_task(mission, task, sender="ada", context=task_ctx)
             mission = self.mission_store.load(mission_id) or mission
             mission.tasks[idx].status = MissionStatus(result.status)
 
@@ -418,6 +600,20 @@ class ADAOrchestrator:
             )
 
         mission.final_report = MissionReportBuilder.build_final_report(mission)
+        if mission.specialist_reports and isinstance(mission.final_report, dict):
+            base_summary = str(mission.final_report.get("summary_text") or "").strip()
+            if not base_summary:
+                joined = " ".join(f"[{r.agent}] {r.summary}" for r in mission.specialist_reports if r.summary)
+                base_summary = f"Mission {mission.status.value}: {joined}".strip()
+            synth_brief = await self.brain.synthesize_final_brief(
+                objective=mission.objective,
+                status=mission.status.value,
+                completion_tier=mission.completion_tier.value,
+                specialist_reports=[r.model_dump(mode="json") for r in mission.specialist_reports],
+                evidence=list(mission.evidence or []),
+                fallback_summary=base_summary,
+            )
+            mission.final_report["summary_text"] = synth_brief or base_summary
         self.mission_store.save(mission)
         return mission
 
@@ -567,6 +763,20 @@ class ADAOrchestrator:
             )
 
         mission.final_report = MissionReportBuilder.build_final_report(mission)
+        if mission.specialist_reports and isinstance(mission.final_report, dict):
+            base_summary = str(mission.final_report.get("summary_text") or "").strip()
+            if not base_summary:
+                joined = " ".join(f"[{r.agent}] {r.summary}" for r in mission.specialist_reports if r.summary)
+                base_summary = f"Mission {mission.status.value}: {joined}".strip()
+            synth_brief = await self.brain.synthesize_final_brief(
+                objective=mission.objective,
+                status=mission.status.value,
+                completion_tier=mission.completion_tier.value,
+                specialist_reports=[r.model_dump(mode="json") for r in mission.specialist_reports],
+                evidence=list(mission.evidence or []),
+                fallback_summary=base_summary,
+            )
+            mission.final_report["summary_text"] = synth_brief or base_summary
         self.mission_store.save(mission)
         return mission
 

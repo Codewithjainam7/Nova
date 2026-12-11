@@ -198,6 +198,28 @@ async def lifespan(app: FastAPI):
 
         # Pre-probe fastest IPv6/IPv4 EdgeTTS route so Sonia neural voice connects on first spoken phrase
         asyncio.create_task(_probe_edgetts_families())
+
+        # Pre-warm local RVC specialist voices (LEON & WESKER) asynchronously on live server boot
+        import sys as _sys
+        _main_pkg = str(getattr(_sys.modules.get("__main__"), "__package__", "") or "").lower()
+        _is_test_runner = (
+            _main_pkg.startswith(("unittest", "pytest", "_pytest"))
+            or bool(os.getenv("PYTEST_CURRENT_TEST"))
+            or os.getenv("ADA_PRELOAD_RVC", "1").strip().lower() in ("0", "false", "no")
+        )
+        if not _is_test_runner:
+            async def _prewarm_rvc_voices():
+                try:
+                    from backend.voice.rvc_engine import rvc_voice_engine
+                    app_logger.info("[RVC] Pre-warming local RVC voice models (LEON & WESKER) in background...")
+                    results = await asyncio.to_thread(rvc_voice_engine.preload)
+                    app_logger.info(f"[RVC] Background pre-warm complete: {results}")
+                except asyncio.CancelledError:
+                    pass
+                except Exception as rvc_err:
+                    app_logger.warning(f"[RVC] Background pre-warm skipped: {rvc_err}")
+
+            app.state.rvc_preload_task = asyncio.create_task(_prewarm_rvc_voices())
     else:
         app_logger.info("ADA running in 24/7 CLOUD mode (local hardware listeners skipped; awaiting Windows worker via /ws/worker).")
 
@@ -232,6 +254,12 @@ async def lifespan(app: FastAPI):
     try:
         if hasattr(app.state, "wake_service") and app.state.wake_service:
             app.state.wake_service.stop()
+    except Exception:
+        pass
+    try:
+        preload_task = getattr(app.state, "rvc_preload_task", None)
+        if preload_task and not preload_task.done():
+            preload_task.cancel()
     except Exception:
         pass
     await kernel.shutdown()
