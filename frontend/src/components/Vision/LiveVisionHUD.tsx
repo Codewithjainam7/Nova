@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, Minimize2, Maximize2, X, UserCheck } from 'lucide-react';
 import { speakResponse, isAdaSpeaking } from '../../hooks/useVoiceRecognition';
 import { useWidgetStore } from '../../store/useWidgetStore';
 import { acquirePhysicalCameraStream, isVirtualOrPhoneCameraLabel } from '../../utils/camera';
@@ -10,7 +11,7 @@ interface LiveVisionHUDProps {
 }
 
 const getCameraStreamWithTimeout = async (
-  timeoutMs = 2800,
+  timeoutMs = 3600,
   shouldCancel?: () => boolean,
 ): Promise<MediaStream | null> =>
   acquirePhysicalCameraStream({
@@ -50,20 +51,24 @@ const captureNonBlankFrame = (vid: HTMLVideoElement): string | null => {
 };
 
 /**
- * Headless Real-Time Recognition Controller.
- * Turns on the webcam cleanly without rendering any video/image popup window on screen.
- * Uses Electron WebRTC when ready and automatically falls back to warm backend OpenCV capture.
+ * Real-Time Camera & Face Recognition HUD Controller.
+ * Uses Electron WebRTC when ready, falls back cleanly to warm backend OpenCV capture,
+ * and shows a compact, minimizable corner camera status/preview card when enabled.
  */
-export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecognizedGreeting }) => {
-  const { setLiveRecognizedNames } = useWidgetStore();
+export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onClose, onRecognizedGreeting }) => {
+  const { setLiveRecognizedNames, liveRecognizedNames } = useWidgetStore();
   const ownedStreamRef = useRef<MediaStream | null>(null);
-  const hiddenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const lastGreetedRef = useRef<Map<string, number>>(new Map());
   const lastSpokenSigRef = useRef<string>('');
   const lastLiveGreetAtRef = useRef<number>(0);
   const lastLiveGreetCountRef = useRef<number>(0);
   const missStreakRef = useRef<number>(0);
   const onGreetingRef = useRef(onRecognizedGreeting);
+
+  const [camSource, setCamSource] = useState<'initializing' | 'webrtc' | 'opencv' | 'error'>('initializing');
+  const [camNote, setCamNote] = useState<string>('Initializing webcam...');
+  const [isMinimized, setIsMinimized] = useState(false);
 
   useEffect(() => {
     onGreetingRef.current = onRecognizedGreeting;
@@ -72,6 +77,8 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
   useEffect(() => {
     if (!isOpen) {
       setLiveRecognizedNames([]);
+      setCamSource('initializing');
+      setCamNote('Standby');
       return;
     }
 
@@ -84,60 +91,79 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
     lastLiveGreetAtRef.current = 0;
     lastLiveGreetCountRef.current = 0;
     missStreakRef.current = 0;
+    setCamSource('initializing');
+    setCamNote('Waking physical camera...');
+
+    const sendStopBeacon = () => {
+      try {
+        navigator.sendBeacon('http://127.0.0.1:8000/api/vision/live/stop', '{}');
+      } catch {}
+    };
+    window.addEventListener('beforeunload', sendStopBeacon);
+    window.addEventListener('pagehide', sendStopBeacon);
 
     const startHeadlessLiveVision = async () => {
-      console.info('[ADA LiveVision] Starting headless live camera recognition');
+      console.info('[ADA LiveVision] Starting live camera recognition');
+
+      // Release any stale OpenCV lock before requesting WebRTC access
+      await fetch('http://127.0.0.1:8000/api/vision/live/stop', { method: 'POST' }).catch(() => {});
+      if (cancelled) return;
 
       let stream: MediaStream | null = null;
       const capShared = (window as any).__adaCaptureCameraFrame;
-      if (typeof capShared !== 'function' || !capShared()) {
+      try {
+        const getExisting = (window as any).__adaGetCameraStream;
+        if (typeof getExisting === 'function') {
+          const existing = getExisting();
+          if (
+            existing &&
+            existing
+              .getVideoTracks()
+              .some((t: MediaStreamTrack) => t.readyState === 'live' && !isVirtualOrPhoneCameraLabel(t.label))
+          ) {
+            stream = existing;
+          }
+        }
+      } catch {}
+
+      if (!stream && (typeof capShared !== 'function' || !capShared())) {
+        const freshStream = await getCameraStreamWithTimeout(3600, () => cancelled);
+        if (freshStream) {
+          if (cancelled) {
+            freshStream.getTracks().forEach((t) => t.stop());
+            return;
+          }
+          stream = freshStream;
+          ownedStreamRef.current = freshStream;
+        }
+      }
+
+      if (cancelled) return;
+
+      if (stream) {
         try {
-          const getExisting = (window as any).__adaGetCameraStream;
-          if (typeof getExisting === 'function') {
-            const existing = getExisting();
-            if (
-              existing &&
-              existing
-                .getVideoTracks()
-                .some((t: MediaStreamTrack) => t.readyState === 'live' && !isVirtualOrPhoneCameraLabel(t.label))
-            ) {
-              stream = existing;
-            }
+          if (previewVideoRef.current) {
+            previewVideoRef.current.srcObject = stream;
+            await previewVideoRef.current.play().catch(() => {});
           }
-        } catch {}
-
-        if (!stream) {
-          const freshStream = await getCameraStreamWithTimeout(1400, () => cancelled);
-          if (freshStream) {
-            if (cancelled) {
-              freshStream.getTracks().forEach((t) => t.stop());
-              return;
-            }
-            stream = freshStream;
-            ownedStreamRef.current = freshStream;
-          }
-        }
-
-        if (cancelled) return;
-
-        if (stream) {
-          try {
-            const vid = document.createElement('video');
-            vid.srcObject = stream;
-            vid.muted = true;
-            vid.autoplay = true;
-            vid.playsInline = true;
-            await vid.play().catch(() => {});
-            hiddenVideoRef.current = vid;
-            console.info('[ADA LiveVision] WebRTC stream attached cleanly');
-          } catch (err) {
-            console.warn('[ADA LiveVision] Off-DOM video init fallback:', err);
-            useBackendCam = true;
-          }
-        } else {
+          setCamSource('webrtc');
+          const trackLabel = stream.getVideoTracks()[0]?.label || 'WebRTC Camera';
+          setCamNote(trackLabel);
+          console.info('[ADA LiveVision] WebRTC stream attached cleanly:', trackLabel);
+        } catch (err) {
+          console.warn('[ADA LiveVision] Video attach fallback:', err);
           useBackendCam = true;
-          console.info('[ADA LiveVision] Switched to direct OpenCV hardware camera');
+          setCamSource('opencv');
+          setCamNote('OpenCV Hardware Fallback');
         }
+      } else if (typeof capShared === 'function' && capShared()) {
+        setCamSource('webrtc');
+        setCamNote('Shared Gesture Camera');
+      } else {
+        useBackendCam = true;
+        setCamSource('opencv');
+        setCamNote('OpenCV Hardware Camera');
+        console.info('[ADA LiveVision] Switched to direct OpenCV hardware camera');
       }
 
       const scanOnce = async () => {
@@ -152,25 +178,26 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
           webrtcWaitCount = 0;
           bodyPayload = { image_base64: sharedSnapshot, live: true };
         } else if (!useBackendCam) {
-          const dataUrl = hiddenVideoRef.current ? captureNonBlankFrame(hiddenVideoRef.current) : null;
+          const dataUrl = previewVideoRef.current ? captureNonBlankFrame(previewVideoRef.current) : null;
           if (dataUrl) {
             webrtcWaitCount = 0;
             bodyPayload = { image_base64: dataUrl, live: true };
           } else {
             webrtcWaitCount += 1;
-            if (webrtcWaitCount < 2) {
-              if (!cancelled) timerId = setTimeout(scanOnce, 250);
+            if (webrtcWaitCount < 3) {
+              if (!cancelled) timerId = setTimeout(scanOnce, 300);
               return;
             }
-            // WebRTC camera didn't deliver frames — release owned stream & switch seamlessly to OpenCV backend
+            // WebRTC camera didn't deliver non-blank frames — release owned stream & switch to OpenCV backend
             useBackendCam = true;
+            setCamSource('opencv');
+            setCamNote('OpenCV Hardware Camera');
             if (ownedStreamRef.current) {
               ownedStreamRef.current.getTracks().forEach((t) => t.stop());
               ownedStreamRef.current = null;
             }
-            if (hiddenVideoRef.current) {
-              hiddenVideoRef.current.srcObject = null;
-              hiddenVideoRef.current = null;
+            if (previewVideoRef.current) {
+              previewVideoRef.current.srcObject = null;
             }
             console.info('[ADA LiveVision] Switched to OpenCV hardware camera after WebRTC warm wait');
           }
@@ -186,6 +213,15 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
           if (cancelled) return;
           if (res.ok) {
             const data = await res.json();
+            if (data.status === 'no_camera') {
+              setCamSource('error');
+              setCamNote('No camera frame (check shutter or permissions)');
+            } else if (useBackendCam) {
+              setCamSource('opencv');
+              const dims = Array.isArray(data.frame_size) ? `${data.frame_size[0]}x${data.frame_size[1]}` : 'Active';
+              setCamNote(`OpenCV Live (${dims})`);
+            }
+
             const recognized: any[] = Array.isArray(data.recognized) ? data.recognized : [];
             if (recognized.length > 0) {
               missStreakRef.current = 0;
@@ -229,7 +265,6 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
             } else {
               setLiveRecognizedNames([]);
               missStreakRef.current += 1;
-              // If everyone leaves the frame briefly (~2.5s), allow a fresh greeting on next arrival
               if (missStreakRef.current === 4) {
                 lastGreetedRef.current.clear();
                 lastSpokenSigRef.current = '';
@@ -246,26 +281,110 @@ export const LiveVisionHUD: React.FC<LiveVisionHUDProps> = ({ isOpen, onRecogniz
         }
       };
 
-      timerId = setTimeout(scanOnce, 180);
+      timerId = setTimeout(scanOnce, 200);
     };
 
     startHeadlessLiveVision();
 
     return () => {
       cancelled = true;
+      window.removeEventListener('beforeunload', sendStopBeacon);
+      window.removeEventListener('pagehide', sendStopBeacon);
       if (timerId) clearTimeout(timerId);
       setLiveRecognizedNames([]);
       if (ownedStreamRef.current) {
         ownedStreamRef.current.getTracks().forEach((t) => t.stop());
         ownedStreamRef.current = null;
       }
-      if (hiddenVideoRef.current) {
-        hiddenVideoRef.current.srcObject = null;
-        hiddenVideoRef.current = null;
+      if (previewVideoRef.current) {
+        previewVideoRef.current.srcObject = null;
       }
       fetch('http://127.0.0.1:8000/api/vision/live/stop', { method: 'POST' }).catch(() => {});
     };
   }, [isOpen, setLiveRecognizedNames]);
 
-  return null;
+  if (!isOpen) return null;
+
+  return (
+    <div className="fixed bottom-24 right-5 z-30 pointer-events-auto select-none">
+      <div className="w-64 rounded-2xl bg-[#040c1a]/92 border border-cyan-400/45 shadow-[0_8px_32px_rgba(0,0,0,0.65),0_0_20px_rgba(34,211,238,0.18)] backdrop-blur-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-3 py-2 border-b border-white/10">
+          <div className="flex items-center gap-2 min-w-0">
+            <span
+              className={`w-2 h-2 rounded-full shrink-0 ${
+                camSource === 'error'
+                  ? 'bg-rose-400'
+                  : camSource === 'initializing'
+                  ? 'bg-amber-400 animate-pulse'
+                  : 'bg-emerald-400 animate-pulse'
+              }`}
+            />
+            <span className="text-[11px] font-bold tracking-wider text-cyan-200 uppercase truncate">
+              Live Vision
+            </span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsMinimized((v) => !v)}
+              title={isMinimized ? 'Show Camera Preview' : 'Minimize Preview'}
+              className="p-1 rounded-md text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+            >
+              {isMinimized ? <Maximize2 className="w-3.5 h-3.5" /> : <Minimize2 className="w-3.5 h-3.5" />}
+            </button>
+            {onClose && (
+              <button
+                type="button"
+                onClick={onClose}
+                title="Close Live Vision"
+                className="p-1 rounded-md text-slate-300 hover:text-rose-300 hover:bg-white/10 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div
+          className={
+            isMinimized
+              ? 'h-0 overflow-hidden'
+              : 'relative w-full h-36 bg-black/80 flex items-center justify-center overflow-hidden'
+          }
+        >
+          <video
+            ref={previewVideoRef}
+            muted
+            autoPlay
+            playsInline
+            className={`w-full h-full object-cover scale-x-[-1] ${camSource === 'webrtc' ? 'block' : 'hidden'}`}
+          />
+          {camSource !== 'webrtc' && (
+            <div className="flex flex-col items-center justify-center px-3 text-center gap-1.5">
+              <Camera
+                className={`w-6 h-6 ${
+                  camSource === 'error' ? 'text-rose-400' : 'text-cyan-300 animate-pulse'
+                }`}
+              />
+              <span className="text-[11px] font-medium text-slate-200">{camNote}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-1.5 bg-black/40 text-[11px]">
+          <span className="text-slate-300 truncate max-w-[140px]" title={camNote}>
+            {camSource === 'webrtc' ? 'WebRTC' : camSource === 'opencv' ? 'OpenCV Cam' : camNote}
+          </span>
+          {liveRecognizedNames.length > 0 ? (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 font-semibold">
+              <UserCheck className="w-3 h-3" />
+              {liveRecognizedNames.join(', ')}
+            </span>
+          ) : (
+            <span className="text-slate-400">Scanning...</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 };

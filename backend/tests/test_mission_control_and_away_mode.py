@@ -336,6 +336,47 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
         )
         self.assertIs(_select_active_session(fake_mgr), playing_spotify)
 
+        # 6. FaceIdentity idle auto-release timer cleans up _live_cap when frontend disconnects
+        import time
+        from backend.vision.face_identity import FaceIdentityEngine
+
+        released_flags = []
+
+        class _FakeAutoRelCap:
+            def __init__(self, *args, **kwargs):
+                self.opened = True
+
+            def isOpened(self):
+                return self.opened
+
+            def set(self, *args):
+                return True
+
+            def get(self, *args):
+                return 0.0
+
+            def grab(self):
+                return True
+
+            def read(self):
+                import numpy as np
+                return (True, np.full((64, 64, 3), 100, dtype=np.uint8))
+
+            def release(self):
+                if self.opened:
+                    self.opened = False
+                    released_flags.append(True)
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            eng_rel = FaceIdentityEngine(gallery_path=Path(tmpd) / "g.json", sync_profile=False, watch_dirs=[])
+            with patch("cv2.VideoCapture", _FakeAutoRelCap):
+                frm_rel = eng_rel.capture_webcam_frame(warmup_frames=1, keep_open=True)
+            self.assertIsNotNone(frm_rel)
+            with eng_rel._live_cam_lock:
+                eng_rel._schedule_live_cap_release_locked(idle_seconds=0.1)
+            time.sleep(0.35)
+            self.assertEqual(released_flags, [True])
+
 
 if __name__ == "__main__":
     unittest.main()

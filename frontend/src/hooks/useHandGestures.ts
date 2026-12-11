@@ -104,10 +104,13 @@ export const useHandGestures = () => {
     }
     camInitLockRef.current = true;
     try {
+      // Release any open backend OpenCV capture handle before opening WebRTC camera
+      await fetch('http://127.0.0.1:8000/api/vision/live/stop', { method: 'POST' }).catch(() => {});
       // Pin physical integrated/USB webcam cleanly; never open Windows Virtual Camera / Link to Windows
       const stream = await acquirePhysicalCameraStream({
         width: 1280,
         height: 720,
+        timeoutMs: 3600,
         shouldCancel: () => document.hidden || !document.hasFocus() || !landmarkerRef.current,
       });
       if (!stream) {

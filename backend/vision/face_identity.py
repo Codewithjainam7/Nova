@@ -6,6 +6,7 @@ or on-demand voice command ("who is here", "greet my sir").
 """
 
 import asyncio
+import atexit
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -380,6 +381,8 @@ class FaceIdentityEngine:
         self._live_cam_lock = threading.Lock()
         self._live_cap = None
         self._live_cap_ts: float = 0.0
+        self._live_cap_timer: Optional[threading.Timer] = None
+        atexit.register(self.stop_live_webcam)
         self._last_watch_sig: Optional[Tuple[Any, ...]] = None
         self._detector = None
         self._recognizer = None
@@ -1198,9 +1201,28 @@ class FaceIdentityEngine:
 
         return res
 
+    def _schedule_live_cap_release_locked(self, idle_seconds: float = 8.0) -> None:
+        if self._live_cap_timer is not None:
+            try:
+                self._live_cap_timer.cancel()
+            except Exception:
+                pass
+            self._live_cap_timer = None
+        if self._live_cap is not None:
+            timer = threading.Timer(idle_seconds, self.stop_live_webcam)
+            timer.daemon = True
+            timer.start()
+            self._live_cap_timer = timer
+
     def stop_live_webcam(self) -> bool:
         """Releases any persistent warm OpenCV live capture handle cleanly."""
         with self._live_cam_lock:
+            if self._live_cap_timer is not None:
+                try:
+                    self._live_cap_timer.cancel()
+                except Exception:
+                    pass
+                self._live_cap_timer = None
             cap = self._live_cap
             self._live_cap = None
             self._live_cap_ts = 0.0
@@ -1234,6 +1256,7 @@ class FaceIdentityEngine:
                     ok_live, frm_live = self._live_cap.read()
                     if ok_live and frm_live is not None and frm_live.size > 0 and float(frm_live.mean()) >= 1.0:
                         self._live_cap_ts = time.time()
+                        self._schedule_live_cap_release_locked()
                         self._last_capture_brackets = [frm_live]
                         return frm_live
                 except Exception:
@@ -1330,6 +1353,8 @@ class FaceIdentityEngine:
                                 pass
                         self._live_cap = cap
                         self._live_cap_ts = time.time()
+                        self._schedule_live_cap_release_locked()
+                        cap = None
                         cap = None
                 return best_frame
             except Exception as e:
@@ -1613,7 +1638,7 @@ class FaceIdentityEngine:
             try:
                 ambient_mean = float(frame_bgr.mean())
                 ambient_p97 = float(np.percentile(frame_bgr, 97))
-                if ambient_mean < 24.0 and ambient_p97 < 190.0:
+                if ambient_mean < 16.5 and ambient_p97 < 190.0:
                     effective_threshold = max(score_threshold, 0.44)
             except Exception:
                 pass
