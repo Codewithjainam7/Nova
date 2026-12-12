@@ -196,6 +196,93 @@ class TestAgentCognitiveBrains(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(r_adv.status, MissionStatus.COMPLETED.value)
             self.assertIn("analysis", r_adv.findings[0])
 
+    async def test_terminal_theme_approval_proceed_execution_and_undo(self):
+        from unittest.mock import patch
+        from backend.core.di import di_container
+        from backend.database.action_log import ActionAuditLog
+        from backend.kernel.events import KernelEventBus
+        from backend.kernel.pipeline import KernelPipeline
+        from backend.kernel.schema import KernelRequest
+        from backend.kernel.session import KernelSession
+        from backend.kernel.undo_manager import UndoManager
+        from backend.security.diagnostics import apply_windows_terminal_theme
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            root = Path(tmpd)
+            wt_file = root / "settings.json"
+            original_payload = {
+                "profiles": {"defaults": {}, "list": [{"name": "Windows PowerShell"}]},
+                "schemes": [],
+                "themes": [],
+            }
+            wt_file.write_text(json.dumps(original_payload, indent=4), encoding="utf-8")
+
+            audit = ActionAuditLog(db_path=str(root / "audit.db"))
+            store = SharedMissionStore(store_dir=root / "missions", audit_log=audit)
+            fake_pm = _FakeProviderManager()
+            brain = AgentCognitiveBrain(provider_manager=fake_pm)
+            wesker = WESKERSpecialist(authorized_roots=[root], audit_log=audit, brain=brain)
+            leon = LEONSpecialist(research_engine=_FakeResearch(), authorized_roots=[root], brain=brain)
+            orch = ADAOrchestrator(mission_store=store, leon=leon, wesker=wesker, brain=brain)
+
+            prev_orch = di_container.resolve(ADAOrchestrator)
+            di_container.register_singleton(ADAOrchestrator, orch)
+            try:
+                pipeline = KernelPipeline(KernelEventBus())
+                # 1. Assign WESKER to change terminal theme -> pauses in AWAITING_APPROVAL + speaks as wesker
+                req1 = KernelRequest(
+                    user_input="assign wesker this work make my terminal great looking change the theme colour of the terminal to blue",
+                    conversation_id="conv_wt_test",
+                )
+                with patch.dict(os.environ, {"NOVA_DISABLE_AGENT_LLM": "1"}):
+                    resp1 = await pipeline.execute(KernelSession(), req1)
+                self.assertIn("approval", resp1.content.lower())
+                self.assertIn("yes proceed", resp1.content.lower())
+                self.assertEqual(resp1.metrics.get("agent_voice"), "wesker")
+                self.assertEqual(resp1.metrics["spoken_segments"][0]["agent"], "wesker")
+                # Ensure settings.json was NOT touched before approval
+                self.assertEqual(json.loads(wt_file.read_text(encoding="utf-8")), original_payload)
+
+                # 2. Follow up with "yes proceed" -> resolves approval, executes on settings.json, speaks as wesker
+                def _apply_isolated(theme_name="blue", settings_path=None):
+                    return apply_windows_terminal_theme(theme_name=theme_name, settings_path=wt_file)
+
+                req2 = KernelRequest(user_input="yes proceed", conversation_id="conv_wt_test")
+                with patch("backend.agents.specialists.wesker.apply_windows_terminal_theme", side_effect=_apply_isolated), \
+                     patch.dict(os.environ, {"NOVA_DISABLE_AGENT_LLM": "1"}):
+                    resp2 = await pipeline.execute(KernelSession(), req2)
+
+                self.assertIn("ADA Cobalt Blue", resp2.content)
+                self.assertEqual(resp2.metrics.get("agent_voice"), "wesker")
+                self.assertEqual(resp2.metrics["spoken_segments"][0]["agent"], "wesker")
+                updated_json = json.loads(wt_file.read_text(encoding="utf-8"))
+                self.assertEqual(updated_json["profiles"]["defaults"]["colorScheme"], "ADA Cobalt Blue")
+                self.assertTrue((root / "settings.json.ada.bak").exists())
+
+                # 3. Verify reversible UndoManager restores original settings.json
+                um = UndoManager(audit_log=audit)
+                undo_res = um.undo_last()
+                self.assertEqual(undo_res.get("status"), "SUCCESS")
+                self.assertEqual(undo_res.get("undo_type"), "file_backup")
+                self.assertEqual(json.loads(wt_file.read_text(encoding="utf-8")), original_payload)
+            finally:
+                if prev_orch is not None:
+                    di_container.register_singleton(ADAOrchestrator, prev_orch)
+
+    async def test_tts_offline_rvc_fallback_preserves_character_voice(self):
+        from unittest.mock import AsyncMock, MagicMock, patch
+        import backend.main as main_mod
+
+        with patch.object(main_mod, "_synthesize_edgetts_hedged", AsyncMock(return_value=None)), \
+             patch.object(main_mod, "_synthesize_winsdk_wav", AsyncMock(return_value=b"RIFF....WAVEfmt ")), \
+             patch("backend.voice.rvc_engine.rvc_voice_engine.is_available", return_value=True), \
+             patch("backend.voice.rvc_engine.rvc_voice_engine.convert_mp3", return_value=b"ID3_FAKE_RVC_MP3") as mock_conv:
+            main_mod._TTS_CACHE.pop(("Offline voice test.", "rvc:wesker"), None)
+            audio, mime = await main_mod._synthesize_tts_bytes("Offline voice test.", "en-GB-RyanNeural", rvc_agent="wesker")
+            self.assertEqual(mime, "audio/mpeg")
+            self.assertEqual(audio, b"ID3_FAKE_RVC_MP3")
+            mock_conv.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

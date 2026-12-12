@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
 import sys
 import urllib.request
 from pathlib import Path
@@ -327,4 +329,313 @@ def restart_allowlisted_service(
         "ok": False,
         "service": svc,
         "message": f"No live service restart hook bound for allowlisted service '{svc}' in current runtime context.",
+    }
+
+
+TERMINAL_THEME_PRESETS: Dict[str, Dict[str, Any]] = {
+    "blue": {
+        "scheme": {
+            "name": "ADA Cobalt Blue",
+            "background": "#0A192F",
+            "foreground": "#E2E8F0",
+            "cursorColor": "#38BDF8",
+            "selectionBackground": "#1E3A5F",
+            "black": "#0F172A",
+            "red": "#F87171",
+            "green": "#34D399",
+            "yellow": "#FBBF24",
+            "blue": "#38BDF8",
+            "purple": "#A78BFA",
+            "cyan": "#22D3EE",
+            "white": "#E2E8F0",
+            "brightBlack": "#475569",
+            "brightRed": "#FCA5A5",
+            "brightGreen": "#6EE7B7",
+            "brightYellow": "#FDE68A",
+            "brightBlue": "#7DD3FC",
+            "brightPurple": "#C4B5FD",
+            "brightCyan": "#67E8F9",
+            "brightWhite": "#F8FAFC",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+    "cyan": {
+        "scheme": {
+            "name": "ADA Neon Cyan",
+            "background": "#061A23",
+            "foreground": "#ECFEFF",
+            "cursorColor": "#22D3EE",
+            "selectionBackground": "#164E63",
+            "black": "#082F49",
+            "red": "#FB7185",
+            "green": "#2DD4BF",
+            "yellow": "#FACC15",
+            "blue": "#38BDF8",
+            "purple": "#C084FC",
+            "cyan": "#06B6D4",
+            "white": "#CFFAFE",
+            "brightBlack": "#475569",
+            "brightRed": "#FDA4AF",
+            "brightGreen": "#5EEAD4",
+            "brightYellow": "#FEF08A",
+            "brightBlue": "#7DD3FC",
+            "brightPurple": "#D8B4FE",
+            "brightCyan": "#67E8F9",
+            "brightWhite": "#FFFFFF",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+    "green": {
+        "scheme": {
+            "name": "ADA Emerald Matrix",
+            "background": "#071B14",
+            "foreground": "#ECFDF5",
+            "cursorColor": "#34D399",
+            "selectionBackground": "#064E3B",
+            "black": "#06281E",
+            "red": "#F87171",
+            "green": "#10B981",
+            "yellow": "#FBBF24",
+            "blue": "#38BDF8",
+            "purple": "#A78BFA",
+            "cyan": "#2DD4BF",
+            "white": "#D1FAE5",
+            "brightBlack": "#475569",
+            "brightRed": "#FCA5A5",
+            "brightGreen": "#6EE7B7",
+            "brightYellow": "#FDE68A",
+            "brightBlue": "#7DD3FC",
+            "brightPurple": "#C4B5FD",
+            "brightCyan": "#5EEAD4",
+            "brightWhite": "#FFFFFF",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+    "purple": {
+        "scheme": {
+            "name": "ADA Midnight Violet",
+            "background": "#160F29",
+            "foreground": "#F3E8FF",
+            "cursorColor": "#C084FC",
+            "selectionBackground": "#3B0764",
+            "black": "#1E1B4B",
+            "red": "#FB7185",
+            "green": "#34D399",
+            "yellow": "#FBBF24",
+            "blue": "#60A5FA",
+            "purple": "#A855F7",
+            "cyan": "#22D3EE",
+            "white": "#E9D5FF",
+            "brightBlack": "#64748B",
+            "brightRed": "#FDA4AF",
+            "brightGreen": "#6EE7B7",
+            "brightYellow": "#FDE68A",
+            "brightBlue": "#93C5FD",
+            "brightPurple": "#D8B4FE",
+            "brightCyan": "#67E8F9",
+            "brightWhite": "#FFFFFF",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+    "red": {
+        "scheme": {
+            "name": "ADA Umbrella Crimson",
+            "background": "#1D090D",
+            "foreground": "#FFE4E6",
+            "cursorColor": "#FB7185",
+            "selectionBackground": "#4C0519",
+            "black": "#270A10",
+            "red": "#EF4444",
+            "green": "#34D399",
+            "yellow": "#FBBF24",
+            "blue": "#38BDF8",
+            "purple": "#C084FC",
+            "cyan": "#22D3EE",
+            "white": "#FECDD3",
+            "brightBlack": "#64748B",
+            "brightRed": "#F87171",
+            "brightGreen": "#6EE7B7",
+            "brightYellow": "#FDE68A",
+            "brightBlue": "#7DD3FC",
+            "brightPurple": "#D8B4FE",
+            "brightCyan": "#67E8F9",
+            "brightWhite": "#FFFFFF",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+    "amber": {
+        "scheme": {
+            "name": "ADA Amber Gold",
+            "background": "#1C1408",
+            "foreground": "#FEF3C7",
+            "cursorColor": "#FBBF24",
+            "selectionBackground": "#451A03",
+            "black": "#291D0A",
+            "red": "#F87171",
+            "green": "#34D399",
+            "yellow": "#F59E0B",
+            "blue": "#38BDF8",
+            "purple": "#A78BFA",
+            "cyan": "#22D3EE",
+            "white": "#FDE68A",
+            "brightBlack": "#78716C",
+            "brightRed": "#FCA5A5",
+            "brightGreen": "#6EE7B7",
+            "brightYellow": "#FCD34D",
+            "brightBlue": "#7DD3FC",
+            "brightPurple": "#C4B5FD",
+            "brightCyan": "#67E8F9",
+            "brightWhite": "#FFFFFF",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+    "dark": {
+        "scheme": {
+            "name": "ADA Obsidian Dark",
+            "background": "#0B0F17",
+            "foreground": "#E2E8F0",
+            "cursorColor": "#38BDF8",
+            "selectionBackground": "#1E293B",
+            "black": "#0F172A",
+            "red": "#F87171",
+            "green": "#34D399",
+            "yellow": "#FBBF24",
+            "blue": "#60A5FA",
+            "purple": "#A78BFA",
+            "cyan": "#22D3EE",
+            "white": "#E2E8F0",
+            "brightBlack": "#475569",
+            "brightRed": "#FCA5A5",
+            "brightGreen": "#6EE7B7",
+            "brightYellow": "#FDE68A",
+            "brightBlue": "#93C5FD",
+            "brightPurple": "#C4B5FD",
+            "brightCyan": "#67E8F9",
+            "brightWhite": "#F8FAFC",
+        },
+        "opacity": 94,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
+}
+
+_THEME_ALIASES: Dict[str, str] = {
+    "cobalt": "blue",
+    "cobalt blue": "blue",
+    "navy": "blue",
+    "dark blue": "blue",
+    "emerald": "green",
+    "matrix": "green",
+    "violet": "purple",
+    "crimson": "red",
+    "gold": "amber",
+    "orange": "amber",
+    "obsidian": "dark",
+}
+
+
+def find_windows_terminal_settings(settings_path: Optional[str | Path] = None) -> Optional[Path]:
+    """Locate Windows Terminal settings.json across Store, Preview, and unpackaged paths."""
+    if settings_path:
+        cand = Path(str(settings_path)).expanduser()
+        return cand if cand.exists() and cand.is_file() else cand
+    candidates = [
+        Path(os.path.expandvars(r"%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState\settings.json")),
+        Path(os.path.expandvars(r"%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminalPreview_8wekyb3d8bbwe\LocalState\settings.json")),
+        Path(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Windows Terminal\settings.json")),
+    ]
+    for p in candidates:
+        if p.exists() and p.is_file():
+            return p
+    return None
+
+
+def apply_windows_terminal_theme(
+    theme_name: str,
+    settings_path: Optional[str | Path] = None,
+) -> Tuple[bool, Dict[str, Any]]:
+    """Safely update Windows Terminal settings.json with a reversible color scheme."""
+    raw_key = re.sub(r"\s+", " ", (theme_name or "blue").strip().lower())
+    canonical = _THEME_ALIASES.get(raw_key, raw_key)
+    if canonical not in TERMINAL_THEME_PRESETS:
+        for k in TERMINAL_THEME_PRESETS:
+            if k in raw_key:
+                canonical = k
+                break
+        else:
+            canonical = "blue"
+
+    target = find_windows_terminal_settings(settings_path)
+    if target is None or not target.exists():
+        return False, {
+            "error": "Windows Terminal settings.json was not found on this host.",
+            "requested_theme": canonical,
+        }
+
+    raw_text = target.read_text(encoding="utf-8-sig")
+    data = json.loads(raw_text)
+    if not isinstance(data, dict):
+        return False, {"error": f"Unexpected settings.json root structure at '{target}'."}
+
+    backup_path = target.with_suffix(".json.ada.bak")
+    shutil.copy2(target, backup_path)
+
+    preset = TERMINAL_THEME_PRESETS[canonical]
+    scheme_obj = dict(preset["scheme"])
+    scheme_name = scheme_obj["name"]
+
+    schemes = data.get("schemes")
+    if not isinstance(schemes, list):
+        schemes = []
+    schemes = [s for s in schemes if not (isinstance(s, dict) and s.get("name") == scheme_name)]
+    schemes.append(scheme_obj)
+    data["schemes"] = schemes
+
+    profiles = data.get("profiles")
+    if not isinstance(profiles, dict):
+        profiles = {}
+    defaults = profiles.get("defaults")
+    if not isinstance(defaults, dict):
+        defaults = {}
+
+    previous_scheme = defaults.get("colorScheme")
+    defaults["colorScheme"] = scheme_name
+    defaults["useAcrylic"] = bool(preset.get("useAcrylic", True))
+    defaults["opacity"] = int(preset.get("opacity", 92))
+    profiles["defaults"] = defaults
+    data["profiles"] = profiles
+    if preset.get("theme"):
+        data["theme"] = preset["theme"]
+
+    tmp_path = target.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(data, indent=4, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp_path, target)
+
+    # Read-back verification
+    verified_data = json.loads(target.read_text(encoding="utf-8"))
+    applied_scheme = ((verified_data.get("profiles") or {}).get("defaults") or {}).get("colorScheme")
+    verified = applied_scheme == scheme_name
+
+    return verified, {
+        "verified": verified,
+        "requested_theme": canonical,
+        "scheme_name": scheme_name,
+        "previous_scheme": previous_scheme,
+        "settings_path": str(target),
+        "backup_path": str(backup_path),
+        "background": scheme_obj["background"],
+        "cursor_color": scheme_obj["cursorColor"],
+        "opacity": defaults["opacity"],
     }

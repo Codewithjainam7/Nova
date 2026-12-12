@@ -184,6 +184,18 @@ class ADAOrchestrator:
         return ""
 
     @staticmethod
+    def _extract_terminal_theme(objective: str) -> str:
+        low = (objective or "").lower()
+        for cand in (
+            "cobalt blue", "dark blue", "blue", "cobalt", "cyan",
+            "emerald", "green", "matrix", "purple", "violet",
+            "crimson", "red", "amber", "gold", "obsidian", "dark",
+        ):
+            if re.search(rf"\b{re.escape(cand)}\b", low):
+                return cand
+        return "blue"
+
+    @staticmethod
     def _extract_url(objective: str) -> str:
         m = re.search(r"https?://[^\s'\"<>]+", objective, flags=re.IGNORECASE)
         return m.group(0).strip() if m else ""
@@ -319,10 +331,17 @@ class ADAOrchestrator:
         explicit_code_inspection = bool(extracted_file) or self._has_kw(
             low, "code review", "inspect", "endpoint", "traceback", "refactor", "debug log"
         )
+        explicit_terminal_theme = (
+            self._has_kw(low, "terminal", "console", "command prompt")
+            and self._has_kw(
+                low, "theme", "colour", "color", "color scheme", "background",
+                "appearance", "great looking", "look better", "look great",
+            )
+        )
         explicit_security_advisory = self._has_kw(
             low, "security posture", "security audit", "hardening", "vulnerability", "firewall", "is my pc safe"
         )
-        explicit_os_health = explicit_security_advisory or self._has_kw(
+        explicit_os_health = explicit_terminal_theme or explicit_security_advisory or self._has_kw(
             low,
             "system health", "system diagnostics", "pc health", "hardware health",
             "cpu", "ram", "gpu", "disk", "storage", "port audit", "listening port",
@@ -346,7 +365,10 @@ class ADAOrchestrator:
         ) or bool(extracted_options) or bool(extracted_url)
 
         if needs_sys:
-            if explicit_security_advisory and not self._has_kw(low, "secret", "port", "process", "startup"):
+            if explicit_terminal_theme:
+                sys_intent = "configure_terminal_theme"
+                sys_tools = [ToolScope.WINDOWS_ELEVATED]
+            elif explicit_security_advisory and not self._has_kw(low, "secret", "port", "process", "startup"):
                 sys_intent = "security_advisory"
                 sys_tools = [ToolScope.SECURITY_AUDIT]
             elif self._has_kw(low, "secret"):
@@ -381,6 +403,20 @@ class ADAOrchestrator:
                 svc = self._extract_allowlisted_service(mission.objective)
                 if svc:
                     sys_inputs["service"] = svc
+            if sys_intent == "configure_terminal_theme":
+                theme_val = self._extract_terminal_theme(mission.objective)
+                sys_inputs["theme"] = theme_val
+                sys_inputs["target"] = f"Windows Terminal theme -> {theme_val}"
+
+            sys_perm = (
+                PermissionLevel.LEVEL_3_ELEVATED
+                if sys_intent == "configure_terminal_theme"
+                else (
+                    PermissionLevel.LEVEL_2_ROUTINE
+                    if sys_intent == "restart_nova_service"
+                    else PermissionLevel.LEVEL_1_READ_ONLY
+                )
+            )
 
             tasks.append(
                 DelegationTask(
@@ -390,11 +426,7 @@ class ADAOrchestrator:
                     target_agent=AgentId.WESKER,
                     intent=sys_intent,
                     required_tools=sys_tools,
-                    requested_permission_level=(
-                        PermissionLevel.LEVEL_2_ROUTINE
-                        if sys_intent == "restart_nova_service"
-                        else PermissionLevel.LEVEL_1_READ_ONLY
-                    ),
+                    requested_permission_level=sys_perm,
                     inputs=sys_inputs,
                     acceptance_criteria=["Diagnostics output and verification captured."],
                 )
@@ -548,7 +580,11 @@ class ADAOrchestrator:
             task_ctx = {
                 "workspace": mission.workspace,
                 "mission_objective": mission.objective,
-                "prior_reports": [r.model_dump(mode="json") for r in mission.specialist_reports],
+                "prior_reports": [
+                    r.model_dump(mode="json")
+                    for r in mission.specialist_reports
+                    if r.status != MissionStatus.AWAITING_APPROVAL.value
+                ],
             }
             result = await self.coordinator.dispatch_task(mission, task, sender="ada", context=task_ctx)
             mission = self.mission_store.load(mission_id) or mission

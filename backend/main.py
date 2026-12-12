@@ -1084,8 +1084,8 @@ def _cache_tts_payload(cache_key: Tuple[str, str], payload: Tuple[bytes, str]) -
     return payload
 
 
-async def _probe_edgetts_families(timeout: float = 0.7) -> List[int]:
-    """Races IPv6 vs IPv4 to speech.platform.bing.com:443 so EdgeTTS works fast on mobile hotspots & Wi-Fi."""
+async def _probe_edgetts_families(timeout: float = 0.8) -> List[int]:
+    """Selects fast IPv4/IPv6 family for speech.platform.bing.com:443, preferring reliable IPv4."""
     global _EDGE_TTS_FAMILY
     if _EDGE_TTS_FAMILY is not None:
         other = socket.AF_INET if _EDGE_TTS_FAMILY == socket.AF_INET6 else socket.AF_INET6
@@ -1093,44 +1093,44 @@ async def _probe_edgetts_families(timeout: float = 0.7) -> List[int]:
 
     loop = asyncio.get_running_loop()
 
-    async def _try_fam(fam: int) -> Optional[int]:
+    async def _try_fam(fam: int) -> bool:
         try:
             transport, _ = await asyncio.wait_for(
                 loop.create_connection(asyncio.Protocol, "speech.platform.bing.com", 443, family=fam),
                 timeout=timeout,
             )
             transport.close()
-            return fam
+            return True
         except Exception:
-            return None
+            return False
 
-    tasks = [
-        asyncio.create_task(_try_fam(socket.AF_INET6)),
-        asyncio.create_task(_try_fam(socket.AF_INET)),
-    ]
-    try:
-        for done in asyncio.as_completed(tasks):
-            res = await done
-            if res is not None:
-                _EDGE_TTS_FAMILY = res
-                other = socket.AF_INET if res == socket.AF_INET6 else socket.AF_INET6
-                return [res, other]
-    finally:
-        for t in tasks:
-            if not t.done():
-                t.cancel()
-    return [socket.AF_INET6, socket.AF_INET]
+    ipv4_ok, ipv6_ok = await asyncio.gather(
+        _try_fam(socket.AF_INET),
+        _try_fam(socket.AF_INET6),
+    )
+    if ipv4_ok:
+        _EDGE_TTS_FAMILY = socket.AF_INET
+        return [socket.AF_INET, socket.AF_INET6]
+    if ipv6_ok:
+        _EDGE_TTS_FAMILY = socket.AF_INET6
+        return [socket.AF_INET6, socket.AF_INET]
+    return [socket.AF_INET, socket.AF_INET6]
 
 
-async def _synthesize_winsdk_wav(clean_text: str) -> bytes:
-    """Fast local Windows OneCore emergency fallback if cloud EdgeTTS is offline/unreachable."""
+async def _synthesize_winsdk_wav(clean_text: str, prefer_male: bool = False) -> bytes:
+    """Fast local Windows OneCore fallback if cloud EdgeTTS is offline/unreachable."""
     try:
         from winsdk.windows.media.speechsynthesis import SpeechSynthesizer
         from winsdk.windows.storage.streams import DataReader
 
         synth = SpeechSynthesizer()
         voices = list(SpeechSynthesizer.all_voices)
-        for pref in ("Microsoft Heera", "Microsoft Zira"):
+        prefs = (
+            ("Microsoft George", "Microsoft Mark", "Microsoft David", "Microsoft Ravi", "Microsoft Heera", "Microsoft Zira")
+            if prefer_male
+            else ("Microsoft Heera", "Microsoft Zira")
+        )
+        for pref in prefs:
             match = next((v for v in voices if pref.lower() in v.display_name.lower()), None)
             if match is not None:
                 synth.voice = match
@@ -1174,7 +1174,9 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
             _EDGE_TTS_FAMILY = fam
             return b"".join(audio_chunks)
     except Exception as e:
-        if _EDGE_TTS_FAMILY == fam:
+        if fam == socket.AF_INET6:
+            _EDGE_TTS_FAMILY = socket.AF_INET
+        elif _EDGE_TTS_FAMILY == fam:
             _EDGE_TTS_FAMILY = None
         app_logger.warning(f"[API TTS] EdgeTTS fam={fam} attempt notice: {type(e).__name__}: {e}")
     finally:
@@ -1186,15 +1188,15 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
 async def _synthesize_edgetts_single(clean_text: str, target_voice: str) -> Optional[bytes]:
     """Fetches EdgeTTS audio reliably across Wi-Fi & 5G hotspots for one bounded text chunk."""
     families = await _probe_edgetts_families()
-    dyn_timeout = max(12.0, min(28.0, 8.0 + len(clean_text) / 30.0))
+    dyn_timeout = max(20.0, min(32.0, 12.0 + len(clean_text) / 22.0))
     primary = asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=dyn_timeout))
-    done, _ = await asyncio.wait({primary}, timeout=4.5)
+    done, _ = await asyncio.wait({primary}, timeout=2.2)
     if primary in done:
         res = primary.result()
         if res:
             return res
 
-    # Primary socket is still waiting (>4.5s): hedge fresh socket + alternate family concurrently
+    # Primary socket is still waiting (>2.2s): hedge fresh socket + alternate family concurrently
     hedged = [
         asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=dyn_timeout)),
         asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[1], timeout_s=dyn_timeout)),
@@ -1257,8 +1259,15 @@ async def _synthesize_tts_bytes(
                 app_logger.warning(f"[API TTS] RVC conversion fallback for '{norm_agent}': {rvc_err}")
         return _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
 
-    wav_bytes = await _synthesize_winsdk_wav(clean_text)
+    wav_bytes = await _synthesize_winsdk_wav(clean_text, prefer_male=bool(use_rvc))
     if wav_bytes:
+        if use_rvc and norm_agent:
+            try:
+                rvc_mp3 = await asyncio.to_thread(rvc_voice_engine.convert_mp3, norm_agent, wav_bytes)
+                if rvc_mp3:
+                    return _cache_tts_payload(cache_key, (rvc_mp3, "audio/mpeg"))
+            except Exception as rvc_err:
+                app_logger.warning(f"[API TTS] Offline RVC fallback error for '{norm_agent}': {rvc_err}")
         return (wav_bytes, "audio/wav")
     return (b"", "audio/mpeg")
 

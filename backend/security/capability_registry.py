@@ -150,6 +150,16 @@ class SecurityCapabilityRegistry:
                 allow_unattended=False,
             ),
             SystemCapabilityDescriptor(
+                capability_id="sys.terminal_theme",
+                intent="configure_terminal_theme",
+                permission_level=PermissionLevel.LEVEL_3_ELEVATED,
+                tool_scope=ToolScope.WINDOWS_ELEVATED,
+                description="Customize Windows Terminal color scheme and appearance settings with reversible backup.",
+                expected_impact="Updates Windows Terminal settings.json color scheme and profile styling (reversible backup saved).",
+                requires_approval=True,
+                allow_unattended=False,
+            ),
+            SystemCapabilityDescriptor(
                 capability_id="sys.critical_destructive",
                 intent="critical_operation",
                 permission_level=PermissionLevel.LEVEL_4_CRITICAL,

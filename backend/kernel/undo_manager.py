@@ -179,6 +179,19 @@ class UndoManager:
                         return {"status": "SUCCESS", "undo_type": undo_type, "message": f"Closed launched {app_name} (PID {pid}), Boss."}
                 return {"status": "FAILED", "undo_type": undo_type, "message": f"Could not find running PID for {app_name}."}
 
+            if undo_type == "file_backup":
+                backup_path = payload.get("backup_path")
+                target_path = payload.get("target_path")
+                if backup_path and target_path and os.path.exists(backup_path):
+                    shutil.copy2(backup_path, target_path)
+                    self.audit_log.mark_undone(row_id)
+                    return {
+                        "status": "SUCCESS",
+                        "undo_type": undo_type,
+                        "message": f"Restored '{os.path.basename(target_path)}' from backup, Boss.",
+                    }
+                return {"status": "FAILED", "undo_type": undo_type, "message": "Configuration backup file is no longer available."}
+
             return {"status": "UNSUPPORTED", "message": f"Undo type '{undo_type}' is not supported."}
         except Exception as e:
             app_logger.error(f"[UndoManager] Undo failed for row {row_id}: {e}")

@@ -1,6 +1,7 @@
 from backend.kernel.schema import KernelRequest, KernelResponse, KernelState
 from backend.kernel.session import KernelSession
 from backend.kernel.events import KernelEventBus, KernelEventType
+from backend.agents.coordination.schema import AgentId, MissionStatus
 from backend.core.logger import app_logger
 from backend.core.di import di_container
 import os
@@ -241,8 +242,12 @@ class KernelPipeline:
             from backend.core.permissions import permission_manager, ActionTier
             pending_conf = self._pending_confirmations.get(conv_key) or self._pending_confirmations.get("_latest")
             if pending_conf and pending_conf.get("status") == "pending":
-                yes_confirm = q_follow in {"yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "approve", "do it", "go ahead", "send it", "yes send it", "yes delete", "yes proceed"}
-                no_confirm = q_follow in {"no", "nope", "nah", "cancel", "stop", "abort", "dont", "don't", "reject"}
+                yes_confirm = q_follow in {
+                    "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "approve",
+                    "approve it", "approve this", "yes approve", "do it", "go ahead",
+                    "proceed", "yes proceed", "yes, proceed", "send it", "yes send it", "yes delete",
+                }
+                no_confirm = q_follow in {"no", "nope", "nah", "cancel", "cancel it", "no cancel", "stop", "abort", "dont", "don't", "reject", "deny"}
                 if yes_confirm or no_confirm:
                     resolved = permission_manager.resolve_confirmation(pending_conf["confirmation_id"], approved=yes_confirm, conversation_id=conv_key)
                     self._pending_confirmations.pop(conv_key, None)
@@ -288,6 +293,77 @@ class KernelPipeline:
                         session_id=session.session_id,
                         status=KernelState.COMPLETED,
                         content=str(out_txt),
+                    )
+
+            # Check pending Three-Agent Mission elevated approval (e.g. WESKER Level 3 actions)
+            yes_mission_tokens = {
+                "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "approve",
+                "approve it", "approve this", "yes approve", "do it", "go ahead",
+                "proceed", "yes proceed", "yes, proceed",
+            }
+            no_mission_tokens = {
+                "no", "nope", "nah", "cancel", "cancel it", "no cancel",
+                "stop", "abort", "dont", "don't", "reject", "deny",
+            }
+            if q_follow in (yes_mission_tokens | no_mission_tokens):
+                from backend.agents.orchestrator import ADAOrchestrator
+                orch_m = di_container.resolve(ADAOrchestrator)
+                if orch_m is None:
+                    orch_m = ADAOrchestrator()
+                    di_container.register_singleton(ADAOrchestrator, orch_m)
+                pending_mission = None
+                pending_ap = None
+                for m_rec in orch_m.mission_store.list_missions(limit=10):
+                    if m_rec.status == MissionStatus.AWAITING_APPROVAL:
+                        ap_rec = next((a for a in m_rec.approval_requests if a.status == "pending"), None)
+                        if ap_rec:
+                            pending_mission = m_rec
+                            pending_ap = ap_rec
+                            break
+                if pending_mission and pending_ap:
+                    is_approved = q_follow in yes_mission_tokens
+                    await self._stream_progress(session, f"Resolving approval for mission {pending_mission.mission_id}...")
+                    prev_report_count = len(pending_mission.specialist_reports)
+                    updated_m = await orch_m.resolve_approval(
+                        mission_id=pending_mission.mission_id,
+                        approval_id=pending_ap.approval_id,
+                        approved=is_approved,
+                        resolved_by="user",
+                    )
+                    spoken_segments = []
+                    req_agent = (pending_ap.requested_by_agent or "ada").strip().lower()
+                    if not is_approved:
+                        cancel_line = f"Approval rejected for `{pending_ap.action_description}`. No changes were applied."
+                        reply_txt = f"Mission `{pending_mission.mission_id}` (`REJECTED`):\n• **[{req_agent.upper()}]**: {cancel_line}"
+                        spoken_segments = [{"agent": req_agent, "text": f"Approval rejected. {pending_ap.action_description} has been cancelled."}]
+                    elif updated_m:
+                        new_reports = updated_m.specialist_reports[prev_report_count:] or updated_m.specialist_reports
+                        lines = [f"Mission `{updated_m.mission_id}` ({updated_m.status.value.upper()} • tier `{updated_m.completion_tier.value}`):"]
+                        for rep in new_reports:
+                            ag_k = str(rep.agent or req_agent).strip().lower()
+                            lines.append(f"• **[{rep.agent}]** ({rep.status}): {rep.summary}")
+                            if rep.summary:
+                                spoken_segments.append({"agent": ag_k, "text": rep.summary})
+                        if not spoken_segments:
+                            sum_txt = (updated_m.final_report or {}).get("summary_text") or updated_m.error or "Approved task finished."
+                            lines.append(sum_txt)
+                            spoken_segments.append({"agent": req_agent, "text": sum_txt})
+                        reply_txt = "\n".join(lines)
+                    else:
+                        reply_txt = "Could not locate pending mission approval to resolve."
+                        spoken_segments = [{"agent": "ada", "text": reply_txt}]
+
+                    session.update_state(KernelState.COMPLETED)
+                    await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                    return KernelResponse(
+                        request_id=request.request_id,
+                        session_id=session.session_id,
+                        status=KernelState.COMPLETED,
+                        content=reply_txt,
+                        metrics={
+                            "spoken_segments": spoken_segments,
+                            "agent_voice": spoken_segments[0]["agent"] if len(spoken_segments) == 1 else "multi",
+                        },
                     )
 
             pending_file = self._pending_open_files.get(conv_key) or self._pending_open_files.get("_latest")
@@ -360,7 +436,6 @@ class KernelPipeline:
 
             if both_spec_m or single_say_m or single_task_m:
                 from backend.agents.orchestrator import ADAOrchestrator
-                from backend.agents.coordination.schema import AgentId
                 orch = di_container.resolve(ADAOrchestrator)
                 if orch is None:
                     orch = ADAOrchestrator()
@@ -393,7 +468,13 @@ class KernelPipeline:
                         objective_text = (single_task_m.group(2) if single_task_m else raw_clean).strip()
                         if explicit_ag == "wesker" and not any(
                             k in objective_text.lower()
-                            for k in ("health", "cpu", "ram", "gpu", "disk", "port", "process", "secret", "startup", "git", "diagnostic", "powershell", "cmd", "security", "firewall", "hardening", "vulnerability", "safe")
+                            for k in (
+                                "health", "cpu", "ram", "gpu", "disk", "port", "process",
+                                "secret", "startup", "git", "diagnostic", "powershell", "cmd",
+                                "security", "firewall", "hardening", "vulnerability", "safe",
+                                "terminal", "theme", "colour", "color", "scheme", "restart",
+                                "appearance", "config",
+                            )
                         ):
                             objective_text = f"system diagnostics: {objective_text}"
 
@@ -412,7 +493,12 @@ class KernelPipeline:
                         ag_key = str(rep.agent or "ada").strip().lower()
                         lines.append(f"• **[{rep.agent}]** ({rep.status}): {rep.summary}")
                         if rep.summary:
-                            spoken_segments.append({"agent": ag_key, "text": rep.summary})
+                            spoken_txt = rep.summary
+                            if res_m.status == MissionStatus.AWAITING_APPROVAL and rep.status == MissionStatus.AWAITING_APPROVAL.value:
+                                spoken_txt = f"{spoken_txt} Say yes proceed to apply, or cancel to abort."
+                            spoken_segments.append({"agent": ag_key, "text": spoken_txt})
+                    if res_m.status == MissionStatus.AWAITING_APPROVAL:
+                        lines.append("Approval required before execution. Reply **\"yes proceed\"** (or **\"approve\"**) to execute, or **\"cancel\"** to abort.")
                     if not spoken_segments:
                         summary_txt = (res_m.final_report or {}).get("summary_text") or f"Mission {res_m.mission_id} finished with status {res_m.status.value}."
                         lines.append(summary_txt)

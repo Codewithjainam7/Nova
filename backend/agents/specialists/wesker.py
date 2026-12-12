@@ -22,6 +22,7 @@ from backend.security.approval_manager import SecurityApprovalManager
 from backend.security.capability_registry import SecurityCapabilityRegistry, capability_registry
 from backend.security.command_policy import CommandPolicyEngine
 from backend.security.diagnostics import (
+    apply_windows_terminal_theme,
     collect_system_telemetry,
     inspect_dev_environment,
     inspect_ports,
@@ -90,6 +91,8 @@ class WESKERSpecialist(BaseSpecialistAgent):
         status: str,
         verified: bool,
         summary: str,
+        undo_type: Optional[str] = None,
+        undo_payload: Optional[Dict[str, Any]] = None,
     ):
         try:
             self.audit_log.log_action(
@@ -102,6 +105,8 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 status=status,
                 verification_status="VERIFIED" if verified else "FAILED",
                 output_summary=summary[:500],
+                undo_type=undo_type,
+                undo_payload=undo_payload,
             )
         except Exception:
             pass
@@ -559,6 +564,70 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 passed=ok,
                 evidence=[f"Pre-check: {precheck}", svc_res.get("message", "")],
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+            )
+
+        # Level 3 (explicit user approval confirmed): Windows Terminal Theme Customization
+        if cap.capability_id == "sys.terminal_theme":
+            theme_name = str(inputs.get("theme") or "blue").strip()
+            precheck = self._build_readonly_precheck()
+            ok, res = apply_windows_terminal_theme(
+                theme_name=theme_name,
+                settings_path=inputs.get("settings_path"),
+            )
+            if not ok:
+                err_msg = res.get("error", f"Failed to update Windows Terminal theme to '{theme_name}'.")
+                self._audit(task, cap.capability_id, theme_name, eval_res.permission_level.name, "failed", False, err_msg)
+                return self.build_result(
+                    mission_id=task.mission_id,
+                    task_id=task.task_id,
+                    status=MissionStatus.FAILED,
+                    summary=err_msg,
+                    findings=[res],
+                    passed=False,
+                    evidence=[f"Pre-check: {precheck}", err_msg],
+                    permission_level=eval_res.permission_level,
+                )
+
+            baseline_sum = (
+                f"Approved and applied. Windows Terminal now uses the '{res['scheme_name']}' theme "
+                f"(background {res['background']}, opacity {res['opacity']}%), and a backup was saved for instant undo."
+            )
+            llm_payload = {
+                **res,
+                "execution_status": "ALREADY_APPROVED_AND_APPLIED",
+                "requires_further_approval": False,
+            }
+            summary, detail = await self._synthesize_readonly(
+                task, cap.capability_id, llm_payload, baseline_sum, context
+            )
+            if "approval" in summary.lower() or "requires" in summary.lower():
+                summary = baseline_sum
+            if detail:
+                res["analysis"] = detail
+            self._audit(
+                task,
+                cap.capability_id,
+                f"{res['scheme_name']} -> {res['settings_path']}",
+                eval_res.permission_level.name,
+                "completed",
+                True,
+                baseline_sum,
+                undo_type="file_backup",
+                undo_payload={"target_path": res["settings_path"], "backup_path": res["backup_path"]},
+            )
+            return self.build_result(
+                mission_id=task.mission_id,
+                task_id=task.task_id,
+                status=MissionStatus.COMPLETED,
+                summary=summary,
+                findings=[res],
+                actions_performed=[f"apply_windows_terminal_theme('{res['requested_theme']}')"],
+                passed=True,
+                evidence=[
+                    f"Verified settings.json colorScheme='{res['scheme_name']}'",
+                    f"Reversible backup: {res['backup_path']}",
+                ],
+                permission_level=eval_res.permission_level,
             )
 
         # Level 3/4 with explicit approval -> remain honest about unimplemented arbitrary mutators
