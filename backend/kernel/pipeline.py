@@ -97,7 +97,21 @@ class KernelPipeline:
             # Multi-step & single-step reversible Undo fast-path
             import re as _undo_re
             multi_undo_m = _undo_re.match(r"^(?:ada\s+)?(?:undo|revert|rollback)\s+(?:the\s+)?last\s+(\d+)\s+steps?$", q_follow)
-            if multi_undo_m or q_follow in {"undo", "undo that", "undo last action", "ada undo that", "revert that", "revert last action"}:
+            is_undo_req = (
+                not q_follow.startswith(("how ", "what ", "why ", "when ", "can i ", "explain ", "tell me "))
+                and (
+                    bool(multi_undo_m)
+                    or q_follow in {
+                        "undo", "undo that", "undo last action", "ada undo that",
+                        "revert that", "revert last action", "rollback that",
+                    }
+                    or bool(_undo_re.match(
+                        r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+|please\s+)?(?:undo|revert|rollback)\s+(?:the\s+)?(?:last|previous|recent|colour|color|theme|terminal|wallpaper|background|setting|file|action|change|it|that)\b",
+                        q_follow,
+                    ))
+                )
+            )
+            if is_undo_req:
                 from backend.kernel.undo_manager import undo_manager
                 step_cnt = int(multi_undo_m.group(1)) if multi_undo_m else 1
                 undo_res = await asyncio.to_thread(undo_manager.undo_steps, step_cnt)
@@ -418,6 +432,12 @@ class KernelPipeline:
             # Three-Agent Specialist Delegation & Voice Fast-Path (ADA -> LEON / WESKER)
             import re as _agent_re
             raw_clean = user_intent.strip()
+            norm_term_low = _agent_re.sub(
+                r"\b(?:temrinal|terimnal|termial|terminl)\b", "terminal", raw_clean.lower(), flags=_agent_re.IGNORECASE
+            )
+            norm_term_low = _agent_re.sub(
+                r"\b(?:bakcground|backgorund|backgroung|backgroud)\b", "background", norm_term_low, flags=_agent_re.IGNORECASE
+            )
             both_spec_m = _agent_re.match(
                 r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make|test)\s+(?:leon\s+and\s+wesker|wesker\s+and\s+leon|both\s+(?:agents?|specialists?))\b(.*)$",
                 raw_clean,
@@ -433,8 +453,19 @@ class KernelPipeline:
                 raw_clean,
                 flags=_agent_re.IGNORECASE,
             )
+            is_direct_terminal_custom = (
+                not (both_spec_m or single_say_m or single_task_m)
+                and not norm_term_low.startswith(("how ", "what ", "why ", "when ", "explain ", "tell me ", "can wesker "))
+                and not any(u in norm_term_low for u in ("undo", "revert", "rollback"))
+                and any(t in norm_term_low for t in ("terminal", "console", "command prompt"))
+                and any(a in norm_term_low for a in (
+                    "theme", "colour", "color", "background", "wallpaper", "image", "img",
+                    "photo", "pic", "picture", "opacity", "transparent", "font", "foreground",
+                    "great looking", "look better", "look great",
+                ))
+            )
 
-            if both_spec_m or single_say_m or single_task_m:
+            if both_spec_m or single_say_m or single_task_m or is_direct_terminal_custom:
                 from backend.agents.orchestrator import ADAOrchestrator
                 orch = di_container.resolve(ADAOrchestrator)
                 if orch is None:
@@ -463,6 +494,8 @@ class KernelPipeline:
                             objective_text = "Check system health, listening ports, and summarize project workspace readiness"
                         else:
                             objective_text = tail_low
+                    elif is_direct_terminal_custom:
+                        objective_text = raw_clean
                     else:
                         explicit_ag = single_task_m.group(1).lower() if single_task_m and single_task_m.group(1) else None
                         objective_text = (single_task_m.group(2) if single_task_m else raw_clean).strip()
@@ -472,8 +505,9 @@ class KernelPipeline:
                                 "health", "cpu", "ram", "gpu", "disk", "port", "process",
                                 "secret", "startup", "git", "diagnostic", "powershell", "cmd",
                                 "security", "firewall", "hardening", "vulnerability", "safe",
-                                "terminal", "theme", "colour", "color", "scheme", "restart",
-                                "appearance", "config",
+                                "terminal", "temrinal", "terimnal", "theme", "colour", "color",
+                                "scheme", "restart", "appearance", "config", "bakcground",
+                                "backgorund", "background", "font", "opacity", "img", "image",
                             )
                         ):
                             objective_text = f"system diagnostics: {objective_text}"
@@ -1140,6 +1174,9 @@ class KernelPipeline:
                     "You are running directly on the user's Windows laptop with full local operating system access (desktop automation, application launching, browser control, file management, and hardware integration). "
                     "You are confident, articulate, technically brilliant, concise, and proactive. "
                     "NEVER apologize or say you cannot open applications, control browsers, or perform actions on the laptop. "
+                    "CRITICAL HONESTY RULE: If Execution Context contains no executed tool output from this turn, NEVER invent fake 'Mission NOVA-...' logs, "
+                    "NEVER impersonate '[WESKER]' or '[LEON]', and NEVER claim you edited a file, applied a wallpaper/image, or changed a system setting—"
+                    "instead tell the user honestly that no system change executed yet. "
                     "Always refer to yourself as ADA. Never call yourself Nova or a generic language model."
                 )
                 try:

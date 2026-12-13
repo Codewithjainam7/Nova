@@ -244,8 +244,9 @@ class TestAgentCognitiveBrains(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(json.loads(wt_file.read_text(encoding="utf-8")), original_payload)
 
                 # 2. Follow up with "yes proceed" -> resolves approval, executes on settings.json, speaks as wesker
-                def _apply_isolated(theme_name="blue", settings_path=None):
-                    return apply_windows_terminal_theme(theme_name=theme_name, settings_path=wt_file)
+                def _apply_isolated(**kwargs):
+                    kwargs["settings_path"] = wt_file
+                    return apply_windows_terminal_theme(**kwargs)
 
                 req2 = KernelRequest(user_input="yes proceed", conversation_id="conv_wt_test")
                 with patch("backend.agents.specialists.wesker.apply_windows_terminal_theme", side_effect=_apply_isolated), \
@@ -282,6 +283,83 @@ class TestAgentCognitiveBrains(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(mime, "audio/mpeg")
             self.assertEqual(audio, b"ID3_FAKE_RVC_MP3")
             mock_conv.assert_called_once()
+
+    async def test_direct_terminal_image_font_opacity_normal_bg_and_natural_undo(self):
+        from unittest.mock import patch
+        from backend.core.di import di_container
+        from backend.database.action_log import ActionAuditLog
+        from backend.kernel.events import KernelEventBus
+        from backend.kernel.pipeline import KernelPipeline
+        from backend.kernel.schema import KernelRequest
+        from backend.kernel.session import KernelSession
+        from backend.kernel.undo_manager import UndoManager
+        from backend.security.diagnostics import apply_windows_terminal_theme
+
+        with tempfile.TemporaryDirectory() as tmpd:
+            root = Path(tmpd)
+            wt_file = root / "settings.json"
+            fake_img = root / "tony_stark.jpg"
+            fake_img.write_bytes(b"\xff\xd8\xff\xe0" + b"0" * 1024)
+            original_payload = {
+                "profiles": {"defaults": {"colorScheme": "ADA Cobalt Blue", "opacity": 92}, "list": [{"name": "Windows PowerShell"}]},
+                "schemes": [],
+                "themes": [],
+            }
+            wt_file.write_text(json.dumps(original_payload, indent=4), encoding="utf-8")
+
+            audit = ActionAuditLog(db_path=str(root / "audit.db"))
+            store = SharedMissionStore(store_dir=root / "missions", audit_log=audit)
+            brain = AgentCognitiveBrain(provider_manager=_FakeProviderManager())
+            wesker = WESKERSpecialist(authorized_roots=[root], audit_log=audit, brain=brain)
+            leon = LEONSpecialist(research_engine=_FakeResearch(), authorized_roots=[root], brain=brain)
+            orch = ADAOrchestrator(mission_store=store, leon=leon, wesker=wesker, brain=brain)
+
+            prev_orch = di_container.resolve(ADAOrchestrator)
+            di_container.register_singleton(ADAOrchestrator, orch)
+            um = UndoManager(audit_log=audit)
+            try:
+                pipeline = KernelPipeline(KernelEventBus())
+                prompt = (
+                    "add tony stark img in bakcground in terminal and also add proper opacity in "
+                    "whihc i can see the things in terimnal and also change the backgorund colour to normal "
+                    "and change the font colour to green"
+                )
+                with patch.dict(os.environ, {"NOVA_DISABLE_AGENT_LLM": "1"}):
+                    r1 = await pipeline.execute(KernelSession(), KernelRequest(user_input=prompt, conversation_id="conv_wt_custom"))
+                self.assertIn("yes proceed", r1.content.lower())
+                self.assertEqual(r1.metrics.get("agent_voice"), "wesker")
+
+                def _apply_custom(**kwargs):
+                    kwargs["settings_path"] = wt_file
+                    kwargs["background_image"] = str(fake_img)
+                    return apply_windows_terminal_theme(**kwargs)
+
+                with patch("backend.agents.specialists.wesker.apply_windows_terminal_theme", side_effect=_apply_custom), \
+                     patch.dict(os.environ, {"NOVA_DISABLE_AGENT_LLM": "1"}):
+                    r2 = await pipeline.execute(KernelSession(), KernelRequest(user_input="proceed", conversation_id="conv_wt_custom"))
+
+                self.assertIn("ADA Custom Terminal", r2.content)
+                self.assertEqual(r2.metrics.get("agent_voice"), "wesker")
+                applied = json.loads(wt_file.read_text(encoding="utf-8"))
+                defaults = applied["profiles"]["defaults"]
+                self.assertEqual(defaults["colorScheme"], "ADA Custom Terminal")
+                self.assertEqual(defaults["backgroundImage"], str(fake_img))
+                self.assertEqual(defaults["backgroundImageOpacity"], 0.25)
+                scheme = next(s for s in applied["schemes"] if s["name"] == "ADA Custom Terminal")
+                self.assertEqual(scheme["background"], "#0C0C0C")
+                self.assertEqual(scheme["foreground"], "#4ADE80")
+
+                # Natural Undo phrasing must restore original settings.json
+                with patch("backend.kernel.undo_manager.undo_manager", um):
+                    r3 = await pipeline.execute(
+                        KernelSession(),
+                        KernelRequest(user_input="undo the colour change u did in terminal", conversation_id="conv_wt_custom"),
+                    )
+                self.assertIn("restored", r3.content.lower())
+                self.assertEqual(json.loads(wt_file.read_text(encoding="utf-8")), original_payload)
+            finally:
+                if prev_orch is not None:
+                    di_container.register_singleton(ADAOrchestrator, prev_orch)
 
 
 if __name__ == "__main__":

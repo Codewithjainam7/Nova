@@ -566,13 +566,20 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,
             )
 
-        # Level 3 (explicit user approval confirmed): Windows Terminal Theme Customization
+        # Level 3 (explicit user approval confirmed): Windows Terminal Appearance & Theme Customization
         if cap.capability_id == "sys.terminal_theme":
-            theme_name = str(inputs.get("theme") or "blue").strip()
+            theme_name = str(inputs.get("theme") or "normal").strip()
             precheck = self._build_readonly_precheck()
             ok, res = apply_windows_terminal_theme(
                 theme_name=theme_name,
                 settings_path=inputs.get("settings_path"),
+                background_color=inputs.get("background_color"),
+                font_color=inputs.get("font_color"),
+                background_image=inputs.get("background_image"),
+                image_subject=inputs.get("image_subject"),
+                image_opacity=inputs.get("image_opacity"),
+                window_opacity=inputs.get("window_opacity"),
+                clear_image=bool(inputs.get("clear_image", False)),
             )
             if not ok:
                 err_msg = res.get("error", f"Failed to update Windows Terminal theme to '{theme_name}'.")
@@ -588,9 +595,14 @@ class WESKERSpecialist(BaseSpecialistAgent):
                     permission_level=eval_res.permission_level,
                 )
 
+            img_note = ""
+            if res.get("background_image"):
+                img_name = os.path.basename(str(res["background_image"]))
+                img_note = f", background image '{img_name}' at {int(round(float(res.get('background_image_opacity') or 0.25) * 100))}% image opacity"
             baseline_sum = (
-                f"Approved and applied. Windows Terminal now uses the '{res['scheme_name']}' theme "
-                f"(background {res['background']}, opacity {res['opacity']}%), and a backup was saved for instant undo."
+                f"Approved and applied. Windows Terminal now uses '{res['scheme_name']}' "
+                f"(background {res['background']}, font {res.get('foreground')}{img_note}, acrylic opacity {res['opacity']}%), "
+                "and a backup was saved for instant undo."
             )
             llm_payload = {
                 **res,

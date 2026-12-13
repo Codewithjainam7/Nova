@@ -529,6 +529,34 @@ TERMINAL_THEME_PRESETS: Dict[str, Dict[str, Any]] = {
         "useAcrylic": True,
         "theme": "dark",
     },
+    "normal": {
+        "scheme": {
+            "name": "ADA Normal",
+            "background": "#0C0C0C",
+            "foreground": "#CCCCCC",
+            "cursorColor": "#FFFFFF",
+            "selectionBackground": "#264F78",
+            "black": "#0C0C0C",
+            "red": "#C50F1F",
+            "green": "#13A10E",
+            "yellow": "#C19C00",
+            "blue": "#0037DA",
+            "purple": "#881798",
+            "cyan": "#3A96DD",
+            "white": "#CCCCCC",
+            "brightBlack": "#767676",
+            "brightRed": "#E74856",
+            "brightGreen": "#16C60C",
+            "brightYellow": "#F9F1A5",
+            "brightBlue": "#3B78FF",
+            "brightPurple": "#B4009E",
+            "brightCyan": "#61D6D6",
+            "brightWhite": "#F2F2F2",
+        },
+        "opacity": 92,
+        "useAcrylic": True,
+        "theme": "dark",
+    },
 }
 
 _THEME_ALIASES: Dict[str, str] = {
@@ -543,6 +571,43 @@ _THEME_ALIASES: Dict[str, str] = {
     "gold": "amber",
     "orange": "amber",
     "obsidian": "dark",
+    "default": "normal",
+    "classic": "normal",
+    "black": "normal",
+}
+
+_FONT_COLOR_HEX: Dict[str, str] = {
+    "green": "#4ADE80",
+    "emerald": "#34D399",
+    "matrix": "#22C55E",
+    "cyan": "#22D3EE",
+    "blue": "#60A5FA",
+    "white": "#F8FAFC",
+    "normal": "#CCCCCC",
+    "default": "#CCCCCC",
+    "amber": "#FBBF24",
+    "gold": "#FBBF24",
+    "yellow": "#FACC15",
+    "red": "#F87171",
+    "crimson": "#FB7185",
+    "purple": "#C084FC",
+    "violet": "#A78BFA",
+}
+
+_BG_COLOR_HEX: Dict[str, str] = {
+    "normal": "#0C0C0C",
+    "default": "#0C0C0C",
+    "classic": "#0C0C0C",
+    "black": "#000000",
+    "dark": "#0B0F17",
+    "obsidian": "#0B0F17",
+    "blue": "#0A192F",
+    "cobalt": "#0A192F",
+    "cyan": "#061A23",
+    "green": "#071B14",
+    "purple": "#160F29",
+    "red": "#1D090D",
+    "amber": "#1C1408",
 }
 
 
@@ -562,12 +627,47 @@ def find_windows_terminal_settings(settings_path: Optional[str | Path] = None) -
     return None
 
 
+def _resolve_terminal_background_image(
+    background_image: Optional[str] = None,
+    image_subject: Optional[str] = None,
+) -> Optional[str]:
+    """Resolves a local image path or downloads a wallpaper for the requested subject."""
+    if background_image and os.path.exists(str(background_image)):
+        return os.path.abspath(str(background_image))
+    subj = (image_subject or "").strip()
+    if not subj:
+        return None
+    try:
+        from backend.desktop.controllers.media_controller import (
+            MediaWallpaperController,
+            _find_local_subject_images,
+        )
+        local_hits = _find_local_subject_images(subj, limit=4)
+        for p in local_hits:
+            if os.path.exists(p):
+                return os.path.abspath(p)
+        downloaded = MediaWallpaperController()._download_for_subject(subj, limit=2)
+        for p in downloaded:
+            if os.path.exists(p):
+                return os.path.abspath(p)
+    except Exception:
+        return None
+    return None
+
+
 def apply_windows_terminal_theme(
-    theme_name: str,
+    theme_name: str = "blue",
     settings_path: Optional[str | Path] = None,
+    background_color: Optional[str] = None,
+    font_color: Optional[str] = None,
+    background_image: Optional[str] = None,
+    image_subject: Optional[str] = None,
+    image_opacity: Optional[float] = None,
+    window_opacity: Optional[int] = None,
+    clear_image: bool = False,
 ) -> Tuple[bool, Dict[str, Any]]:
-    """Safely update Windows Terminal settings.json with a reversible color scheme."""
-    raw_key = re.sub(r"\s+", " ", (theme_name or "blue").strip().lower())
+    """Safely update Windows Terminal settings.json with reversible color scheme, font, opacity, and background image."""
+    raw_key = re.sub(r"\s+", " ", (theme_name or "normal").strip().lower())
     canonical = _THEME_ALIASES.get(raw_key, raw_key)
     if canonical not in TERMINAL_THEME_PRESETS:
         for k in TERMINAL_THEME_PRESETS:
@@ -575,7 +675,7 @@ def apply_windows_terminal_theme(
                 canonical = k
                 break
         else:
-            canonical = "blue"
+            canonical = "normal" if (background_color or font_color or image_subject or background_image) else "blue"
 
     target = find_windows_terminal_settings(settings_path)
     if target is None or not target.exists():
@@ -583,6 +683,15 @@ def apply_windows_terminal_theme(
             "error": "Windows Terminal settings.json was not found on this host.",
             "requested_theme": canonical,
         }
+
+    resolved_img: Optional[str] = None
+    if not clear_image and (background_image or image_subject):
+        resolved_img = _resolve_terminal_background_image(background_image=background_image, image_subject=image_subject)
+        if not resolved_img:
+            return False, {
+                "error": f"Could not find or download a Windows Terminal background image for '{image_subject or background_image}'.",
+                "requested_theme": canonical,
+            }
 
     raw_text = target.read_text(encoding="utf-8-sig")
     data = json.loads(raw_text)
@@ -594,6 +703,20 @@ def apply_windows_terminal_theme(
 
     preset = TERMINAL_THEME_PRESETS[canonical]
     scheme_obj = dict(preset["scheme"])
+
+    bg_key = re.sub(r"\s+", " ", (background_color or "").strip().lower())
+    font_key = re.sub(r"\s+", " ", (font_color or "").strip().lower())
+    custom_bg_hex = _BG_COLOR_HEX.get(bg_key) or (bg_key if re.match(r"^#[0-9a-f]{6}$", bg_key) else None)
+    custom_fg_hex = _FONT_COLOR_HEX.get(font_key) or (font_key if re.match(r"^#[0-9a-f]{6}$", font_key) else None)
+
+    if custom_bg_hex:
+        scheme_obj["background"] = custom_bg_hex
+    if custom_fg_hex:
+        scheme_obj["foreground"] = custom_fg_hex
+        scheme_obj["cursorColor"] = custom_fg_hex
+
+    if custom_bg_hex or custom_fg_hex:
+        scheme_obj["name"] = "ADA Custom Terminal"
     scheme_name = scheme_obj["name"]
 
     schemes = data.get("schemes")
@@ -612,8 +735,26 @@ def apply_windows_terminal_theme(
 
     previous_scheme = defaults.get("colorScheme")
     defaults["colorScheme"] = scheme_name
-    defaults["useAcrylic"] = bool(preset.get("useAcrylic", True))
-    defaults["opacity"] = int(preset.get("opacity", 92))
+    defaults["useAcrylic"] = True
+    eff_win_opacity = int(window_opacity) if window_opacity is not None else (90 if resolved_img else int(preset.get("opacity", 92)))
+    defaults["opacity"] = max(35, min(100, eff_win_opacity))
+
+    eff_img_opacity: Optional[float] = None
+    if clear_image:
+        defaults.pop("backgroundImage", None)
+        defaults.pop("backgroundImageOpacity", None)
+        defaults.pop("backgroundImageStretchMode", None)
+        defaults.pop("backgroundImageAlignment", None)
+    elif resolved_img:
+        raw_img_op = 0.25 if image_opacity is None else float(image_opacity)
+        if raw_img_op > 1.0:
+            raw_img_op = raw_img_op / 100.0
+        eff_img_opacity = round(max(0.10, min(0.85, raw_img_op)), 2)
+        defaults["backgroundImage"] = resolved_img
+        defaults["backgroundImageOpacity"] = eff_img_opacity
+        defaults["backgroundImageStretchMode"] = "uniformToFill"
+        defaults["backgroundImageAlignment"] = "center"
+
     profiles["defaults"] = defaults
     data["profiles"] = profiles
     if preset.get("theme"):
@@ -625,8 +766,12 @@ def apply_windows_terminal_theme(
 
     # Read-back verification
     verified_data = json.loads(target.read_text(encoding="utf-8"))
-    applied_scheme = ((verified_data.get("profiles") or {}).get("defaults") or {}).get("colorScheme")
-    verified = applied_scheme == scheme_name
+    ver_defaults = (verified_data.get("profiles") or {}).get("defaults") or {}
+    applied_scheme = ver_defaults.get("colorScheme")
+    verified = (
+        applied_scheme == scheme_name
+        and (not resolved_img or (ver_defaults.get("backgroundImage") == resolved_img and os.path.exists(resolved_img)))
+    )
 
     return verified, {
         "verified": verified,
@@ -636,6 +781,9 @@ def apply_windows_terminal_theme(
         "settings_path": str(target),
         "backup_path": str(backup_path),
         "background": scheme_obj["background"],
+        "foreground": scheme_obj["foreground"],
         "cursor_color": scheme_obj["cursorColor"],
-        "opacity": defaults["opacity"],
+        "opacity": ver_defaults.get("opacity"),
+        "background_image": ver_defaults.get("backgroundImage"),
+        "background_image_opacity": ver_defaults.get("backgroundImageOpacity"),
     }

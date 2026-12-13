@@ -184,16 +184,91 @@ class ADAOrchestrator:
         return ""
 
     @staticmethod
-    def _extract_terminal_theme(objective: str) -> str:
-        low = (objective or "").lower()
-        for cand in (
-            "cobalt blue", "dark blue", "blue", "cobalt", "cyan",
-            "emerald", "green", "matrix", "purple", "violet",
-            "crimson", "red", "amber", "gold", "obsidian", "dark",
+    def _normalize_terminal_text(text: str) -> str:
+        norm = (text or "").strip()
+        for pat, rep in (
+            (r"\b(?:temrinal|terimnal|termial|terminl)\b", "terminal"),
+            (r"\b(?:bakcground|backgorund|backgroung|backgroud)\b", "background"),
+            (r"\b(?:opactiy|opcity)\b", "opacity"),
         ):
-            if re.search(rf"\b{re.escape(cand)}\b", low):
-                return cand
-        return "blue"
+            norm = re.sub(pat, rep, norm, flags=re.IGNORECASE)
+        return norm
+
+    @classmethod
+    def _extract_terminal_config(cls, objective: str) -> Dict[str, Any]:
+        low = cls._normalize_terminal_text(objective).lower()
+
+        bg_match = re.search(
+            r"\bbackground\s+(?:colou?r\s+)?(?:to|as|back\s+to|=)?\s*(normal|default|classic|black|dark|obsidian|cobalt blue|cobalt|blue|cyan|green|purple|violet|red|crimson|amber)\b",
+            low,
+        )
+        bg_color = bg_match.group(1).strip() if bg_match else ""
+        if not bg_color and re.search(r"\b(?:normal|default)\s+background\b", low):
+            bg_color = "normal"
+
+        font_match = re.search(
+            r"\b(?:font|text|foreground)\s+(?:colou?r\s+)?(?:to|as|is|=)?\s*(green|emerald|matrix|cyan|blue|white|normal|default|amber|gold|yellow|red|crimson|purple|violet)\b",
+            low,
+        )
+        font_color = font_match.group(1).strip() if font_match else ""
+
+        clear_image = bool(re.search(r"\b(?:remove|clear|delete|disable)\b.*\b(?:image|img|photo|wallpaper|picture)\b", low))
+        img_subject = ""
+        if not clear_image:
+            m1 = re.search(
+                r"\b(?:add|set|put|use|apply|show)\s+(?:a\s+|an\s+|the\s+)?([a-z0-9 _-]{2,35}?)\s+(?:img|image|photo|pic|picture|wallpaper)\b",
+                low,
+            )
+            if m1:
+                cand = re.sub(r"\b(?:as|for|in|on|to|the|my)\b$", "", m1.group(1)).strip()
+                if cand and cand not in ("background", "terminal", "new"):
+                    img_subject = cand
+            if not img_subject:
+                m2 = re.search(
+                    r"\b(?:img|image|photo|pic|picture|wallpaper)\s+of\s+([a-z0-9 _-]{2,35}?)(?:\s+(?:in|on|as|for|to)\b|[,.]|$)",
+                    low,
+                )
+                if m2:
+                    img_subject = m2.group(1).strip()
+
+        image_opacity: Optional[float] = None
+        op_match = re.search(r"\bopacity\s*(?:of|to|=)?\s*(\d{1,3})\s*%?", low) or re.search(r"(\d{1,3})\s*%?\s*(?:image\s+)?opacity\b", low)
+        if op_match:
+            val = int(op_match.group(1))
+            image_opacity = round(max(0.10, min(0.85, val / 100.0)), 2)
+        elif img_subject or "opacity" in low or "transparent" in low or "see the things" in low:
+            image_opacity = 0.25
+
+        theme = bg_color or ""
+        if not theme:
+            stripped_font = re.sub(
+                r"\b(?:font|text|foreground)\s+(?:colou?r\s+)?(?:to|as|is|=)?\s*[a-z]+\b",
+                "",
+                low,
+            )
+            for cand in (
+                "normal", "default", "cobalt blue", "dark blue", "blue", "cobalt", "cyan",
+                "emerald", "green", "matrix", "purple", "violet",
+                "crimson", "red", "amber", "gold", "obsidian", "dark",
+            ):
+                if re.search(rf"\b{re.escape(cand)}\b", stripped_font):
+                    theme = cand
+                    break
+        if not theme:
+            theme = "normal" if (font_color or img_subject or clear_image) else "blue"
+
+        return {
+            "theme": theme,
+            "background_color": bg_color or None,
+            "font_color": font_color or None,
+            "image_subject": img_subject or None,
+            "image_opacity": image_opacity,
+            "clear_image": clear_image,
+        }
+
+    @classmethod
+    def _extract_terminal_theme(cls, objective: str) -> str:
+        return str(cls._extract_terminal_config(objective)["theme"])
 
     @staticmethod
     def _extract_url(objective: str) -> str:
@@ -331,10 +406,13 @@ class ADAOrchestrator:
         explicit_code_inspection = bool(extracted_file) or self._has_kw(
             low, "code review", "inspect", "endpoint", "traceback", "refactor", "debug log"
         )
+        norm_low = self._normalize_terminal_text(low)
         explicit_terminal_theme = (
-            self._has_kw(low, "terminal", "console", "command prompt")
+            self._has_kw(norm_low, "terminal", "console", "command prompt")
             and self._has_kw(
-                low, "theme", "colour", "color", "color scheme", "background",
+                norm_low, "theme", "colour", "color", "color scheme", "background",
+                "wallpaper", "image", "img", "photo", "pic", "picture", "opacity",
+                "transparent", "font", "foreground",
                 "appearance", "great looking", "look better", "look great",
             )
         )
@@ -404,9 +482,20 @@ class ADAOrchestrator:
                 if svc:
                     sys_inputs["service"] = svc
             if sys_intent == "configure_terminal_theme":
-                theme_val = self._extract_terminal_theme(mission.objective)
-                sys_inputs["theme"] = theme_val
-                sys_inputs["target"] = f"Windows Terminal theme -> {theme_val}"
+                cfg = self._extract_terminal_config(mission.objective)
+                sys_inputs.update({k: v for k, v in cfg.items() if v is not None and v is not False})
+                if cfg.get("clear_image"):
+                    sys_inputs["clear_image"] = True
+                desc_parts = [f"theme={cfg['theme']}"]
+                if cfg.get("background_color"):
+                    desc_parts.append(f"bg={cfg['background_color']}")
+                if cfg.get("font_color"):
+                    desc_parts.append(f"font={cfg['font_color']}")
+                if cfg.get("image_subject"):
+                    desc_parts.append(f"img={cfg['image_subject']}")
+                if cfg.get("image_opacity") is not None:
+                    desc_parts.append(f"img_opacity={int(round(cfg['image_opacity'] * 100))}%")
+                sys_inputs["target"] = f"Windows Terminal ({', '.join(desc_parts)})"
 
             sys_perm = (
                 PermissionLevel.LEVEL_3_ELEVATED
