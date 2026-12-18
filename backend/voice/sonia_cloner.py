@@ -334,7 +334,7 @@ class SoniaTimbreCloner:
             if peak > 0.94:
                 merged = merged * (0.94 / peak)
 
-            mp3_out = encode_mp3_bytes(merged, sample_rate=TARGET_SR, bit_rate=96000)
+            mp3_out = encode_mp3_bytes(merged, sample_rate=TARGET_SR, bit_rate=128000, channels=2)
             elapsed = time.perf_counter() - t0
             dur = merged.size / float(TARGET_SR)
             app_logger.info(

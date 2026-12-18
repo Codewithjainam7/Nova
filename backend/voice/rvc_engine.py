@@ -126,8 +126,13 @@ def decode_audio_bytes_16k(audio_bytes: bytes) -> np.ndarray:
     return decode_audio_bytes(audio_bytes, target_rate=16000)
 
 
-def encode_mp3_bytes(audio_float32: np.ndarray, sample_rate: int, bit_rate: int = 128000) -> bytes:
-    """Encode a 1D float32 PCM array into in-memory MP3 bytes via PyAV (libmp3lame)."""
+def encode_mp3_bytes(
+    audio_float32: np.ndarray,
+    sample_rate: int,
+    bit_rate: int = 128000,
+    channels: int = 2,
+) -> bytes:
+    """Encode 1D float32 PCM into in-memory MP3 bytes via PyAV (`stereo` duplicates mono symmetrically to prevent APO panning skew)."""
     import av
 
     pcm = np.asarray(audio_float32, dtype=np.float32).reshape(-1)
@@ -135,20 +140,23 @@ def encode_mp3_bytes(audio_float32: np.ndarray, sample_rate: int, bit_rate: int 
         return b""
 
     target_rate = sample_rate if sample_rate in SUPPORTED_MP3_RATES else 44100
+    out_channels = 2 if channels >= 2 else 1
+    layout_name = "stereo" if out_channels == 2 else "mono"
+    in_fmt = "fltp" if out_channels == 2 else "flt"
     buf = io.BytesIO()
 
     with av.open(buf, mode="w", format="mp3") as container:
-        stream = container.add_stream("libmp3lame", rate=target_rate)
+        stream = container.add_stream("libmp3lame", rate=target_rate, layout=layout_name)
         stream.bit_rate = bit_rate
-        stream.codec_context.layout = "mono"
 
         target_fmt = stream.codec_context.format.name
-        resampler = av.AudioResampler(format=target_fmt, layout="mono", rate=target_rate)
+        resampler = av.AudioResampler(format=target_fmt, layout=layout_name, rate=target_rate)
 
         chunk_samples = max(4096, sample_rate // 2)
         for start in range(0, pcm.size, chunk_samples):
-            slice_arr = np.ascontiguousarray(pcm[start : start + chunk_samples])[None, :]
-            frame = av.AudioFrame.from_ndarray(slice_arr, format="flt", layout="mono")
+            sl = np.ascontiguousarray(pcm[start : start + chunk_samples])
+            arr = np.ascontiguousarray(np.vstack([sl, sl])) if out_channels == 2 else sl[None, :]
+            frame = av.AudioFrame.from_ndarray(arr, format=in_fmt, layout=layout_name)
             frame.sample_rate = sample_rate
             for resampled in resampler.resample(frame):
                 for packet in stream.encode(resampled):

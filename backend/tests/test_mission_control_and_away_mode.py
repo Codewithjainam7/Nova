@@ -663,6 +663,17 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
         self.assertGreater(decoded.size, 15000)
         self.assertFalse(bool(np.isnan(decoded).any()))
 
+        # Confirm balanced 2-channel stereo MP3 so APO/browser never skews Left/Right
+        import av, io as _io
+        with av.open(_io.BytesIO(out_mp3)) as container:
+            st = container.streams.audio[0]
+            self.assertEqual(st.codec_context.channels, 2)
+            ch_frames = [fr.to_ndarray() for pkt in container.demux(st) for fr in pkt.decode()]
+            lr = np.concatenate(ch_frames, axis=1).astype(np.float32)
+            l_rms = float(np.sqrt(np.mean(lr[0] ** 2)))
+            r_rms = float(np.sqrt(np.mean(lr[1] ** 2)))
+            self.assertAlmostEqual(l_rms, r_rms, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()
