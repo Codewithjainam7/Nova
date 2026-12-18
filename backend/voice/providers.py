@@ -82,8 +82,8 @@ def resolve_ada_tts_profile(
     """Resolves (effective_voice, rate, pitch, is_compat_fallback) for EdgeTTS requests.
 
     Keeps specialist RVC base voices untouched, uses native Sonia automatically if Microsoft
-    exposes it on Edge ReadAloud, and pairs unwarped Hollie base speech with local OpenVoice
-    Sonia timbre cloning (or pitch compensation when local weights are absent).
+    exposes it on Edge ReadAloud, and pairs clean Hollie speech with subtle -4Hz warmth (or
+    unwarped +0Hz if opt-in OpenVoice cloning is explicitly enabled).
     """
     raw_voice = (target_voice or os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural").strip()
     eff_rate = (rate or os.getenv("ADA_TTS_RATE") or "+12%").strip()
@@ -97,7 +97,7 @@ def resolve_ada_tts_profile(
             if is_sonia_clone_active(raw_voice):
                 clone_base_pitch = (os.getenv("ADA_SONIA_CLONE_BASE_PITCH") or "+0Hz").strip()
                 return fallback_voice, eff_rate, clone_base_pitch, True
-            compat_pitch = (os.getenv("ADA_SONIA_COMPAT_PITCH") or "-12Hz").strip()
+            compat_pitch = (os.getenv("ADA_SONIA_COMPAT_PITCH") or "-4Hz").strip()
             return fallback_voice, eff_rate, compat_pitch, True
 
     return raw_voice, eff_rate, "+0Hz", False
@@ -285,9 +285,27 @@ class SpeechSynthesizer:
                             return cloned
                     except Exception as clone_err:
                         app_logger.warning(f"[SpeechSynthesizer] Sonia clone fallback: {clone_err}")
+                elif not norm_agent:
+                    from backend.voice.rvc_engine import ensure_balanced_stereo_wav
+
+                    stereo_wav = await asyncio.to_thread(ensure_balanced_stereo_wav, raw_mp3, 24000)
+                    if stereo_wav:
+                        return stereo_wav
                 return raw_mp3
         except Exception as ee:
             app_logger.warning(f"[SpeechSynthesizer] EdgeTTS notice: {ee}")
+
+        # 2. Offline crisp neural fallback: Kokoro British female before Cartesia
+        if not norm_agent:
+            try:
+                from backend.voice.kokoro_tts import kokoro_tts_engine
+
+                if kokoro_tts_engine.is_available():
+                    kokoro_wav = await asyncio.to_thread(kokoro_tts_engine.synthesize_wav, clean_text)
+                    if kokoro_wav:
+                        return kokoro_wav
+            except Exception as ke:
+                app_logger.warning(f"[SpeechSynthesizer] Kokoro fallback notice: {ke}")
 
         # 2. Fallback: Cartesia if configured
         if self.cartesia_client:

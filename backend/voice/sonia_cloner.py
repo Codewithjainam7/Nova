@@ -126,8 +126,8 @@ class SoniaTimbreCloner:
         return f"tau{int(round(self._tau * 100))}"
 
     def is_available(self) -> bool:
-        """True when local ONNX models, onnxruntime, and Sonia reference audio exist."""
-        if os.getenv("ADA_SONIA_CLONE", "1").strip().lower() in ("0", "false", "no"):
+        """True when opt-in OpenVoice cloning is enabled and local ONNX models + references exist."""
+        if os.getenv("ADA_SONIA_CLONE", "0").strip().lower() not in ("1", "true", "yes"):
             return False
         if importlib.util.find_spec("onnxruntime") is None:
             return False

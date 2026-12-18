@@ -612,19 +612,38 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
                 self.assertTrue(ada_info["sonia_compat_active"])
                 self.assertTrue(ada_info["sonia_clone_active"])
 
-            # 2. Without local OpenVoice ONNX files, fall back cleanly to pitch compensation (-12Hz)
+            # 2. Default zero-distortion studio path (OpenVoice opt-in off):
+            #    Uses un-smeared Edge HollieNeural (-4Hz, +12%) -> lossless 2-ch stereo WAV + Kokoro offline fallback
             with patch.object(sonia_voice_cloner, "is_available", return_value=False):
                 fb_voice, fb_rate, fb_pitch, fb_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
                 self.assertEqual(fb_voice, "en-GB-HollieNeural")
                 self.assertEqual(fb_rate, "+12%")
-                self.assertEqual(fb_pitch, "-12Hz")
+                self.assertEqual(fb_pitch, "-4Hz")
                 self.assertTrue(fb_compat)
 
                 v_fb = self.client.get("/api/agents/voices", headers=self.headers)
                 self.assertEqual(v_fb.status_code, 200)
                 ada_fb = v_fb.json()["voices"]["ada"]
                 self.assertFalse(ada_fb["sonia_clone_active"])
-                self.assertEqual(ada_fb["pitch_shift"], "-12Hz")
+                self.assertEqual(ada_fb["pitch_shift"], "-4Hz")
+
+                # When Edge fails offline, /api/tts falls back cleanly to Kokoro offline British WAV (never robotic SAPI)
+                from backend.voice.kokoro_tts import kokoro_tts_engine
+
+                async def _edge_down(*args, **kwargs):
+                    return None
+
+                main_mod._TTS_CACHE.clear()
+                with (
+                    patch.object(main_mod, "_synthesize_edgetts_hedged", side_effect=_edge_down),
+                    patch.object(kokoro_tts_engine, "is_available", return_value=True),
+                    patch.object(kokoro_tts_engine, "synthesize_wav", return_value=b"RIFF_KOKORO_WAV") as mock_kok,
+                ):
+                    r_off = self.client.get("/api/tts", params={"text": "Offline voice check."}, headers=self.headers)
+                    self.assertEqual(r_off.status_code, 200)
+                    self.assertEqual(r_off.content, b"RIFF_KOKORO_WAV")
+                    self.assertEqual(r_off.headers.get("X-ADA-Voice"), "offline-kokoro")
+                    mock_kok.assert_called_once()
 
             # 3. If Microsoft restores native en-GB-SoniaNeural, revert to native automatically
             set_cached_edgetts_roster({"en-gb-sonianeural", "en-gb-hollieneural"})
@@ -637,42 +656,75 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
             main_mod._TTS_CACHE.clear()
             set_cached_edgetts_roster(None)
 
+    def test_real_kokoro_offline_british_voice_and_stereo_wav(self):
+        import io as _io, wave as _wave
+        import numpy as np
+        from backend.voice.kokoro_tts import kokoro_tts_engine
+        from backend.voice.rvc_engine import encode_mp3_bytes, ensure_balanced_stereo_wav
+
+        if not kokoro_tts_engine.is_available():
+            self.skipTest("Kokoro ONNX model weights not present on disk")
+
+        pre = kokoro_tts_engine.preload()
+        self.assertTrue(pre.get("available"))
+        self.assertTrue(pre.get("loaded"))
+
+        wav_bytes = kokoro_tts_engine.synthesize_wav("System online. Good afternoon, Boss.")
+        self.assertIsNotNone(wav_bytes)
+        self.assertGreater(len(wav_bytes), 40000)
+
+        with _wave.open(_io.BytesIO(wav_bytes), "rb") as wf:
+            self.assertEqual(wf.getnchannels(), 2)
+            self.assertEqual(wf.getframerate(), 24000)
+            frames = np.frombuffer(wf.readframes(wf.getnframes()), dtype=np.int16).reshape(-1, 2)
+            self.assertTrue(np.array_equal(frames[:, 0], frames[:, 1]))
+
+        # Lossless Edge MP3 -> balanced stereo WAV preserves exact L==R channels
+        t = np.linspace(0.0, 0.5, 12000, dtype=np.float32)
+        src_mp3 = encode_mp3_bytes(0.2 * np.sin(2 * np.pi * 220.0 * t), sample_rate=24000, channels=1)
+        bal_wav = ensure_balanced_stereo_wav(src_mp3, target_rate=24000)
+        self.assertIsNotNone(bal_wav)
+        with _wave.open(_io.BytesIO(bal_wav), "rb") as wf2:
+            self.assertEqual(wf2.getnchannels(), 2)
+            f2 = np.frombuffer(wf2.readframes(wf2.getnframes()), dtype=np.int16).reshape(-1, 2)
+            self.assertTrue(np.array_equal(f2[:, 0], f2[:, 1]))
+
     def test_real_openvoice_sonia_cloner_preload_and_conversion(self):
+        from unittest.mock import patch
         import numpy as np
         from backend.voice.rvc_engine import decode_audio_bytes, encode_mp3_bytes
         from backend.voice.sonia_cloner import sonia_voice_cloner
 
-        if not sonia_voice_cloner.is_available():
-            self.skipTest("OpenVoice V2 ONNX weights not present on disk")
+        with patch.dict(os.environ, {"ADA_SONIA_CLONE": "1"}):
+            if not sonia_voice_cloner.is_available():
+                self.skipTest("OpenVoice V2 ONNX weights not present on disk")
 
-        pre = sonia_voice_cloner.preload()
-        self.assertTrue(pre.get("available"))
-        self.assertTrue(pre.get("loaded"))
-        status = sonia_voice_cloner.get_status()
-        self.assertGreaterEqual(status["reference_count"], 5)
+            pre = sonia_voice_cloner.preload()
+            self.assertTrue(pre.get("available"))
+            self.assertTrue(pre.get("loaded"))
+            status = sonia_voice_cloner.get_status()
+            self.assertGreaterEqual(status["reference_count"], 5)
 
-        # Convert a real harmonic 1.2s test wave encoded as MP3 -> must return clean non-empty MP3
-        t = np.linspace(0.0, 1.2, int(22050 * 1.2), dtype=np.float32)
-        synth_wave = (0.18 * np.sin(2 * np.pi * 230.0 * t) + 0.08 * np.sin(2 * np.pi * 460.0 * t)).astype(np.float32)
-        in_mp3 = encode_mp3_bytes(synth_wave, sample_rate=22050)
-        out_mp3 = sonia_voice_cloner.convert_mp3(in_mp3)
-        self.assertIsNotNone(out_mp3)
-        self.assertGreater(len(out_mp3), 1000)
+            t = np.linspace(0.0, 1.2, int(22050 * 1.2), dtype=np.float32)
+            synth_wave = (0.18 * np.sin(2 * np.pi * 230.0 * t) + 0.08 * np.sin(2 * np.pi * 460.0 * t)).astype(np.float32)
+            in_mp3 = encode_mp3_bytes(synth_wave, sample_rate=22050)
+            out_mp3 = sonia_voice_cloner.convert_mp3(in_mp3)
+            self.assertIsNotNone(out_mp3)
+            self.assertGreater(len(out_mp3), 1000)
 
-        decoded = decode_audio_bytes(out_mp3, target_rate=22050)
-        self.assertGreater(decoded.size, 15000)
-        self.assertFalse(bool(np.isnan(decoded).any()))
+            decoded = decode_audio_bytes(out_mp3, target_rate=22050)
+            self.assertGreater(decoded.size, 15000)
+            self.assertFalse(bool(np.isnan(decoded).any()))
 
-        # Confirm balanced 2-channel stereo MP3 so APO/browser never skews Left/Right
-        import av, io as _io
-        with av.open(_io.BytesIO(out_mp3)) as container:
-            st = container.streams.audio[0]
-            self.assertEqual(st.codec_context.channels, 2)
-            ch_frames = [fr.to_ndarray() for pkt in container.demux(st) for fr in pkt.decode()]
-            lr = np.concatenate(ch_frames, axis=1).astype(np.float32)
-            l_rms = float(np.sqrt(np.mean(lr[0] ** 2)))
-            r_rms = float(np.sqrt(np.mean(lr[1] ** 2)))
-            self.assertAlmostEqual(l_rms, r_rms, places=3)
+            import av, io as _io
+            with av.open(_io.BytesIO(out_mp3)) as container:
+                st = container.streams.audio[0]
+                self.assertEqual(st.codec_context.channels, 2)
+                ch_frames = [fr.to_ndarray() for pkt in container.demux(st) for fr in pkt.decode()]
+                lr = np.concatenate(ch_frames, axis=1).astype(np.float32)
+                l_rms = float(np.sqrt(np.mean(lr[0] ** 2)))
+                r_rms = float(np.sqrt(np.mean(lr[1] ** 2)))
+                self.assertAlmostEqual(l_rms, r_rms, places=3)
 
 
 if __name__ == "__main__":

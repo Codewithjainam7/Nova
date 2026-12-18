@@ -172,6 +172,44 @@ def encode_mp3_bytes(
     return buf.getvalue()
 
 
+def encode_stereo_wav_bytes(
+    audio_float32: np.ndarray,
+    sample_rate: int = 24000,
+    channels: int = 2,
+) -> bytes:
+    """Encode 1D float32 PCM into lossless s16le WAV (`channels=2` duplicates mono identically onto L & R)."""
+    import wave
+
+    pcm = np.asarray(audio_float32, dtype=np.float32).reshape(-1)
+    if pcm.size == 0:
+        return b""
+
+    pcm16 = (np.clip(pcm, -1.0, 1.0) * 32767.0).astype(np.int16)
+    out_channels = 2 if channels >= 2 else 1
+    payload = np.column_stack([pcm16, pcm16]).reshape(-1) if out_channels == 2 else pcm16
+
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(out_channels)
+        wf.setsampwidth(2)
+        wf.setframerate(int(sample_rate))
+        wf.writeframes(payload.tobytes())
+    return buf.getvalue()
+
+
+def ensure_balanced_stereo_wav(audio_bytes: bytes, target_rate: int = 24000) -> Optional[bytes]:
+    """Decode EdgeTTS MP3/WAV bytes and re-wrap losslessly as balanced 2-ch stereo WAV (L == R)."""
+    if not audio_bytes:
+        return None
+    try:
+        pcm = decode_audio_bytes(audio_bytes, target_rate=target_rate)
+        if pcm.size == 0:
+            return None
+        return encode_stereo_wav_bytes(pcm, sample_rate=target_rate, channels=2) or None
+    except Exception:
+        return None
+
+
 def _compute_rms_envelope(samples: np.ndarray, frame_length: int, hop_length: int, out_len: int) -> np.ndarray:
     """Framewise RMS envelope interpolated linearly to match `out_len` samples."""
     if samples.size == 0 or out_len <= 0:
