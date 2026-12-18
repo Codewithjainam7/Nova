@@ -1,7 +1,121 @@
 import asyncio
 import os
-from typing import AsyncGenerator, Optional
+import time
+from typing import AsyncGenerator, Dict, Optional, Set, Tuple
+from xml.sax.saxutils import escape as _xml_escape
 from backend.core.logger import app_logger
+
+# Microsoft removed several legacy en-GB neural voices (notably en-GB-SoniaNeural)
+# from the public Edge ReadAloud service and silently routes requests to en-GB-HollieNeural
+# at a higher pitch (~255-272 Hz vs Sonia's ~212-222 Hz). When Sonia is absent from the
+# live Edge roster, calibrate Hollie's pitch/rate to preserve ADA's warmer midrange Sonia timbre.
+_RETIRED_EDGE_SONIA_VOICES = {
+    "en-gb-sonianeural",
+    "en-gb-libbyneural",
+    "en-gb-maisieneural",
+}
+_ROSTER_TTL_SECONDS = 6 * 3600
+_EDGE_ACTIVE_VOICES: Optional[Set[str]] = None
+_EDGE_ROSTER_CHECKED_AT: float = 0.0
+
+
+def set_cached_edgetts_roster(voices: Optional[Set[str]]) -> None:
+    """Explicitly update cached active EdgeTTS voice ShortNames (primarily for diagnostics/tests)."""
+    global _EDGE_ACTIVE_VOICES, _EDGE_ROSTER_CHECKED_AT
+    _EDGE_ACTIVE_VOICES = {v.lower() for v in voices} if voices is not None else None
+    _EDGE_ROSTER_CHECKED_AT = time.monotonic() if voices is not None else 0.0
+
+
+async def refresh_edgetts_voice_roster(timeout: float = 3.0) -> Optional[Set[str]]:
+    """Queries EdgeTTS active voice list lazily to detect whether native Sonia is served."""
+    global _EDGE_ACTIVE_VOICES, _EDGE_ROSTER_CHECKED_AT
+    now = time.monotonic()
+    if _EDGE_ACTIVE_VOICES is not None and (now - _EDGE_ROSTER_CHECKED_AT) < _ROSTER_TTL_SECONDS:
+        return _EDGE_ACTIVE_VOICES
+    try:
+        import edge_tts
+
+        listed = await asyncio.wait_for(edge_tts.list_voices(), timeout=timeout)
+        names = {
+            str(v.get("ShortName", "")).strip().lower()
+            for v in (listed or [])
+            if isinstance(v, dict) and v.get("ShortName")
+        }
+        if names:
+            _EDGE_ACTIVE_VOICES = names
+            _EDGE_ROSTER_CHECKED_AT = now
+            return _EDGE_ACTIVE_VOICES
+    except Exception as e:
+        app_logger.debug(f"[VoiceRoster] EdgeTTS voice list lookup skipped: {e}")
+    return _EDGE_ACTIVE_VOICES
+
+
+def resolve_ada_tts_profile(
+    target_voice: Optional[str] = None,
+    rate: Optional[str] = None,
+    pitch: Optional[str] = None,
+) -> Tuple[str, str, str, bool]:
+    """Resolves (effective_voice, rate, pitch, is_compat_fallback) for EdgeTTS requests.
+
+    Keeps specialist RVC base voices untouched, uses native Sonia automatically if Microsoft
+    exposes it on Edge ReadAloud, and compensates Edge's silent Sonia->Hollie swap otherwise.
+    """
+    raw_voice = (target_voice or os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural").strip()
+    eff_rate = (rate or os.getenv("ADA_TTS_RATE") or "+12%").strip()
+    if pitch is not None:
+        return raw_voice, eff_rate, pitch.strip(), False
+
+    if raw_voice.lower() in _RETIRED_EDGE_SONIA_VOICES:
+        compat_enabled = os.getenv("ADA_SONIA_COMPAT", "1").strip().lower() not in ("0", "false", "no")
+        native_live = _EDGE_ACTIVE_VOICES is not None and raw_voice.lower() in _EDGE_ACTIVE_VOICES
+        if compat_enabled and not native_live:
+            fallback_voice = (os.getenv("ADA_EDGE_FALLBACK_VOICE") or "en-GB-HollieNeural").strip()
+            compat_pitch = (os.getenv("ADA_SONIA_COMPAT_PITCH") or "-12Hz").strip()
+            return fallback_voice, eff_rate, compat_pitch, True
+
+    return raw_voice, eff_rate, "+0Hz", False
+
+
+async def synthesize_azure_speech(
+    clean_text: str,
+    target_voice: str,
+    rate: str = "+12%",
+    timeout_s: float = 10.0,
+) -> Optional[bytes]:
+    """Uses Azure Cognitive Services Speech REST API when user provides a free/paid Speech key."""
+    key = (os.getenv("AZURE_SPEECH_KEY") or os.getenv("SPEECH_KEY") or "").strip()
+    region = (os.getenv("AZURE_SPEECH_REGION") or os.getenv("SPEECH_REGION") or "").strip()
+    if not key or not region or not clean_text:
+        return None
+
+    endpoint = f"https://{region}.tts.speech.microsoft.com/cognitiveservices/v1"
+    lang = "-".join(target_voice.split("-")[:2]) if "-" in target_voice else "en-GB"
+    ssml = (
+        f"<speak version='1.0' xml:lang='{_xml_escape(lang)}'>"
+        f"<voice name='{_xml_escape(target_voice)}'>"
+        f"<prosody rate='{_xml_escape(rate)}'>{_xml_escape(clean_text)}</prosody>"
+        f"</voice></speak>"
+    )
+    headers = {
+        "Ocp-Apim-Subscription-Key": key,
+        "Content-Type": "application/ssml+xml",
+        "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3",
+        "User-Agent": "ADA-MarkVII",
+    }
+    try:
+        import aiohttp
+
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout_s)) as session:
+            async with session.post(endpoint, data=ssml.encode("utf-8"), headers=headers) as resp:
+                if resp.status == 200:
+                    data = await resp.read()
+                    if data:
+                        return data
+                else:
+                    app_logger.warning(f"[AzureTTS] HTTP {resp.status} for {target_voice}")
+    except Exception as e:
+        app_logger.warning(f"[AzureTTS] Request notice: {type(e).__name__}: {e}")
+    return None
 try:
     from faster_whisper import WhisperModel
 except ImportError:
@@ -105,10 +219,23 @@ class SpeechSynthesizer:
             f"[SpeechSynthesizer] Synthesizing speech with voice '{target_voice}' (agent={norm_agent or 'ada'}): {clean_text[:40]}..."
         )
 
-        # 1. Primary: High-Definition Edge Neural Voice (+ optional RVC specialist voice conversion)
+        # 1. Primary: Azure Speech (if key configured) or Edge Neural Voice (+ Sonia compatibility & RVC)
+        if not norm_agent:
+            azure_bytes = await synthesize_azure_speech(
+                clean_text,
+                target_voice,
+                rate=os.getenv("ADA_TTS_RATE", "+12%"),
+            )
+            if azure_bytes:
+                return azure_bytes
+
         try:
             import edge_tts
-            communicate = edge_tts.Communicate(clean_text, target_voice)
+            if norm_agent:
+                communicate = edge_tts.Communicate(clean_text, target_voice)
+            else:
+                eff_voice, eff_rate, eff_pitch, _ = resolve_ada_tts_profile(target_voice)
+                communicate = edge_tts.Communicate(clean_text, eff_voice, rate=eff_rate, pitch=eff_pitch)
             audio_chunks = []
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":

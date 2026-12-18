@@ -520,6 +520,70 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_ada_sonia_compat_roster_resolution_and_pitch_tuning(self):
+        import asyncio
+        from unittest.mock import patch
+        from backend.voice.providers import (
+            SpeechSynthesizer,
+            resolve_ada_tts_profile,
+            set_cached_edgetts_roster,
+        )
+
+        # 1. When en-GB-SoniaNeural is absent from active Microsoft Edge roster,
+        #    ADA resolves cleanly to Sonia-calibrated HollieNeural (-12Hz, +12%)
+        set_cached_edgetts_roster({"en-gb-hollieneural", "en-gb-oliverneural"})
+        try:
+            eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
+            self.assertEqual(eff_voice, "en-GB-HollieNeural")
+            self.assertEqual(eff_rate, "+12%")
+            self.assertEqual(eff_pitch, "-12Hz")
+            self.assertTrue(is_compat)
+
+            # Specialist base voice remains untouched
+            sp_voice, _, sp_pitch, sp_compat = resolve_ada_tts_profile("en-GB-RyanNeural")
+            self.assertEqual(sp_voice, "en-GB-RyanNeural")
+            self.assertEqual(sp_pitch, "+0Hz")
+            self.assertFalse(sp_compat)
+
+            # SpeechSynthesizer applies Sonia-compat args for ADA
+            synth = SpeechSynthesizer()
+
+            async def _check_ada_synth():
+                with patch("edge_tts.Communicate") as mock_comm:
+                    class _FakeAdaComm:
+                        async def stream(self):
+                            yield {"type": "audio", "data": b"FAKE_ADA_MP3"}
+
+                    mock_comm.return_value = _FakeAdaComm()
+                    audio = await synth.synthesize("Good afternoon, Boss.")
+                    self.assertEqual(audio, b"FAKE_ADA_MP3")
+                    mock_comm.assert_called_once_with(
+                        "Good afternoon, Boss.",
+                        "en-GB-HollieNeural",
+                        rate="+12%",
+                        pitch="-12Hz",
+                    )
+
+            asyncio.run(_check_ada_synth())
+
+            # /api/agents/voices reflects Sonia compatibility metadata cleanly
+            v_resp = self.client.get("/api/agents/voices", headers=self.headers)
+            self.assertEqual(v_resp.status_code, 200)
+            ada_info = v_resp.json()["voices"]["ada"]
+            self.assertEqual(ada_info["base_tts_voice"], "en-GB-SoniaNeural")
+            self.assertEqual(ada_info["effective_tts_voice"], "en-GB-HollieNeural")
+            self.assertTrue(ada_info["sonia_compat_active"])
+
+            # 2. If Microsoft restores native en-GB-SoniaNeural, revert to native automatically
+            set_cached_edgetts_roster({"en-gb-sonianeural", "en-gb-hollieneural"})
+            nat_voice, nat_rate, nat_pitch, nat_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
+            self.assertEqual(nat_voice, "en-GB-SoniaNeural")
+            self.assertEqual(nat_rate, "+12%")
+            self.assertEqual(nat_pitch, "+0Hz")
+            self.assertFalse(nat_compat)
+        finally:
+            set_cached_edgetts_roster(None)
+
 
 if __name__ == "__main__":
     unittest.main()

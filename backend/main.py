@@ -196,7 +196,7 @@ async def lifespan(app: FastAPI):
         except Exception as te:
             app_logger.warning(f"Failed to auto-start Cloudflare tunnel: {te}")
 
-        # Pre-probe fastest IPv6/IPv4 EdgeTTS route so Sonia neural voice connects on first spoken phrase
+        # Pre-probe fastest IPv6/IPv4 EdgeTTS route so ADA neural voice connects on first spoken phrase
         asyncio.create_task(_probe_edgetts_families())
 
         # Pre-warm local RVC specialist voices (LEON & WESKER) asynchronously on live server boot
@@ -208,6 +208,9 @@ async def lifespan(app: FastAPI):
             or os.getenv("ADA_PRELOAD_RVC", "1").strip().lower() in ("0", "false", "no")
         )
         if not _is_test_runner:
+            from backend.voice.providers import refresh_edgetts_voice_roster
+
+            app.state.voice_roster_task = asyncio.create_task(refresh_edgetts_voice_roster())
             async def _prewarm_rvc_voices():
                 try:
                     from backend.voice.rvc_engine import rvc_voice_engine
@@ -1146,20 +1149,60 @@ async def _synthesize_winsdk_wav(clean_text: str, prefer_male: bool = False) -> 
         return b""
 
 
+def _build_edgetts_communicate(clean_text: str, target_voice: str, connector: Any, receive_timeout: int):
+    """Builds EdgeTTS Communicate with unified Sonia-compatibility pitch/rate calibration."""
+    import edge_tts
+    from backend.voice.providers import resolve_ada_tts_profile
+
+    eff_voice, eff_rate, eff_pitch, _ = resolve_ada_tts_profile(target_voice)
+    return edge_tts.Communicate(
+        clean_text,
+        eff_voice,
+        rate=eff_rate,
+        pitch=eff_pitch,
+        connector=connector,
+        connect_timeout=6,
+        receive_timeout=receive_timeout,
+    )
+
+
+def _resolve_tts_target_spec(
+    raw_voice: Optional[str] = None,
+    raw_agent: Optional[str] = None,
+) -> Tuple[Optional[str], bool, str, str, str]:
+    """Resolves (norm_agent, use_rvc, base_tts_voice, cache_scope, voice_header)."""
+    from backend.voice.providers import resolve_ada_tts_profile
+    from backend.voice.rvc_engine import rvc_voice_engine
+
+    norm_agent = rvc_voice_engine.normalize_agent_id(raw_agent or raw_voice)
+    use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
+    base_voice = (
+        rvc_voice_engine.get_base_tts_voice(norm_agent)
+        if norm_agent
+        else (raw_voice or os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural")
+    )
+    if use_rvc and norm_agent:
+        return norm_agent, True, base_voice, f"rvc:{norm_agent}", f"rvc-{norm_agent}"
+    if norm_agent:
+        return norm_agent, False, base_voice, base_voice, base_voice
+
+    eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile(base_voice)
+    cache_scope = f"{eff_voice}:{eff_rate}:{eff_pitch}"
+    voice_header = f"{eff_voice} (sonia-compat)" if is_compat else eff_voice
+    return None, False, base_voice, cache_scope, voice_header
+
+
 async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, timeout_s: float = 14.0) -> Optional[bytes]:
     """Runs one EdgeTTS synthesis attempt over a specific IP address family (IPv6 or IPv4)."""
     global _EDGE_TTS_FAMILY
     import aiohttp
-    import edge_tts
 
     conn = aiohttp.TCPConnector(family=fam, ttl_dns_cache=300)
     try:
-        communicate = edge_tts.Communicate(
+        communicate = _build_edgetts_communicate(
             clean_text,
             target_voice,
-            rate="+12%",
             connector=conn,
-            connect_timeout=6,
             receive_timeout=max(12, int(timeout_s)),
         )
         audio_chunks: List[bytes] = []
@@ -1186,7 +1229,14 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
 
 
 async def _synthesize_edgetts_single(clean_text: str, target_voice: str) -> Optional[bytes]:
-    """Fetches EdgeTTS audio reliably across Wi-Fi & 5G hotspots for one bounded text chunk."""
+    """Fetches neural TTS audio cleanly (Azure Speech if keyed, else hedged EdgeTTS)."""
+    from backend.voice.providers import resolve_ada_tts_profile, synthesize_azure_speech
+
+    _, eff_rate, _, _ = resolve_ada_tts_profile(target_voice)
+    azure_mp3 = await synthesize_azure_speech(clean_text, target_voice, rate=eff_rate)
+    if azure_mp3:
+        return azure_mp3
+
     families = await _probe_edgetts_families()
     dyn_timeout = max(20.0, min(32.0, 12.0 + len(clean_text) / 22.0))
     primary = asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=dyn_timeout))
@@ -1240,10 +1290,8 @@ async def _synthesize_tts_bytes(
     """Synthesizes EdgeTTS neural audio and optionally applies local RVC character voice conversion."""
     from backend.voice.rvc_engine import rvc_voice_engine
 
-    norm_agent = rvc_voice_engine.normalize_agent_id(rvc_agent)
-    use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
-    resolved_voice = rvc_voice_engine.get_base_tts_voice(norm_agent) if norm_agent else target_voice
-    cache_key = (clean_text, f"rvc:{norm_agent}" if use_rvc else resolved_voice)
+    norm_agent, use_rvc, resolved_voice, cache_scope, _ = _resolve_tts_target_spec(target_voice, rvc_agent)
+    cache_key = (clean_text, cache_scope)
     if cache_key in _TTS_CACHE:
         _TTS_CACHE.move_to_end(cache_key)
         return _TTS_CACHE[cache_key]
@@ -1277,19 +1325,11 @@ def _ensure_tts_task(
     voice: Optional[str] = None,
     agent: Optional[str] = None,
 ) -> Optional[asyncio.Task]:
-    from backend.voice.rvc_engine import rvc_voice_engine
-
     clean_text = _clean_tts_text(text)
     if not clean_text:
         return None
-    norm_agent = rvc_voice_engine.normalize_agent_id(agent or voice)
-    use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
-    target_voice = (
-        rvc_voice_engine.get_base_tts_voice(norm_agent)
-        if norm_agent
-        else (voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural"))
-    )
-    cache_key = (clean_text, f"rvc:{norm_agent}" if use_rvc else target_voice)
+    norm_agent, _, target_voice, cache_scope, _ = _resolve_tts_target_spec(voice, agent)
+    cache_key = (clean_text, cache_scope)
     if cache_key in _TTS_CACHE:
         _TTS_CACHE.move_to_end(cache_key)
         return None
@@ -1356,15 +1396,8 @@ async def api_tts(
     if not content_text:
         return Response(status_code=400, content="Missing text")
 
-    rvc_agent = rvc_voice_engine.normalize_agent_id(agent or voice)
-    use_rvc = bool(rvc_agent and rvc_voice_engine.is_available(rvc_agent))
-    target_voice = (
-        rvc_voice_engine.get_base_tts_voice(rvc_agent)
-        if rvc_agent
-        else (voice or os.getenv("ADA_VOICE", "en-GB-SoniaNeural"))
-    )
-    voice_header = f"rvc-{rvc_agent}" if use_rvc else target_voice
-    cache_key = (content_text, f"rvc:{rvc_agent}" if use_rvc else target_voice)
+    rvc_agent, use_rvc, target_voice, cache_scope, voice_header = _resolve_tts_target_spec(voice, agent)
+    cache_key = (content_text, cache_scope)
 
     wake_service = getattr(request.app.state, "wake_service", None)
     if wake_service:
@@ -1436,10 +1469,29 @@ async def api_tts(
         except Exception as rvc_api_err:
             app_logger.warning(f"[API TTS] RVC path fallback for '{rvc_agent}': {rvc_api_err}")
 
-    # 2. Direct uncached request: fast stream on primary IP family (7.5s), then hedged EdgeTTS retry before ever falling back
+    # 2. Direct uncached request: check optional Azure Speech key, else stream EdgeTTS cleanly
+    if not rvc_agent:
+        from backend.voice.providers import resolve_ada_tts_profile, synthesize_azure_speech
+
+        _, eff_rate, _, _ = resolve_ada_tts_profile(target_voice)
+        azure_mp3 = await synthesize_azure_speech(content_text, target_voice, rate=eff_rate)
+        if azure_mp3:
+            azure_hdr = f"{target_voice} (azure)"
+            _cache_tts_payload(cache_key, (azure_mp3, "audio/mpeg"))
+            _schedule_unmute()
+            return Response(
+                content=azure_mp3,
+                media_type="audio/mpeg",
+                headers={
+                    "Content-Length": str(len(azure_mp3)),
+                    "Accept-Ranges": "bytes",
+                    "Cache-Control": "public, max-age=3600",
+                    "X-ADA-Voice": azure_hdr,
+                },
+            )
+
     global _EDGE_TTS_FAMILY
     import aiohttp
-    import edge_tts
 
     families = await _probe_edgetts_families()
     primary_fam = families[0]
@@ -1452,12 +1504,10 @@ async def api_tts(
     remaining_tasks = [asyncio.create_task(_synthesize_edgetts_single(ch, target_voice)) for ch in remaining_chunks]
 
     try:
-        communicate = edge_tts.Communicate(
+        communicate = _build_edgetts_communicate(
             stream_text,
             target_voice,
-            rate="+12%",
             connector=conn,
-            connect_timeout=6,
             receive_timeout=14,
         )
         stream_iter = communicate.stream().__aiter__()
@@ -1499,14 +1549,14 @@ async def api_tts(
                         pass
                     if not getattr(active_conn, "closed", True):
                         await active_conn.close()
-                    if buf and all_ok:
+                    if buf and all_ok and not use_rvc:
                         _cache_tts_payload(cache_key, (b"".join(buf), "audio/mpeg"))
 
             _schedule_unmute()
             return StreamingResponse(
                 _mp3_stream(),
                 media_type="audio/mpeg",
-                headers={"X-ADA-Voice": target_voice},
+                headers={"X-ADA-Voice": voice_header},
             )
     except Exception as e:
         for t in remaining_tasks:
@@ -1527,7 +1577,8 @@ async def api_tts(
 
     mp3_bytes = await _synthesize_edgetts_hedged(content_text, target_voice)
     if mp3_bytes:
-        _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
+        if not use_rvc:
+            _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
         _schedule_unmute()
         return Response(
             content=mp3_bytes,
@@ -1536,7 +1587,7 @@ async def api_tts(
                 "Content-Length": str(len(mp3_bytes)),
                 "Accept-Ranges": "bytes",
                 "Cache-Control": "public, max-age=3600",
-                "X-ADA-Voice": target_voice,
+                "X-ADA-Voice": voice_header,
             },
         )
 
@@ -1560,10 +1611,22 @@ async def api_tts(
 @app.get("/api/agents/voices")
 async def get_agent_voices():
     """Return installed voice engine status for ADA, LEON, and WESKER."""
+    from backend.voice.providers import resolve_ada_tts_profile
     from backend.voice.rvc_engine import rvc_voice_engine
 
     status = rvc_voice_engine.get_status()
     ada_voice = os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural"
+    eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile(ada_voice)
+    azure_keyed = bool(
+        (os.getenv("AZURE_SPEECH_KEY") or os.getenv("SPEECH_KEY") or "").strip()
+        and (os.getenv("AZURE_SPEECH_REGION") or os.getenv("SPEECH_REGION") or "").strip()
+    )
+    if azure_keyed:
+        engine_desc = f"Azure Speech Neural ({ada_voice})"
+    elif is_compat:
+        engine_desc = f"EdgeTTS Neural ({eff_voice}, Sonia-tuned {eff_pitch}, rate={eff_rate})"
+    else:
+        engine_desc = f"EdgeTTS Neural ({eff_voice}, rate={eff_rate})"
     status["voices"]["ada"] = {
         "agent_id": "ada",
         "display_name": "ADA (Executive British Sonia)",
@@ -1572,8 +1635,10 @@ async def get_agent_voices():
         "model_file": None,
         "index_file": None,
         "base_tts_voice": ada_voice,
-        "pitch_shift": 0,
-        "engine": f"EdgeTTS Neural ({ada_voice})",
+        "effective_tts_voice": ada_voice if azure_keyed else eff_voice,
+        "pitch_shift": eff_pitch if is_compat and not azure_keyed else 0,
+        "sonia_compat_active": bool(is_compat and not azure_keyed),
+        "engine": engine_desc,
     }
     return status
 
