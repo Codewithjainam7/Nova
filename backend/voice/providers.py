@@ -50,6 +50,30 @@ async def refresh_edgetts_voice_roster(timeout: float = 3.0) -> Optional[Set[str
     return _EDGE_ACTIVE_VOICES
 
 
+def _compat_fallback_voice() -> str:
+    return (os.getenv("ADA_EDGE_FALLBACK_VOICE") or "en-GB-HollieNeural").strip()
+
+
+def _sonia_compat_enabled() -> bool:
+    return os.getenv("ADA_SONIA_COMPAT", "1").strip().lower() not in ("0", "false", "no")
+
+
+def is_sonia_clone_active(target_voice: Optional[str] = None) -> bool:
+    """True when EdgeTTS falls back from retired Sonia and local OpenVoice V2 cloner restores Sonia timbre."""
+    raw_voice = (target_voice or os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural").strip()
+    if raw_voice.lower() not in _RETIRED_EDGE_SONIA_VOICES or not _sonia_compat_enabled():
+        return False
+    native_live = _EDGE_ACTIVE_VOICES is not None and raw_voice.lower() in _EDGE_ACTIVE_VOICES
+    if native_live:
+        return False
+    try:
+        from backend.voice.sonia_cloner import sonia_voice_cloner
+
+        return sonia_voice_cloner.is_available()
+    except Exception:
+        return False
+
+
 def resolve_ada_tts_profile(
     target_voice: Optional[str] = None,
     rate: Optional[str] = None,
@@ -58,7 +82,8 @@ def resolve_ada_tts_profile(
     """Resolves (effective_voice, rate, pitch, is_compat_fallback) for EdgeTTS requests.
 
     Keeps specialist RVC base voices untouched, uses native Sonia automatically if Microsoft
-    exposes it on Edge ReadAloud, and compensates Edge's silent Sonia->Hollie swap otherwise.
+    exposes it on Edge ReadAloud, and pairs unwarped Hollie base speech with local OpenVoice
+    Sonia timbre cloning (or pitch compensation when local weights are absent).
     """
     raw_voice = (target_voice or os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural").strip()
     eff_rate = (rate or os.getenv("ADA_TTS_RATE") or "+12%").strip()
@@ -66,10 +91,12 @@ def resolve_ada_tts_profile(
         return raw_voice, eff_rate, pitch.strip(), False
 
     if raw_voice.lower() in _RETIRED_EDGE_SONIA_VOICES:
-        compat_enabled = os.getenv("ADA_SONIA_COMPAT", "1").strip().lower() not in ("0", "false", "no")
         native_live = _EDGE_ACTIVE_VOICES is not None and raw_voice.lower() in _EDGE_ACTIVE_VOICES
-        if compat_enabled and not native_live:
-            fallback_voice = (os.getenv("ADA_EDGE_FALLBACK_VOICE") or "en-GB-HollieNeural").strip()
+        if _sonia_compat_enabled() and not native_live:
+            fallback_voice = _compat_fallback_voice()
+            if is_sonia_clone_active(raw_voice):
+                clone_base_pitch = (os.getenv("ADA_SONIA_CLONE_BASE_PITCH") or "+0Hz").strip()
+                return fallback_voice, eff_rate, clone_base_pitch, True
             compat_pitch = (os.getenv("ADA_SONIA_COMPAT_PITCH") or "-12Hz").strip()
             return fallback_voice, eff_rate, compat_pitch, True
 
@@ -249,6 +276,15 @@ class SpeechSynthesizer:
                             return converted
                     except Exception as rvc_err:
                         app_logger.warning(f"[SpeechSynthesizer] RVC conversion fallback for '{norm_agent}': {rvc_err}")
+                elif not norm_agent and is_sonia_clone_active(target_voice):
+                    try:
+                        from backend.voice.sonia_cloner import sonia_voice_cloner
+
+                        cloned = await asyncio.to_thread(sonia_voice_cloner.convert_mp3, raw_mp3)
+                        if cloned:
+                            return cloned
+                    except Exception as clone_err:
+                        app_logger.warning(f"[SpeechSynthesizer] Sonia clone fallback: {clone_err}")
                 return raw_mp3
         except Exception as ee:
             app_logger.warning(f"[SpeechSynthesizer] EdgeTTS notice: {ee}")
@@ -274,9 +310,22 @@ class SpeechSynthesizer:
 
     async def synthesize_stream(self, text: str):
         clean_text = text.replace("*", "").replace("#", "").replace("`", "").strip()
+        if not clean_text:
+            return
+        azure_keyed = bool(
+            (os.getenv("AZURE_SPEECH_KEY") or os.getenv("SPEECH_KEY") or "").strip()
+            and (os.getenv("AZURE_SPEECH_REGION") or os.getenv("SPEECH_REGION") or "").strip()
+        )
+        if azure_keyed or is_sonia_clone_active(self.voice):
+            full_audio = await self.synthesize(clean_text)
+            if full_audio:
+                yield full_audio
+            return
         try:
             import edge_tts
-            communicate = edge_tts.Communicate(clean_text, self.voice)
+
+            eff_voice, eff_rate, eff_pitch, _ = resolve_ada_tts_profile(self.voice)
+            communicate = edge_tts.Communicate(clean_text, eff_voice, rate=eff_rate, pitch=eff_pitch)
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
                     yield chunk["data"]

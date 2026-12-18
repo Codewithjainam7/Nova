@@ -523,58 +523,110 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
     def test_ada_sonia_compat_roster_resolution_and_pitch_tuning(self):
         import asyncio
         from unittest.mock import patch
+        import backend.main as main_mod
         from backend.voice.providers import (
             SpeechSynthesizer,
             resolve_ada_tts_profile,
             set_cached_edgetts_roster,
         )
+        from backend.voice.sonia_cloner import sonia_voice_cloner
 
-        # 1. When en-GB-SoniaNeural is absent from active Microsoft Edge roster,
-        #    ADA resolves cleanly to Sonia-calibrated HollieNeural (-12Hz, +12%)
         set_cached_edgetts_roster({"en-gb-hollieneural", "en-gb-oliverneural"})
         try:
-            eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
-            self.assertEqual(eff_voice, "en-GB-HollieNeural")
-            self.assertEqual(eff_rate, "+12%")
-            self.assertEqual(eff_pitch, "-12Hz")
-            self.assertTrue(is_compat)
+            # 1. When OpenVoice Sonia Cloner is available and Sonia is absent from Edge roster,
+            #    ADA keeps Edge Hollie unwarped (+0Hz, +12%) and applies local Sonia timbre cloning.
+            with patch.object(sonia_voice_cloner, "is_available", return_value=True):
+                eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
+                self.assertEqual(eff_voice, "en-GB-HollieNeural")
+                self.assertEqual(eff_rate, "+12%")
+                self.assertEqual(eff_pitch, "+0Hz")
+                self.assertTrue(is_compat)
 
-            # Specialist base voice remains untouched
-            sp_voice, _, sp_pitch, sp_compat = resolve_ada_tts_profile("en-GB-RyanNeural")
-            self.assertEqual(sp_voice, "en-GB-RyanNeural")
-            self.assertEqual(sp_pitch, "+0Hz")
-            self.assertFalse(sp_compat)
+                # Specialist base voice remains untouched
+                sp_voice, _, sp_pitch, sp_compat = resolve_ada_tts_profile("en-GB-RyanNeural")
+                self.assertEqual(sp_voice, "en-GB-RyanNeural")
+                self.assertEqual(sp_pitch, "+0Hz")
+                self.assertFalse(sp_compat)
 
-            # SpeechSynthesizer applies Sonia-compat args for ADA
-            synth = SpeechSynthesizer()
+                synth = SpeechSynthesizer()
 
-            async def _check_ada_synth():
-                with patch("edge_tts.Communicate") as mock_comm:
-                    class _FakeAdaComm:
-                        async def stream(self):
-                            yield {"type": "audio", "data": b"FAKE_ADA_MP3"}
+                async def _check_clone_synth():
+                    with (
+                        patch("edge_tts.Communicate") as mock_comm,
+                        patch.object(sonia_voice_cloner, "convert_mp3", return_value=b"CLONED_SONIA_MP3") as mock_conv,
+                    ):
+                        class _FakeAdaComm:
+                            async def stream(self):
+                                yield {"type": "audio", "data": b"RAW_HOLLIE_MP3"}
 
-                    mock_comm.return_value = _FakeAdaComm()
-                    audio = await synth.synthesize("Good afternoon, Boss.")
-                    self.assertEqual(audio, b"FAKE_ADA_MP3")
-                    mock_comm.assert_called_once_with(
-                        "Good afternoon, Boss.",
-                        "en-GB-HollieNeural",
-                        rate="+12%",
-                        pitch="-12Hz",
-                    )
+                        mock_comm.return_value = _FakeAdaComm()
+                        audio = await synth.synthesize("Good afternoon, Boss.")
+                        self.assertEqual(audio, b"CLONED_SONIA_MP3")
+                        mock_comm.assert_called_once_with(
+                            "Good afternoon, Boss.",
+                            "en-GB-HollieNeural",
+                            rate="+12%",
+                            pitch="+0Hz",
+                        )
+                        mock_conv.assert_called_once_with(b"RAW_HOLLIE_MP3")
 
-            asyncio.run(_check_ada_synth())
+                asyncio.run(_check_clone_synth())
 
-            # /api/agents/voices reflects Sonia compatibility metadata cleanly
-            v_resp = self.client.get("/api/agents/voices", headers=self.headers)
-            self.assertEqual(v_resp.status_code, 200)
-            ada_info = v_resp.json()["voices"]["ada"]
-            self.assertEqual(ada_info["base_tts_voice"], "en-GB-SoniaNeural")
-            self.assertEqual(ada_info["effective_tts_voice"], "en-GB-HollieNeural")
-            self.assertTrue(ada_info["sonia_compat_active"])
+                # /api/tts routes ADA through EdgeTTS -> Sonia timbre cloner and stamps X-ADA-Voice header
+                async def _fake_edge_single(txt, tv):
+                    return b"FAKE_HOLLIE_API_MP3"
 
-            # 2. If Microsoft restores native en-GB-SoniaNeural, revert to native automatically
+                main_mod._TTS_CACHE.clear()
+                with (
+                    patch.object(main_mod, "_synthesize_edgetts_single", side_effect=_fake_edge_single),
+                    patch.object(sonia_voice_cloner, "convert_mp3", return_value=b"API_CLONED_SONIA_MP3") as mock_api_conv,
+                ):
+                    tts_resp = self.client.get("/api/tts", params={"text": "Welcome back, Boss."}, headers=self.headers)
+                    self.assertEqual(tts_resp.status_code, 200)
+                    self.assertEqual(tts_resp.content, b"API_CLONED_SONIA_MP3")
+                    self.assertEqual(tts_resp.headers.get("X-ADA-Voice"), "en-GB-HollieNeural (sonia-clone)")
+                    mock_api_conv.assert_called_once_with(b"FAKE_HOLLIE_API_MP3")
+
+                # Azure Speech F0/S0 bypasses local cloning (uses native Microsoft Sonia directly)
+                async def _fake_azure(txt, tv, rate="+12%", timeout_s=10.0):
+                    return b"NATIVE_AZURE_SONIA_MP3"
+
+                main_mod._TTS_CACHE.clear()
+                with (
+                    patch.dict(os.environ, {"AZURE_SPEECH_KEY": "test-key", "AZURE_SPEECH_REGION": "eastus"}),
+                    patch("backend.voice.providers.synthesize_azure_speech", side_effect=_fake_azure),
+                    patch.object(sonia_voice_cloner, "convert_mp3") as mock_no_conv,
+                ):
+                    az_resp = self.client.get("/api/tts", params={"text": "Azure native check."}, headers=self.headers)
+                    self.assertEqual(az_resp.status_code, 200)
+                    self.assertEqual(az_resp.content, b"NATIVE_AZURE_SONIA_MP3")
+                    self.assertIn("azure", (az_resp.headers.get("X-ADA-Voice") or "").lower())
+                    mock_no_conv.assert_not_called()
+
+                # /api/agents/voices reflects Sonia cloner metadata cleanly
+                v_resp = self.client.get("/api/agents/voices", headers=self.headers)
+                self.assertEqual(v_resp.status_code, 200)
+                ada_info = v_resp.json()["voices"]["ada"]
+                self.assertEqual(ada_info["base_tts_voice"], "en-GB-SoniaNeural")
+                self.assertEqual(ada_info["effective_tts_voice"], "en-GB-HollieNeural")
+                self.assertTrue(ada_info["sonia_compat_active"])
+                self.assertTrue(ada_info["sonia_clone_active"])
+
+            # 2. Without local OpenVoice ONNX files, fall back cleanly to pitch compensation (-12Hz)
+            with patch.object(sonia_voice_cloner, "is_available", return_value=False):
+                fb_voice, fb_rate, fb_pitch, fb_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
+                self.assertEqual(fb_voice, "en-GB-HollieNeural")
+                self.assertEqual(fb_rate, "+12%")
+                self.assertEqual(fb_pitch, "-12Hz")
+                self.assertTrue(fb_compat)
+
+                v_fb = self.client.get("/api/agents/voices", headers=self.headers)
+                self.assertEqual(v_fb.status_code, 200)
+                ada_fb = v_fb.json()["voices"]["ada"]
+                self.assertFalse(ada_fb["sonia_clone_active"])
+                self.assertEqual(ada_fb["pitch_shift"], "-12Hz")
+
+            # 3. If Microsoft restores native en-GB-SoniaNeural, revert to native automatically
             set_cached_edgetts_roster({"en-gb-sonianeural", "en-gb-hollieneural"})
             nat_voice, nat_rate, nat_pitch, nat_compat = resolve_ada_tts_profile("en-GB-SoniaNeural")
             self.assertEqual(nat_voice, "en-GB-SoniaNeural")
@@ -582,7 +634,34 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
             self.assertEqual(nat_pitch, "+0Hz")
             self.assertFalse(nat_compat)
         finally:
+            main_mod._TTS_CACHE.clear()
             set_cached_edgetts_roster(None)
+
+    def test_real_openvoice_sonia_cloner_preload_and_conversion(self):
+        import numpy as np
+        from backend.voice.rvc_engine import decode_audio_bytes, encode_mp3_bytes
+        from backend.voice.sonia_cloner import sonia_voice_cloner
+
+        if not sonia_voice_cloner.is_available():
+            self.skipTest("OpenVoice V2 ONNX weights not present on disk")
+
+        pre = sonia_voice_cloner.preload()
+        self.assertTrue(pre.get("available"))
+        self.assertTrue(pre.get("loaded"))
+        status = sonia_voice_cloner.get_status()
+        self.assertGreaterEqual(status["reference_count"], 5)
+
+        # Convert a real harmonic 1.2s test wave encoded as MP3 -> must return clean non-empty MP3
+        t = np.linspace(0.0, 1.2, int(22050 * 1.2), dtype=np.float32)
+        synth_wave = (0.18 * np.sin(2 * np.pi * 230.0 * t) + 0.08 * np.sin(2 * np.pi * 460.0 * t)).astype(np.float32)
+        in_mp3 = encode_mp3_bytes(synth_wave, sample_rate=22050)
+        out_mp3 = sonia_voice_cloner.convert_mp3(in_mp3)
+        self.assertIsNotNone(out_mp3)
+        self.assertGreater(len(out_mp3), 1000)
+
+        decoded = decode_audio_bytes(out_mp3, target_rate=22050)
+        self.assertGreater(decoded.size, 15000)
+        self.assertFalse(bool(np.isnan(decoded).any()))
 
 
 if __name__ == "__main__":

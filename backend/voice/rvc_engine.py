@@ -75,11 +75,11 @@ VOICE_SPECS: Dict[str, RVCVoiceSpec] = {
 }
 
 
-def decode_audio_bytes_16k(audio_bytes: bytes) -> np.ndarray:
-    """Decode arbitrary audio bytes (MP3/WAV) into normalized 16 kHz mono float32 PCM."""
+def decode_audio_bytes(audio_bytes: bytes, target_rate: int = 16000) -> np.ndarray:
+    """Decode arbitrary audio bytes (MP3/WAV) into normalized mono float32 PCM at `target_rate`."""
     import av
 
-    resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=target_rate)
     chunks: List[np.ndarray] = []
 
     with av.open(io.BytesIO(audio_bytes)) as container:
@@ -119,6 +119,11 @@ def decode_audio_bytes_16k(audio_bytes: bytes) -> np.ndarray:
     if peak > 0.99:
         audio = (audio / peak) * 0.95
     return audio
+
+
+def decode_audio_bytes_16k(audio_bytes: bytes) -> np.ndarray:
+    """Decode arbitrary audio bytes (MP3/WAV) into normalized 16 kHz mono float32 PCM."""
+    return decode_audio_bytes(audio_bytes, target_rate=16000)
 
 
 def encode_mp3_bytes(audio_float32: np.ndarray, sample_rate: int, bit_rate: int = 128000) -> bytes:

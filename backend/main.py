@@ -214,13 +214,16 @@ async def lifespan(app: FastAPI):
             async def _prewarm_rvc_voices():
                 try:
                     from backend.voice.rvc_engine import rvc_voice_engine
-                    app_logger.info("[RVC] Pre-warming local RVC voice models (LEON & WESKER) in background...")
-                    results = await asyncio.to_thread(rvc_voice_engine.preload)
-                    app_logger.info(f"[RVC] Background pre-warm complete: {results}")
+                    from backend.voice.sonia_cloner import sonia_voice_cloner
+
+                    app_logger.info("[Voice] Pre-warming local voice engines (ADA Sonia + LEON/WESKER RVC) in background...")
+                    sonia_res = await asyncio.to_thread(sonia_voice_cloner.preload)
+                    rvc_res = await asyncio.to_thread(rvc_voice_engine.preload)
+                    app_logger.info(f"[Voice] Background pre-warm complete: sonia={sonia_res}, rvc={rvc_res}")
                 except asyncio.CancelledError:
                     pass
                 except Exception as rvc_err:
-                    app_logger.warning(f"[RVC] Background pre-warm skipped: {rvc_err}")
+                    app_logger.warning(f"[Voice] Background pre-warm skipped: {rvc_err}")
 
             app.state.rvc_preload_task = asyncio.create_task(_prewarm_rvc_voices())
     else:
@@ -260,9 +263,10 @@ async def lifespan(app: FastAPI):
     except Exception:
         pass
     try:
-        preload_task = getattr(app.state, "rvc_preload_task", None)
-        if preload_task and not preload_task.done():
-            preload_task.cancel()
+        for attr in ("rvc_preload_task", "voice_roster_task"):
+            bg_task = getattr(app.state, attr, None)
+            if bg_task and not bg_task.done():
+                bg_task.cancel()
     except Exception:
         pass
     await kernel.shutdown()
@@ -1171,8 +1175,9 @@ def _resolve_tts_target_spec(
     raw_agent: Optional[str] = None,
 ) -> Tuple[Optional[str], bool, str, str, str]:
     """Resolves (norm_agent, use_rvc, base_tts_voice, cache_scope, voice_header)."""
-    from backend.voice.providers import resolve_ada_tts_profile
+    from backend.voice.providers import is_sonia_clone_active, resolve_ada_tts_profile
     from backend.voice.rvc_engine import rvc_voice_engine
+    from backend.voice.sonia_cloner import sonia_voice_cloner
 
     norm_agent = rvc_voice_engine.normalize_agent_id(raw_agent or raw_voice)
     use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
@@ -1187,6 +1192,11 @@ def _resolve_tts_target_spec(
         return norm_agent, False, base_voice, base_voice, base_voice
 
     eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile(base_voice)
+    if is_compat and is_sonia_clone_active(base_voice):
+        cache_scope = f"sonia-clone:{eff_voice}:{eff_rate}:{sonia_voice_cloner.cache_tag}"
+        voice_header = f"{eff_voice} (sonia-clone)"
+        return None, False, base_voice, cache_scope, voice_header
+
     cache_scope = f"{eff_voice}:{eff_rate}:{eff_pitch}"
     voice_header = f"{eff_voice} (sonia-compat)" if is_compat else eff_voice
     return None, False, base_voice, cache_scope, voice_header
@@ -1287,14 +1297,23 @@ async def _synthesize_tts_bytes(
     target_voice: str,
     rvc_agent: Optional[str] = None,
 ) -> Tuple[bytes, str]:
-    """Synthesizes EdgeTTS neural audio and optionally applies local RVC character voice conversion."""
+    """Synthesizes neural TTS audio and applies RVC specialist or local OpenVoice Sonia conversion."""
+    from backend.voice.providers import resolve_ada_tts_profile, synthesize_azure_speech
     from backend.voice.rvc_engine import rvc_voice_engine
+    from backend.voice.sonia_cloner import sonia_voice_cloner
 
-    norm_agent, use_rvc, resolved_voice, cache_scope, _ = _resolve_tts_target_spec(target_voice, rvc_agent)
+    norm_agent, use_rvc, resolved_voice, cache_scope, voice_header = _resolve_tts_target_spec(target_voice, rvc_agent)
+    use_sonia_clone = bool(not norm_agent and "(sonia-clone)" in voice_header)
     cache_key = (clean_text, cache_scope)
     if cache_key in _TTS_CACHE:
         _TTS_CACHE.move_to_end(cache_key)
         return _TTS_CACHE[cache_key]
+
+    if not norm_agent:
+        _, eff_rate, _, _ = resolve_ada_tts_profile(resolved_voice)
+        azure_mp3 = await synthesize_azure_speech(clean_text, resolved_voice, rate=eff_rate)
+        if azure_mp3:
+            return _cache_tts_payload(cache_key, (azure_mp3, "audio/mpeg"))
 
     mp3_bytes = await _synthesize_edgetts_hedged(clean_text, resolved_voice)
     if mp3_bytes:
@@ -1305,6 +1324,13 @@ async def _synthesize_tts_bytes(
                     return _cache_tts_payload(cache_key, (rvc_mp3, "audio/mpeg"))
             except Exception as rvc_err:
                 app_logger.warning(f"[API TTS] RVC conversion fallback for '{norm_agent}': {rvc_err}")
+        elif use_sonia_clone:
+            try:
+                cloned_mp3 = await asyncio.to_thread(sonia_voice_cloner.convert_mp3, mp3_bytes)
+                if cloned_mp3:
+                    return _cache_tts_payload(cache_key, (cloned_mp3, "audio/mpeg"))
+            except Exception as clone_err:
+                app_logger.warning(f"[API TTS] Sonia clone conversion fallback: {clone_err}")
         return _cache_tts_payload(cache_key, (mp3_bytes, "audio/mpeg"))
 
     wav_bytes = await _synthesize_winsdk_wav(clean_text, prefer_male=bool(use_rvc))
@@ -1447,29 +1473,8 @@ async def api_tts(
         except Exception:
             pass
 
-    # 1b. Specialist RVC path ('leon' / 'wesker'): full EdgeTTS -> RVC conversion + cache
-    if use_rvc and rvc_agent:
-        try:
-            task = _ensure_tts_task(content_text, voice=target_voice, agent=rvc_agent)
-            if task is not None:
-                audio_bytes, media_type = await task
-                if audio_bytes:
-                    is_neural = (media_type == "audio/mpeg")
-                    _schedule_unmute()
-                    return Response(
-                        content=audio_bytes,
-                        media_type=media_type,
-                        headers={
-                            "Content-Length": str(len(audio_bytes)),
-                            "Accept-Ranges": "bytes",
-                            "Cache-Control": "public, max-age=3600" if is_neural else "no-store",
-                            "X-ADA-Voice": voice_header if is_neural else "fallback",
-                        },
-                    )
-        except Exception as rvc_api_err:
-            app_logger.warning(f"[API TTS] RVC path fallback for '{rvc_agent}': {rvc_api_err}")
-
-    # 2. Direct uncached request: check optional Azure Speech key, else stream EdgeTTS cleanly
+    # 2. Native Azure Speech (when configured) always wins over local fallback/cloning
+    use_sonia_clone = bool(not rvc_agent and "(sonia-clone)" in voice_header)
     if not rvc_agent:
         from backend.voice.providers import resolve_ada_tts_profile, synthesize_azure_speech
 
@@ -1489,6 +1494,29 @@ async def api_tts(
                     "X-ADA-Voice": azure_hdr,
                 },
             )
+
+    # 3. Specialist RVC ('leon' / 'wesker') OR ADA local Sonia timbre clone:
+    #    Deduplicated via _ensure_tts_task (shares startup _prewarm_tts work), returns 1 clean MP3
+    if (use_rvc and rvc_agent) or use_sonia_clone:
+        try:
+            task = _ensure_tts_task(content_text, voice=target_voice, agent=rvc_agent)
+            if task is not None:
+                audio_bytes, media_type = await task
+                if audio_bytes:
+                    is_neural = (media_type == "audio/mpeg")
+                    _schedule_unmute()
+                    return Response(
+                        content=audio_bytes,
+                        media_type=media_type,
+                        headers={
+                            "Content-Length": str(len(audio_bytes)),
+                            "Accept-Ranges": "bytes",
+                            "Cache-Control": "public, max-age=3600" if is_neural else "no-store",
+                            "X-ADA-Voice": voice_header if is_neural else "fallback",
+                        },
+                    )
+        except Exception as synth_err:
+            app_logger.warning(f"[API TTS] Voice conversion fallback ({'rvc:' + rvc_agent if rvc_agent else 'sonia'}): {synth_err}")
 
     global _EDGE_TTS_FAMILY
     import aiohttp
@@ -1611,18 +1639,23 @@ async def api_tts(
 @app.get("/api/agents/voices")
 async def get_agent_voices():
     """Return installed voice engine status for ADA, LEON, and WESKER."""
-    from backend.voice.providers import resolve_ada_tts_profile
+    from backend.voice.providers import is_sonia_clone_active, resolve_ada_tts_profile
     from backend.voice.rvc_engine import rvc_voice_engine
+    from backend.voice.sonia_cloner import sonia_voice_cloner
 
     status = rvc_voice_engine.get_status()
+    sonia_status = sonia_voice_cloner.get_status()
     ada_voice = os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural"
     eff_voice, eff_rate, eff_pitch, is_compat = resolve_ada_tts_profile(ada_voice)
     azure_keyed = bool(
         (os.getenv("AZURE_SPEECH_KEY") or os.getenv("SPEECH_KEY") or "").strip()
         and (os.getenv("AZURE_SPEECH_REGION") or os.getenv("SPEECH_REGION") or "").strip()
     )
+    sonia_clone_active = bool(not azure_keyed and is_compat and is_sonia_clone_active(ada_voice))
     if azure_keyed:
         engine_desc = f"Azure Speech Neural ({ada_voice})"
+    elif sonia_clone_active:
+        engine_desc = f"OpenVoice V2 Sonia Timbre Clone ({eff_voice} -> {ada_voice}, rate={eff_rate}, tau={sonia_status['tau']})"
     elif is_compat:
         engine_desc = f"EdgeTTS Neural ({eff_voice}, Sonia-tuned {eff_pitch}, rate={eff_rate})"
     else:
@@ -1631,25 +1664,34 @@ async def get_agent_voices():
         "agent_id": "ada",
         "display_name": "ADA (Executive British Sonia)",
         "available": True,
-        "loaded": True,
-        "model_file": None,
+        "loaded": bool(sonia_status["loaded"]) if sonia_clone_active else True,
+        "model_file": sonia_status["converter_file"] if sonia_clone_active else None,
         "index_file": None,
         "base_tts_voice": ada_voice,
         "effective_tts_voice": ada_voice if azure_keyed else eff_voice,
-        "pitch_shift": eff_pitch if is_compat and not azure_keyed else 0,
+        "pitch_shift": 0 if (azure_keyed or sonia_clone_active) else eff_pitch,
         "sonia_compat_active": bool(is_compat and not azure_keyed),
+        "sonia_clone_active": sonia_clone_active,
+        "sonia_clone_loaded": bool(sonia_status["loaded"]),
         "engine": engine_desc,
     }
+    status["sonia_cloner"] = sonia_status
     return status
 
 
 @app.post("/api/agents/voices/preload")
 async def preload_agent_voices(agent: Optional[str] = None):
-    """Warm RVC v2 models in RAM for lower first-play latency."""
+    """Warm local voice models (ADA Sonia cloner + LEON/WESKER RVC v2) in RAM."""
     from backend.voice.rvc_engine import rvc_voice_engine
+    from backend.voice.sonia_cloner import sonia_voice_cloner
 
-    loaded = await asyncio.to_thread(rvc_voice_engine.preload, agent)
-    return {"ok": True, "loaded": loaded, "status": rvc_voice_engine.get_status()}
+    norm = (agent or "").strip().lower()
+    loaded: Dict[str, Any] = {}
+    if not norm or norm in ("ada", "sonia"):
+        loaded["ada"] = await asyncio.to_thread(sonia_voice_cloner.preload)
+    if not norm or norm in ("leon", "wesker", "rvc-leon", "rvc-wesker"):
+        loaded["rvc"] = await asyncio.to_thread(rvc_voice_engine.preload, None if not norm or norm in ("ada", "sonia") else agent)
+    return {"ok": True, "loaded": loaded, "status": rvc_voice_engine.get_status(), "sonia_cloner": sonia_voice_cloner.get_status()}
 
 import io
 
