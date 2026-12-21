@@ -624,8 +624,58 @@ class SkydivePracticalRunner:
                     return label, p
         return ("Brave" if "brave" in b else "Default Browser"), None
 
-    def _open_url_in_browser(self, url: str, browser_name: str = "") -> Tuple[bool, str]:
-        """Open a verified URL in the requested browser (or system default) safely."""
+    def navigate_current_tab(self, url: str, browser_name: str = "") -> Tuple[bool, str]:
+        """Navigate the currently active browser tab in-place via Ctrl+L + clipboard paste + Enter."""
+        from backend.skydive.windows_control import focus_window_by_title
+
+        target_browser = (browser_name or "Brave").strip()
+        ok_f, _ = focus_window_by_title(target_browser)
+        if not ok_f and target_browser.lower() != "brave":
+            ok_f, _ = focus_window_by_title("Brave")
+        if not ok_f:
+            ok_f, _ = focus_window_by_title("Chrome")
+        if not ok_f:
+            return self._open_url_in_browser(url, browser_name=browser_name)
+
+        try:
+            self.input_driver.press_combo("ctrl+l")
+            time.sleep(0.14)
+            pasted = False
+            old_clip = None
+            try:
+                import pyperclip
+
+                try:
+                    old_clip = pyperclip.paste()
+                except Exception:
+                    old_clip = None
+                pyperclip.copy(url)
+                time.sleep(0.06)
+                self.input_driver.press_combo("ctrl+v")
+                pasted = True
+                time.sleep(0.1)
+                self.input_driver.press_combo("enter")
+                time.sleep(0.15)
+                if isinstance(old_clip, str) and old_clip != url:
+                    try:
+                        pyperclip.copy(old_clip)
+                    except Exception:
+                        pass
+            except Exception:
+                pasted = False
+            if not pasted:
+                self.input_driver.type_text(url)
+                time.sleep(0.08)
+                self.input_driver.press_combo("enter")
+            return True, f"Opened {url} in this tab."
+        except Exception as exc:
+            return False, f"Failed navigating current tab to {url}: {exc}"
+
+    def _open_url_in_browser(self, url: str, browser_name: str = "", *, in_current_tab: bool = False) -> Tuple[bool, str]:
+        """Open a verified URL in the active tab (if in_current_tab=True) or a new tab in the requested browser."""
+        if in_current_tab:
+            return self.navigate_current_tab(url, browser_name=browser_name)
+
         import webbrowser
 
         label, exe = self._resolve_browser_exe(browser_name)
@@ -670,6 +720,13 @@ class SkydivePracticalRunner:
     def _open_app_verified(self, app_name: str) -> Tuple[bool, str]:
         target = (app_name or "").strip().lower()
         if target in ("brave", "brave browser", "chrome", "google chrome", "edge", "microsoft edge", "browser"):
+            from backend.skydive.windows_control import focus_window_by_title
+
+            # Always focus an existing browser window first instead of spawning a blank duplicate window!
+            ok_focus, focus_msg = focus_window_by_title(target)
+            if ok_focus:
+                return True, focus_msg
+
             label, exe = self._resolve_browser_exe("" if target == "browser" else target)
             if exe:
                 cflags = 0x08000000 if os.name == "nt" else 0

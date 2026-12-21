@@ -1,7 +1,8 @@
 import React, { useState, useCallback, useRef } from 'react';
-import { Mic, MicOff, ArrowUp, Sliders, Zap, FolderSync, MessageSquare, Smartphone, Globe, Sparkles, Camera, AudioLines, Eye, Square, Box, FileText, X } from 'lucide-react';
+import { Mic, MicOff, ArrowUp, Sliders, Zap, FolderSync, MessageSquare, Smartphone, Globe, Sparkles, Camera, AudioLines, Eye, Square, Box, FileText, X, Power, Check } from 'lucide-react';
 import { useWidgetStore } from '../../store/useWidgetStore';
 import { useNovaStore } from '../../store/useNovaStore';
+import { useSkydiveLive } from '../../hooks/useSkydiveLive';
 import clsx from 'clsx';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -27,14 +28,15 @@ export const VoiceController: React.FC<VoiceControllerProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const { customDirectives, setCustomizerOpen, isCustomizerOpen } = useWidgetStore();
   const skydiveStatus = useNovaStore((s) => s.skydiveStatus);
-  const skydiveActive = Boolean(skydiveStatus?.active);
+  const skydive = useSkydiveLive();
+  const skydiveActive = Boolean(skydive.isLiveOn || skydiveStatus?.active);
 
   const handleStopSkydive = useCallback(async () => {
+    await skydive.stopLive();
     try {
       await fetch('http://127.0.0.1:8000/api/skydive/stop', { method: 'POST' });
     } catch {}
-    setSkydiveOpen(false);
-  }, []);
+  }, [skydive]);
 
   const handleSkydivePrefill = useCallback((cmd: string) => {
     setTextInput(cmd);
@@ -92,41 +94,131 @@ export const VoiceController: React.FC<VoiceControllerProps> = ({
                 />
                 <div className="min-w-0">
                   <div className="text-[11px] font-bold uppercase tracking-wider text-amber-200 flex items-center gap-1.5">
-                    <span>Skydive • Dimitrescu</span>
-                    <span className="px-1.5 py-0.5 rounded bg-rose-500/25 border border-rose-400/50 text-[8.5px] font-mono text-rose-200">
-                      FLAGGED
-                    </span>
-                    {skydiveActive && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />}
+                    <span>Skydive Live • Dimitrescu</span>
+                    {skydive.isLiveOn ? (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/50 text-[8.5px] font-mono text-emerald-200 flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        {skydive.isExecuting
+                          ? 'ACTING'
+                          : skydive.isTranscribing
+                          ? 'HEARING'
+                          : skydive.isListeningSpeech
+                          ? 'SPEAKING'
+                          : 'LIVE MIC'}
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-white/10 border border-white/15 text-[8.5px] font-mono text-slate-300">
+                        OFF
+                      </span>
+                    )}
                   </div>
                   <div className="text-[10px] text-slate-300 truncate">
-                    {skydiveActive
-                      ? `${skydiveStatus?.mode || 'active'}${skydiveStatus?.target_app ? ` • ${skydiveStatus.target_app}` : ''}`
-                      : 'Fast desktop control, Brave downloads & Blender 3D • Double-Esc stops anytime'}
+                    {skydive.liveState.target_window
+                      ? `${skydive.liveState.target_window} • ${skydive.liveState.uia_count} live controls (no screenshots)`
+                      : 'Hands-free AI listening + direct live UIA screen control • Double-Esc stops'}
                   </div>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSkydiveOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
-                title="Close Skydive Menu"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => skydive.toggleLive()}
+                  className={clsx(
+                    'flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10.5px] font-bold border cursor-pointer transition-all',
+                    skydive.isLiveOn
+                      ? 'bg-rose-500/25 hover:bg-rose-500/40 border-rose-400/60 text-rose-100'
+                      : 'bg-emerald-500/25 hover:bg-emerald-500/40 border-emerald-400/60 text-emerald-100'
+                  )}
+                >
+                  <Power className="w-3 h-3" />
+                  <span>{skydive.isLiveOn ? 'Turn OFF' : 'Turn ON Live'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSkydiveOpen(false)}
+                  className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                  title="Close Skydive Menu"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
+
+            {skydive.errorMsg && (
+              <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-400/40 text-[10.5px] text-rose-200">
+                {skydive.errorMsg}
+              </div>
+            )}
+
+            {skydive.liveState.pending_confirm && (
+              <div className="mb-2 px-2.5 py-2 rounded-xl bg-amber-500/15 border border-amber-400/45 flex items-center justify-between gap-2">
+                <div className="text-[10.5px] text-amber-100 min-w-0">
+                  <div className="font-semibold">Approval needed</div>
+                  <div className="text-amber-200/85 truncate">{skydive.liveState.pending_confirm.reason}</div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => skydive.approvePending()}
+                    className="px-2 py-1 rounded-lg bg-emerald-500/30 hover:bg-emerald-500/45 border border-emerald-400/60 text-[10px] font-bold text-emerald-100 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Check className="w-3 h-3" /> Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => skydive.cancelPending()}
+                    className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[10px] font-semibold text-white/80 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(skydive.lastHeard || skydive.liveState.steps.length > 0) && (
+              <div className="mb-2 px-2.5 py-1.5 rounded-xl bg-black/45 border border-white/10 max-h-[84px] overflow-y-auto cyber-scrollbar space-y-0.5 text-[10px] font-mono">
+                {skydive.lastHeard && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-cyan-300 truncate">You: &quot;{skydive.lastHeard}&quot;</span>
+                    {skydive.lastSttEngine && (
+                      <span className="text-[8.5px] px-1.5 py-0 rounded bg-white/10 text-slate-300 shrink-0">
+                        {skydive.lastSttEngine}
+                      </span>
+                    )}
+                  </div>
+                )}
+                {skydive.liveState.steps.slice(-4).map((st, idx) => (
+                  <div
+                    key={`${st.ts}-${idx}`}
+                    className={clsx(
+                      'truncate',
+                      st.kind === 'error' || st.kind === 'blocked'
+                        ? 'text-rose-300'
+                        : st.kind === 'done'
+                        ? 'text-emerald-300'
+                        : st.kind === 'confirm'
+                        ? 'text-amber-300'
+                        : 'text-slate-300'
+                    )}
+                  >
+                    • [{st.kind}] {st.detail}
+                  </div>
+                ))}
+              </div>
+            )}
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
               <button
                 type="button"
-                onClick={() => handleSend('skydive observe')}
+                onClick={() => skydive.executeInstruction('observe screen')}
                 className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-medium text-white cursor-pointer transition-all"
               >
                 <Eye className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-                <span className="truncate">Observe Screen</span>
+                <span className="truncate">Observe Live</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleSend('skydive: open brave')}
+                onClick={() => skydive.executeInstruction('open brave')}
                 className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-medium text-white cursor-pointer transition-all"
               >
                 <Globe className="w-3.5 h-3.5 text-orange-300 shrink-0" />
@@ -134,7 +226,7 @@ export const VoiceController: React.FC<VoiceControllerProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => handleSend('skydive: open notepad and write "Hello from Skydive"')}
+                onClick={() => skydive.executeInstruction('open notepad and write "Hello from Skydive Live"')}
                 className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white/[0.05] hover:bg-amber-500/20 border border-white/10 hover:border-amber-400/50 text-[11px] font-medium text-white cursor-pointer transition-all"
               >
                 <FileText className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
@@ -162,7 +254,7 @@ export const VoiceController: React.FC<VoiceControllerProps> = ({
                 className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-400/45 text-[11px] font-semibold text-rose-200 cursor-pointer transition-all"
               >
                 <Square className="w-3 h-3 fill-current text-rose-300 shrink-0" />
-                <span className="truncate">Stop Skydive</span>
+                <span className="truncate">Stop (Esc×2)</span>
               </button>
             </div>
           </motion.div>

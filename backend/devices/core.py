@@ -24,6 +24,10 @@ class DeviceManager:
     _adb_verified: bool = False
     _armed_usb_timestamps: Dict[str, float] = {}
     _arming_usb_serials: set = set()
+    _last_connect_attempt: Dict[str, float] = {}
+    _connect_backoff_s: Dict[str, float] = {}
+    _last_discover_ts: float = 0.0
+    _discover_backoff_s: float = 0.0
 
     def __init__(self):
         self.connected_devices = []
@@ -99,6 +103,22 @@ class DeviceManager:
         except Exception:
             return False
 
+    def _record_connect_result(self, ip_port: str, ok: bool) -> None:
+        now = time.monotonic()
+        DeviceManager._last_connect_attempt[ip_port] = now
+        if ok:
+            DeviceManager._connect_backoff_s[ip_port] = 0.0
+            DeviceManager._discover_backoff_s = 0.0
+        else:
+            prev = DeviceManager._connect_backoff_s.get(ip_port, 0.0)
+            DeviceManager._connect_backoff_s[ip_port] = min(120.0, 15.0 if prev < 15.0 else prev * 2.0)
+
+    def _can_retry_connect(self, ip_port: str) -> bool:
+        wait_s = DeviceManager._connect_backoff_s.get(ip_port, 0.0)
+        if wait_s <= 0.0:
+            return True
+        return (time.monotonic() - DeviceManager._last_connect_attempt.get(ip_port, 0.0)) >= wait_s
+
     def connect(self, ip_port: str) -> bool:
         """Connect to an Android device over Wi-Fi."""
         try:
@@ -107,6 +127,7 @@ class DeviceManager:
             out_lower = (result.stdout or "").lower()
             if ("connected to" in out_lower or "already connected" in out_lower) and "unable to" not in out_lower and "failed" not in out_lower:
                 app_logger.info(f"Successfully connected to {ip_port}")
+                self._record_connect_result(ip_port, True)
                 if ":" in ip_port:
                     host, _, new_port = ip_port.rpartition(":")
                     # Prune older dead random Wireless Debugging ports on the same host (keep fixed 5555)
@@ -122,9 +143,11 @@ class DeviceManager:
                 self._save_devices()
                 return True
             else:
+                self._record_connect_result(ip_port, False)
                 app_logger.error(f"Failed to connect to {ip_port}: {result.stdout}")
                 return False
         except Exception as e:
+            self._record_connect_result(ip_port, False)
             app_logger.error(f"ADB connect exception: {e}")
             return False
 
@@ -149,9 +172,16 @@ class DeviceManager:
 
     def discover_and_reconnect(self) -> list:
         """Reconnects to reachable known devices, mDNS Wireless Debugging, or Wi-Fi / Hotspot TCP/IP 5555."""
+        now = time.monotonic()
+        if DeviceManager._discover_backoff_s > 0.0 and (now - DeviceManager._last_discover_ts) < DeviceManager._discover_backoff_s:
+            return []
+        DeviceManager._last_discover_ts = now
+
         # 1. Try reachable known devices first (skipping unreachable stale IPs in <350ms)
         for dev in list(self.connected_devices):
             if ":" in dev:
+                if not self._can_retry_connect(dev):
+                    continue
                 host, _, port_str = dev.rpartition(":")
                 port = int(port_str) if port_str.isdigit() else 5555
                 if not self._probe_tcp_port(host, port):
@@ -236,6 +266,9 @@ class DeviceManager:
                     if active:
                         return active
 
+        # Exponential backoff when no phone is reachable (15s -> 30s -> 60s -> 120s) to stop log spam
+        prev_d = DeviceManager._discover_backoff_s
+        DeviceManager._discover_backoff_s = min(120.0, 15.0 if prev_d < 15.0 else prev_d * 2.0)
         return []
 
     def get_connected_devices(self, auto_discover: bool = True) -> list:
@@ -285,19 +318,26 @@ class DeviceManager:
             else:
                 target = self.connected_devices[0]
 
-        # Ensure it's connected just in case the ADB daemon dropped it, only if it's an IP
-        if ":" in target:
-            self.connect(target)
+        # Only attempt ADB reconnect if target is NOT already active (avoids connect() spam every 15s!)
+        if ":" in target and target not in active_devices:
+            if not self._can_retry_connect(target):
+                return "Device offline (waiting before reconnect retry)."
+            if not self.connect(target):
+                return "Could not reconnect to device."
 
         try:
             result = subprocess.run(
                 [self.adb_path, "-s", target, "shell", "dumpsys", "battery"],
-                capture_output=True, text=True
+                capture_output=True, text=True, timeout=5
             )
             for line in result.stdout.split('\n'):
                 if "level:" in line:
                     level = line.split(":")[1].strip()
                     return f"{level}%"
+            # If the daemon quietly dropped the wireless device mid-poll, try reconnecting once
+            err_low = ((result.stderr or "") + (result.stdout or "")).lower()
+            if ":" in target and ("not found" in err_low or "offline" in err_low) and self._can_retry_connect(target):
+                self.connect(target)
             return "Could not read battery level."
         except Exception as e:
             app_logger.error(f"Failed to get battery: {e}")

@@ -327,6 +327,58 @@ class DIMITRESCUSpecialist(BaseSpecialistAgent):
                 )
 
             exec_res = self.runner.execute_gui_command(instruction, dry_run=dry_run)
+            if exec_res.get("status") == "needs_planner" and not dry_run:
+                # Try the real-time closed-loop UIA AI planner before declaring honest failure
+                try:
+                    from backend.skydive.live_agent import skydive_live_session
+
+                    live_res = await skydive_live_session.run_instruction(
+                        instruction,
+                        approved=approved,
+                        allow_fast_path=False,
+                    )
+                    if live_res.get("status") == "awaiting_approval":
+                        reason_ap = str(live_res.get("summary") or "Confirmation required.")
+                        staged = self.approval_manager.stage_system_approval(
+                            mission_id=task.mission_id,
+                            task_id=task.task_id,
+                            capability_id="sys.elevated_config",
+                            permission_level=PermissionLevel.LEVEL_3_ELEVATED,
+                            exact_action=instruction,
+                            expected_impact=reason_ap,
+                            readonly_precheck="Skydive Live AI flagged a sensitive UI step.",
+                            agent_id="dimitrescu",
+                        )
+                        return self.build_result(
+                            mission_id=task.mission_id,
+                            task_id=task.task_id,
+                            status=MissionStatus.AWAITING_APPROVAL,
+                            summary=reason_ap,
+                            findings=[{"confirmation_id": staged["confirmation_id"], "live": live_res}],
+                            passed=False,
+                            evidence=[reason_ap, f"Approval staged: {staged['confirmation_id']}"],
+                            approval_required=True,
+                            next_action="Approve via ADA ('yes proceed') before continuing.",
+                            permission_level=PermissionLevel.LEVEL_3_ELEVATED,
+                        )
+                    if live_res.get("ok"):
+                        msg_ok = str(live_res.get("summary") or "Skydive Live completed the action.")
+                        self._audit(task, intent, instruction, "AUTO", "completed", True, msg_ok)
+                        return self.build_result(
+                            mission_id=task.mission_id,
+                            task_id=task.task_id,
+                            status=MissionStatus.COMPLETED,
+                            summary=msg_ok,
+                            findings=[live_res],
+                            actions_performed=list(live_res.get("actions") or [f"skydive_live('{instruction[:60]}')"]),
+                            passed=True,
+                            evidence=list(live_res.get("actions") or [msg_ok]),
+                            permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+                        )
+                    exec_res["reason"] = str(live_res.get("summary") or exec_res.get("reason") or "")
+                except Exception as live_exc:
+                    exec_res["reason"] = f"{exec_res.get('reason', '')} (live planner error: {live_exc})"
+
             if exec_res.get("status") == "needs_planner":
                 # Honest failure: observe screen for context, NEVER pretend an unexecuted GUI task succeeded!
                 obs = self.runner.observe_screen()

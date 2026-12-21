@@ -1,4 +1,5 @@
 import asyncio
+import re
 import socket
 import time
 import json
@@ -1751,51 +1752,21 @@ import io
 
 @app.post("/api/voice/transcribe")
 async def voice_transcribe(request: Request):
+    from backend.voice.stt_router import stt_router
+
     audio_bytes = await request.body()
     if not audio_bytes:
-        return {"transcript": ""}
+        return {"transcript": "", "provider": "none", "model": "none"}
 
-    app_logger.info(f"Received audio blob: {len(audio_bytes)} bytes for transcription")
-
-    # 1. Primary: Groq Whisper-large-v3-turbo (Ultra-fast ~150ms transcription)
-    groq_api_key = os.getenv("GROQ_API_KEY", "")
-    if groq_api_key:
-        try:
-            from groq import Groq
-            client = Groq(api_key=groq_api_key)
-            transcription = client.audio.transcriptions.create(
-                file=("audio.webm", audio_bytes),
-                model="whisper-large-v3-turbo",
-                response_format="json",
-                language="en"
-            )
-            text = transcription.text.strip()
-            app_logger.info(f"Groq Whisper transcription result: {text}")
-            return {"transcript": text}
-        except Exception as e:
-            app_logger.error(f"Groq Whisper transcription error: {e}. Trying Gemini fallback...")
-
-    # 2. Fallback: Google Gemini Audio understanding
-    gemini_api_key = os.getenv("GEMINI_API_KEY", "")
-    if gemini_api_key:
-        try:
-            from google import genai
-            from google.genai import types
-            g_client = genai.Client(api_key=gemini_api_key)
-            response = g_client.models.generate_content(
-                model=os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.5-flash"),
-                contents=[
-                    types.Part.from_bytes(data=audio_bytes, mime_type="audio/webm"),
-                    "Transcribe the user's spoken words verbatim into English text. Output only the transcription, nothing else."
-                ]
-            )
-            text = response.text.strip()
-            app_logger.info(f"Gemini Audio transcription result: {text}")
-            return {"transcript": text}
-        except Exception as ge:
-            app_logger.error(f"Gemini transcription error: {ge}")
-
-    return {"transcript": ""}
+    hint_mime = request.headers.get("content-type", "")
+    app_logger.info(f"Received audio blob: {len(audio_bytes)} bytes ({hint_mime or 'auto'}) for transcription")
+    result = await asyncio.to_thread(
+        stt_router.transcribe,
+        audio_bytes,
+        hint_mime=hint_mime,
+        prefer_accuracy=True,
+    )
+    return result
 
 class ConnectionManager:
     def __init__(self):

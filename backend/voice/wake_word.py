@@ -148,29 +148,24 @@ class WakeWordService:
 
         wav_bytes = audio_data.get_wav_data(convert_rate=16000, convert_width=2)
 
-        # 1. Groq Whisper Turbo (~150ms, world-class precision)
+        # 1. Shared cooldown-aware STT router (avoids hammering 429'd Whisper models)
         if self.groq_api_key:
             try:
-                from groq import Groq
-                client = Groq(api_key=self.groq_api_key)
-                stt_lang = (os.getenv("ADA_STT_LANGUAGE") or "").strip() or None
-                whisper_kwargs = {
-                    "file": ("audio.wav", wav_bytes),
-                    "model": "whisper-large-v3-turbo",
-                    "response_format": "json",
-                    "prompt": None,  # Never pass sentences in prompt to prevent Whisper echo hallucinations
-                }
-                if stt_lang:
-                    whisper_kwargs["language"] = stt_lang
-                res = client.audio.transcriptions.create(**whisper_kwargs)
-                text = (res.text or "").strip()
-                # Filter out known Whisper silence hallucinations
+                from backend.voice.stt_router import stt_router
+
+                res = stt_router.transcribe(
+                    wav_bytes,
+                    hint_mime="audio/wav",
+                    prefer_accuracy=False,
+                    skip_google_fallback=True,
+                )
+                text = (res.get("transcript") or "").strip()
                 if text.lower().rstrip(".!?,") in HALLUCINATION_BLACK_LIST or len(text) < 3:
                     return ""
                 if text:
                     return text
             except Exception as e:
-                app_logger.warning(f"[WakeWord] Groq Whisper error: {e}. Falling back to Google Speech.")
+                app_logger.debug(f"[WakeWord] STTRouter notice: {e}")
 
         # 2. Fallback: Free Google Speech Recognizer (en-IN handles English + Hinglish well)
         try:
@@ -197,6 +192,15 @@ class WakeWordService:
             return
 
         while not self._stop_event.is_set():
+            # Yield microphone & Groq Whisper quota to Skydive Live when active
+            try:
+                from backend.skydive.live_agent import skydive_live_session
+
+                if skydive_live_session.active:
+                    time.sleep(0.25)
+                    continue
+            except Exception:
+                pass
             try:
                 with self.microphone as source:
                     audio = self.recognizer.listen(

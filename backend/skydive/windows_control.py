@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import os
+import re
 import threading
 import time
 from ctypes import wintypes
@@ -131,8 +133,340 @@ class UIAElement:
         }
 
 
-def collect_uia_elements(max_elements: int = 40, max_depth: int = 5) -> Dict[str, Any]:
-    """Walk the foreground Windows UIA tree, masking password fields (never reads password values)."""
+_INTERACTIVE_ROLES = frozenset(
+    {
+        "Button",
+        "Hyperlink",
+        "Edit",
+        "TabItem",
+        "MenuItem",
+        "ListItem",
+        "CheckBox",
+        "RadioButton",
+        "ComboBox",
+        "SplitButton",
+        "TreeItem",
+        "Slider",
+        "Document",
+    }
+)
+
+
+_PROCESS_ALIASES: Dict[str, str] = {
+    "brave": "brave.exe",
+    "brave browser": "brave.exe",
+    "chrome": "chrome.exe",
+    "google chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "microsoft edge": "msedge.exe",
+    "notepad": "notepad.exe",
+    "calc": "calculatorapp.exe",
+    "calculator": "calculatorapp.exe",
+    "vscode": "code.exe",
+    "vs code": "code.exe",
+    "visual studio code": "code.exe",
+    "code": "code.exe",
+    "explorer": "explorer.exe",
+    "file explorer": "explorer.exe",
+    "terminal": "windowsterminal.exe",
+    "windows terminal": "windowsterminal.exe",
+    "powershell": "powershell.exe",
+    "blender": "blender.exe",
+    "spotify": "spotify.exe",
+    "discord": "discord.exe",
+    "telegram": "telegram.exe",
+    "whatsapp": "whatsapp.exe",
+}
+
+_BROWSER_PROCESSES = frozenset({"brave.exe", "chrome.exe", "msedge.exe"})
+
+_FRIENDLY_PROCESS_NAMES: Dict[str, str] = {
+    "brave.exe": "Brave",
+    "chrome.exe": "Chrome",
+    "msedge.exe": "Edge",
+    "notepad.exe": "Notepad",
+    "calculatorapp.exe": "Calculator",
+    "code.exe": "VS Code",
+    "explorer.exe": "Explorer",
+    "windowsterminal.exe": "Terminal",
+    "powershell.exe": "PowerShell",
+    "blender.exe": "Blender",
+    "spotify.exe": "Spotify",
+    "discord.exe": "Discord",
+    "telegram.exe": "Telegram",
+    "whatsapp.exe": "WhatsApp",
+    "electron.exe": "ADA",
+}
+
+
+def _get_hwnd_process_name(hwnd: int) -> str:
+    """Resolve lowercase executable name (e.g. 'brave.exe') for a Win32 hwnd with zero extra deps."""
+    if not hwnd or os.name != "nt":
+        return ""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(int(hwnd), ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return ""
+        try:
+            buf_len = wintypes.DWORD(512)
+            buf = ctypes.create_unicode_buffer(buf_len.value)
+            if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(buf_len)):
+                return os.path.basename(buf.value).lower()
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        pass
+    return ""
+
+
+def _friendly_app_label(proc_name: str) -> str:
+    p = (proc_name or "").lower().strip()
+    if not p:
+        return ""
+    if p in _FRIENDLY_PROCESS_NAMES:
+        return _FRIENDLY_PROCESS_NAMES[p]
+    return os.path.splitext(p)[0].replace("_", " ").title()
+
+
+def _match_window_record(wins: List[Dict[str, Any]], query: str) -> Optional[Dict[str, Any]]:
+    """Find best matching window by process alias (handles Brave dropping '- Brave'!), app label, then title."""
+    q = re.sub(r"\s+", " ", (query or "").strip().lower())
+    if not q:
+        return None
+    # Strip trailing generic nouns so "brave window" / "brave browser" / "brave tab" all resolve to brave
+    q_core = re.sub(r"\s+(?:window|tab|app|browser)$", "", q).strip() or q
+    is_ada_query = any(k in q_core for k in ("ada", "nova", "electron"))
+
+    if q_core == "browser":
+        hit = next((w for w in wins if (w.get("process") or "").lower() in _BROWSER_PROCESSES), None)
+        if hit:
+            return hit
+
+    alias_exe = _PROCESS_ALIASES.get(q) or _PROCESS_ALIASES.get(q_core)
+    if alias_exe:
+        hit = next((w for w in wins if (w.get("process") or "").lower() == alias_exe), None)
+        if hit:
+            return hit
+
+    # Match friendly app label or raw process name (e.g. "brave" -> Brave)
+    hit = next(
+        (
+            w
+            for w in wins
+            if (is_ada_query or (w.get("process") or "").lower() != "electron.exe")
+            and (
+                q_core == (w.get("app") or "").lower()
+                or q_core == os.path.splitext((w.get("process") or "").lower())[0]
+            )
+        ),
+        None,
+    )
+    if hit:
+        return hit
+
+    # Title substring match (avoid letting ADA's own overlay steal focus for non-ADA queries)
+    hit = next(
+        (
+            w
+            for w in wins
+            if (is_ada_query or (w.get("process") or "").lower() != "electron.exe")
+            and (q in (w.get("title") or "").lower() or q_core in (w.get("title") or "").lower())
+        ),
+        None,
+    )
+    if hit:
+        return hit
+    return next((w for w in wins if q in (w.get("title") or "").lower()), None)
+
+
+def list_visible_windows(limit: int = 12) -> List[Dict[str, Any]]:
+    """List visible top-level application windows with hwnd, process name, friendly app label, and title."""
+    try:
+        import uiautomation as auto
+    except Exception:
+        return []
+    wins: List[Dict[str, Any]] = []
+    try:
+        with auto.UIAutomationInitializerInThread():
+            for w in (auto.GetRootControl().GetChildren() or [])[:40]:
+                try:
+                    title = str(getattr(w, "Name", "") or "").strip()
+                    if not title or title == "Program Manager":
+                        continue
+                    rect = getattr(w, "BoundingRectangle", None)
+                    if not rect or (rect.right - rect.left) < 120 or (rect.bottom - rect.top) < 80:
+                        continue
+                    hwnd = int(getattr(w, "NativeWindowHandle", 0) or 0)
+                    proc = _get_hwnd_process_name(hwnd)
+                    wins.append(
+                        {
+                            "title": title[:80],
+                            "hwnd": hwnd,
+                            "class_name": str(getattr(w, "ClassName", "") or ""),
+                            "process": proc,
+                            "app": _friendly_app_label(proc),
+                        }
+                    )
+                    if len(wins) >= limit:
+                        break
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    return wins
+
+
+def focus_window_by_title(query: str) -> Tuple[bool, str]:
+    """Bring a visible top-level window matching `query` (by process alias or title) to the foreground."""
+    q = (query or "").strip().lower()
+    if not q or os.name != "nt":
+        return False, "No window query provided."
+    wins = list_visible_windows(limit=25)
+    hit = _match_window_record(wins, q)
+    if not hit or not hit.get("hwnd"):
+        return False, f"No open window matched '{query}'."
+    app_tag = f" [{hit['app']}]" if hit.get("app") else ""
+    try:
+        hwnd = int(hit["hwnd"])
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        else:
+            user32.ShowWindow(hwnd, 5)  # SW_SHOW
+        # Attach input threads cleanly (never synthesize Alt — avoids triggering Task Switching!)
+        fg_hwnd = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+        tgt_tid = user32.GetWindowThreadProcessId(hwnd, None)
+        attached_fg = False
+        attached_tgt = False
+        try:
+            if fg_tid and fg_tid != cur_tid:
+                attached_fg = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+            if tgt_tid and tgt_tid != cur_tid and tgt_tid != fg_tid:
+                attached_tgt = bool(user32.AttachThreadInput(cur_tid, tgt_tid, True))
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached_tgt:
+                user32.AttachThreadInput(cur_tid, tgt_tid, False)
+            if attached_fg:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+        time.sleep(0.28)
+        now_fg = int(user32.GetForegroundWindow() or 0)
+        if now_fg == hwnd:
+            return True, f"Focused window '{hit['title']}'{app_tag}."
+        return True, f"Brought window '{hit['title']}'{app_tag} forward."
+    except Exception as exc:
+        return False, f"Could not focus '{hit['title']}'{app_tag}: {exc}"
+
+
+def _pick_uia_top_window(top_controls: List[Any], window_query: str) -> Any:
+    """Resolve a UIA top-level control matching window_query by process alias, app label, or title."""
+    tq = (window_query or "").strip().lower()
+    if not tq or not top_controls:
+        return None
+    recs: List[Dict[str, Any]] = []
+    by_idx: List[Any] = []
+    for w in top_controls[:40]:
+        try:
+            wn = str(getattr(w, "Name", "") or "").strip()
+            if not wn:
+                continue
+            hwnd = int(getattr(w, "NativeWindowHandle", 0) or 0)
+            proc = _get_hwnd_process_name(hwnd)
+            recs.append({"title": wn, "hwnd": hwnd, "process": proc, "app": _friendly_app_label(proc), "_idx": len(by_idx)})
+            by_idx.append(w)
+        except Exception:
+            continue
+    hit = _match_window_record(recs, tq)
+    return by_idx[hit["_idx"]] if hit is not None else None
+
+
+def find_control_by_name(
+    window_query: str,
+    target_names: Tuple[str, ...],
+    roles: Tuple[str, ...] = ("Button", "Hyperlink", "MenuItem", "TabItem"),
+    max_nodes: int = 2500,
+    max_depth: int = 26,
+    exact: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """Deeply locate a specific visible control inside a matching window without child-slice truncation."""
+    try:
+        import uiautomation as auto
+    except Exception:
+        return None
+    wanted = {n.strip().lower() for n in target_names if n.strip()}
+    wanted_roles = {r.strip().lower() for r in roles if r.strip()}
+    if not wanted:
+        return None
+    try:
+        with auto.UIAutomationInitializerInThread():
+            top = auto.GetRootControl().GetChildren() or []
+            root = _pick_uia_top_window(top, window_query)
+            if root is None:
+                root = auto.GetForegroundControl()
+            if root is None:
+                return None
+            q: List[Tuple[Any, int]] = [(root, 0)]
+            seen = 0
+            sw = int(ctypes.windll.user32.GetSystemMetrics(78)) or 3840
+            sh = int(ctypes.windll.user32.GetSystemMetrics(79)) or 2160
+            sx = int(ctypes.windll.user32.GetSystemMetrics(76))
+            sy = int(ctypes.windll.user32.GetSystemMetrics(77))
+            matches: List[Dict[str, Any]] = []
+            while q and seen < max_nodes:
+                c, d = q.pop(0)
+                seen += 1
+                try:
+                    ct = str(getattr(c, "ControlTypeName", "") or "").replace("Control", "")
+                    nm = str(getattr(c, "Name", "") or "").strip()
+                    r = getattr(c, "BoundingRectangle", None)
+                    if r and nm and ct.lower() in wanted_roles:
+                        w = int(r.right - r.left)
+                        h = int(r.bottom - r.top)
+                        cx = (int(r.left) + int(r.right)) // 2
+                        cy = (int(r.top) + int(r.bottom)) // 2
+                        on_screen = w > 4 and h > 4 and sx <= cx <= sx + sw and sy <= cy <= sy + sh
+                        low_nm = nm.lower()
+                        hit = (low_nm in wanted) if exact else any(wn in low_nm for wn in wanted)
+                        if on_screen and hit:
+                            matches.append(
+                                {
+                                    "role": ct,
+                                    "name": nm,
+                                    "rect": [int(r.left), int(r.top), int(r.right), int(r.bottom)],
+                                    "center": [cx, cy],
+                                }
+                            )
+                    if d < max_depth:
+                        for ch in (c.GetChildren() or []):
+                            q.append((ch, d + 1))
+                except Exception:
+                    continue
+            # Prefer bottom-most match (so modal confirm button wins over top toolbar button on 2-step dialogs!)
+            if matches:
+                return sorted(matches, key=lambda m: (m["center"][1], m["center"][0]), reverse=True)[0]
+    except Exception:
+        pass
+    return None
+
+
+def collect_uia_elements(
+    max_elements: int = 65,
+    max_depth: int = 16,
+    max_nodes: int = 850,
+    target_window_query: str = "",
+) -> Dict[str, Any]:
+    """Walk Windows UIA tree deeply (works on Brave/Chrome/Electron/WinUI), masking password fields."""
     try:
         import uiautomation as auto
     except Exception as exc:
@@ -143,63 +477,138 @@ def collect_uia_elements(max_elements: int = 40, max_depth: int = 5) -> Dict[str
     class_name = ""
     try:
         with auto.UIAutomationInitializerInThread():
-            root = auto.GetForegroundControl()
+            root = None
+            if target_window_query:
+                root = _pick_uia_top_window(auto.GetRootControl().GetChildren() or [], target_window_query)
+            if root is None:
+                root = auto.GetForegroundControl()
             if not root:
                 return {"ok": False, "error": "No active foreground window", "window_title": "", "elements": []}
             window_title = str(getattr(root, "Name", "") or "")
             class_name = str(getattr(root, "ClassName", "") or "")
+            hwnd = int(getattr(root, "NativeWindowHandle", 0) or 0)
+            proc_name = _get_hwnd_process_name(hwnd)
 
-            queue: List[Tuple[Any, int]] = [(root, 0)]
+            # Wake Chromium accessibility cleanly if initial window looks empty
+            try:
+                if hwnd and "chrome_widgetwin" in class_name.lower():
+                    ctypes.windll.user32.SendMessageTimeoutW(hwnd, 0x003D, 0, -4, 0x0002, 250, None)
+            except Exception:
+                pass
+
+            # On Chromium browsers (Brave/Chrome/Edge), prioritize the active webpage DocumentControl
+            # so bookmarks/toolbar chrome never starve out actual webpage buttons, inputs, and links!
+            doc_root = None
+            is_browser = (proc_name in _BROWSER_PROCESSES) or any(b in window_title.lower() for b in ("brave", "chrome", "edge"))
+            if is_browser:
+                dq: List[Tuple[Any, int]] = [(root, 0)]
+                dseen = 0
+                while dq and dseen < 600:
+                    c, dp = dq.pop(0)
+                    dseen += 1
+                    try:
+                        ct = str(getattr(c, "ControlTypeName", "") or "")
+                        nm = str(getattr(c, "Name", "") or "").strip()
+                        if ct == "DocumentControl" and nm and "brave" not in nm.lower() and nm not in ("New Tab",):
+                            doc_root = c
+                            break
+                        if dp < 14:
+                            for ch in (c.GetChildren() or [])[:50]:
+                                dq.append((ch, dp + 1))
+                    except Exception:
+                        continue
+
+            walk_roots = [doc_root, root] if doc_root is not None else [root]
+            text_count = 0
+            seen_keys = set()
             seen = 0
-            while queue and len(elements) < max_elements and seen < 250:
-                ctrl, depth = queue.pop(0)
-                seen += 1
-                try:
-                    is_pw = bool(getattr(ctrl, "IsPassword", False))
-                    ctrl_type = str(getattr(ctrl, "ControlTypeName", "") or "").replace("Control", "")
-                    raw_name = str(getattr(ctrl, "Name", "") or "").strip()
-                    auto_id = str(getattr(ctrl, "AutomationId", "") or "").strip()
-                    rect = getattr(ctrl, "BoundingRectangle", None)
-                    w = int(rect.right - rect.left) if rect else 0
-                    h = int(rect.bottom - rect.top) if rect else 0
+            # Keep screen bounds filter so hidden offscreen accessibility nodes (e.g. x=9831) are skipped
+            sw = int(ctypes.windll.user32.GetSystemMetrics(78)) or 3840  # SM_CXVIRTUALSCREEN
+            sh = int(ctypes.windll.user32.GetSystemMetrics(79)) or 2160  # SM_CYVIRTUALSCREEN
+            sx = int(ctypes.windll.user32.GetSystemMetrics(76))
+            sy = int(ctypes.windll.user32.GetSystemMetrics(77))
 
-                    if "password" in (raw_name + " " + auto_id).lower():
-                        is_pw = True
-
-                    if depth > 0 and w > 4 and h > 4 and (raw_name or auto_id or is_pw):
-                        patterns = []
-                        for pat_attr, pat_label in (
-                            ("GetInvokePattern", "Invoke"),
-                            ("GetValuePattern", "Value"),
-                            ("GetTogglePattern", "Toggle"),
-                            ("GetSelectionItemPattern", "SelectionItem"),
-                        ):
-                            try:
-                                if callable(getattr(ctrl, pat_attr, None)):
-                                    patterns.append(pat_label)
-                            except Exception:
-                                pass
-                        ref_num = len(elements) + 1
-                        elements.append(
-                            UIAElement(
-                                ref_id=f"#{ref_num}",
-                                role=ctrl_type or "Element",
-                                name="[REDACTED_PASSWORD]" if is_pw else raw_name[:90],
-                                automation_id=auto_id[:60],
-                                left=int(rect.left),
-                                top=int(rect.top),
-                                right=int(rect.right),
-                                bottom=int(rect.bottom),
-                                is_password=is_pw,
-                                patterns=tuple(patterns),
-                            )
-                        )
-
-                    if depth < max_depth:
-                        for child in (ctrl.GetChildren() or [])[:35]:
-                            queue.append((child, depth + 1))
-                except Exception:
+            for wr_idx, wr in enumerate(walk_roots):
+                if wr is None or len(elements) >= max_elements:
                     continue
+                # Reserve almost all budget for the webpage Document; allow ~10 outer browser controls (tabs/url bar)
+                cap = max_elements if (doc_root is None or wr_idx == 1) else max(15, max_elements - 8)
+                queue: List[Tuple[Any, int]] = [(wr, 0)]
+                w_seen = 0
+                w_max_nodes = max_nodes if wr_idx == 0 else 350
+                w_max_depth = max(max_depth, 22) if (doc_root is not None and wr_idx == 0) else max_depth
+                while queue and len(elements) < cap and w_seen < w_max_nodes:
+                    ctrl, depth = queue.pop(0)
+                    w_seen += 1
+                    seen += 1
+                    try:
+                        is_pw = bool(getattr(ctrl, "IsPassword", False))
+                        ctrl_type = str(getattr(ctrl, "ControlTypeName", "") or "").replace("Control", "")
+                        raw_name = str(getattr(ctrl, "Name", "") or "").strip()
+                        auto_id = str(getattr(ctrl, "AutomationId", "") or "").strip()
+                        rect = getattr(ctrl, "BoundingRectangle", None)
+                        w = int(rect.right - rect.left) if rect else 0
+                        h = int(rect.bottom - rect.top) if rect else 0
+                        cx = (int(rect.left) + int(rect.right)) // 2 if rect else -1
+                        cy = (int(rect.top) + int(rect.bottom)) // 2 if rect else -1
+
+                        if "password" in (raw_name + " " + auto_id).lower():
+                            is_pw = True
+
+                        on_screen = (sx <= cx <= sx + sw) and (sy <= cy <= sy + sh)
+                        is_interactive = ctrl_type in _INTERACTIVE_ROLES
+                        is_useful_text = ctrl_type == "Text" and bool(raw_name) and text_count < 14
+                        # On outer browser shell when webpage doc was found, keep only Address bar / TabItems
+                        if doc_root is not None and wr_idx == 1 and ctrl_type not in ("Edit", "TabItem"):
+                            is_useful_text = False
+                            is_interactive = False
+
+                        if (
+                            depth > 0
+                            and w > 6
+                            and h > 6
+                            and on_screen
+                            and (is_interactive or is_useful_text or is_pw)
+                            and (raw_name or auto_id or is_pw)
+                        ):
+                            dedup_key = (ctrl_type, raw_name[:40], int(rect.left) // 8, int(rect.top) // 8)
+                            if dedup_key not in seen_keys:
+                                seen_keys.add(dedup_key)
+                                if is_useful_text:
+                                    text_count += 1
+                                patterns = []
+                                for pat_attr, pat_label in (
+                                    ("GetInvokePattern", "Invoke"),
+                                    ("GetValuePattern", "Value"),
+                                    ("GetTogglePattern", "Toggle"),
+                                    ("GetSelectionItemPattern", "SelectionItem"),
+                                ):
+                                    try:
+                                        if callable(getattr(ctrl, pat_attr, None)):
+                                            patterns.append(pat_label)
+                                    except Exception:
+                                        pass
+                                ref_num = len(elements) + 1
+                                elements.append(
+                                    UIAElement(
+                                        ref_id=f"#{ref_num}",
+                                        role=ctrl_type or "Element",
+                                        name="[REDACTED_PASSWORD]" if is_pw else raw_name[:90],
+                                        automation_id=auto_id[:60],
+                                        left=int(rect.left),
+                                        top=int(rect.top),
+                                        right=int(rect.right),
+                                        bottom=int(rect.bottom),
+                                        is_password=is_pw,
+                                        patterns=tuple(patterns),
+                                    )
+                                )
+
+                        if depth < w_max_depth:
+                            for child in (ctrl.GetChildren() or [])[:55]:
+                                queue.append((child, depth + 1))
+                    except Exception:
+                        continue
     except Exception as exc:
         app_logger.debug(f"[Skydive UIA] Inspection warning: {exc}")
         return {"ok": False, "error": str(exc), "window_title": window_title, "elements": []}
@@ -209,6 +618,7 @@ def collect_uia_elements(max_elements: int = 40, max_depth: int = 5) -> Dict[str
         "window_title": window_title,
         "class_name": class_name,
         "count": len(elements),
+        "nodes_scanned": seen,
         "elements": [el.to_dict() for el in elements],
     }
 

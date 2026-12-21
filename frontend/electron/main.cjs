@@ -210,7 +210,8 @@ function createMainWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      backgroundThrottling: false
     }
   });
 
@@ -273,7 +274,7 @@ function createIslandWindow() {
   const islandWidth = 500;
   const islandHeight = 120;
   const islandX = Math.round((screenWidth - islandWidth) / 2);
-  const islandY = 0;
+  const islandY = 46;
 
   islandWindow = new BrowserWindow({
     width: islandWidth,
@@ -293,7 +294,8 @@ function createIslandWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      backgroundThrottling: false
     }
   });
 
@@ -663,7 +665,8 @@ function createDockWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      backgroundThrottling: false
     }
   });
 

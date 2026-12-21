@@ -500,18 +500,60 @@ async def get_structured_briefing(request: Request):
 @router.get("/api/skydive/status")
 async def get_skydive_status(request: Request):
     _require_auth(request)
+    from backend.skydive.live_agent import skydive_live_session
     from backend.skydive.practical_runner import skydive_runner
 
-    return {"status": "ok", "skydive": skydive_runner.get_status()}
+    return {
+        "status": "ok",
+        "skydive": skydive_runner.get_status(),
+        "live_session": skydive_live_session.get_state(),
+    }
 
 
 @router.post("/api/skydive/stop")
 async def stop_skydive_execution(request: Request):
     _require_auth(request)
+    from backend.skydive.live_agent import skydive_live_session
     from backend.skydive.practical_runner import skydive_runner
 
+    live = skydive_live_session.stop_session("Stopped from HUD / API panic button")
     st = skydive_runner.stop_all("Stopped from HUD / API panic button")
-    return {"status": "STOPPED", "skydive": st}
+    return {"status": "STOPPED", "skydive": st, "live_session": live}
+
+
+@router.post("/api/skydive/session/start")
+async def start_skydive_live_session(request: Request):
+    _require_auth(request)
+    from backend.skydive.live_agent import skydive_live_session
+
+    live = await skydive_live_session.start_session()
+    return {"status": "ok", "live_session": live}
+
+
+@router.post("/api/skydive/session/stop")
+async def stop_skydive_live_session(request: Request):
+    _require_auth(request)
+    from backend.skydive.live_agent import skydive_live_session
+
+    live = skydive_live_session.stop_session("Skydive Live turned off by user.")
+    return {"status": "stopped", "live_session": live}
+
+
+@router.post("/api/skydive/execute")
+async def execute_skydive_live_instruction(request: Request):
+    _require_auth(request)
+    from backend.skydive.live_agent import skydive_live_session
+
+    body = await request.json()
+    instruction = str(body.get("instruction") or body.get("command") or "").strip()
+    approved = bool(body.get("approved", False))
+    max_steps = int(body.get("max_steps") or 8)
+    result = await skydive_live_session.run_instruction(
+        instruction,
+        max_steps=max_steps,
+        approved=approved,
+    )
+    return result
 
 
 @router.post("/api/skydive/observe")

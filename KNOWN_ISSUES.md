@@ -1,10 +1,10 @@
 # Known Issues & Feature Flags
 
-## FLAGGED — Fix Later
-- **Skydive GUI Automation (`DIMITRESCU`)** — *Status: FLAGGED (2026-12-21, fix later per user)*
-  - Reported by user as not working reliably after testing `NOVA-9DCAF8` (`download telegram desktop from brave broswer`) and subsequent retry.
-  - Existing code in `backend/skydive/` and the Dashboard `Skydive` button are preserved for later debugging (marked `FLAGGED` in the UI drawer).
-  - Follow-ups to investigate when unflagging: verify live routing from chat/HUD input into `DIMITRESCU`, confirm Brave launch/focus under Electron foreground lock, and evaluate a real visual planner loop for arbitrary GUI steps.
+## Resolved (2026-12-21)
+- **Skydive Live GUI Automation (`DIMITRESCU`)** — *Status: UPGRADED & LIVE*
+  - Replaced shallow `max_depth=5` UIA reader (saw only `1` node on Brave/Electron) with deep interactive UIA walk (`max_depth=16`, `max_nodes=850`, verified live: **45 clickable controls on Brave in 317ms, zero screenshots**).
+  - Added closed-loop AI UIA planner (`backend/skydive/live_agent.py`), live session endpoints (`/api/skydive/session/start`, `/api/skydive/session/stop`, `/api/skydive/execute`), and hands-free VAD continuous microphone loop (`frontend/src/hooks/useSkydiveLive.ts`) with English/Hindi/Hinglish STT auto-detect and Gemini fallback rotation.
+  - Note: Skydive Live requires your microphone + an active AI provider (Groq/Gemini) for open-ended multi-step instructions; fast actions (`open`, `download ... from brave`, `scroll`, `press`, `observe screen`, `notepad`, `calculator`) run in <1s without LLM.
 
 ## Deferred
 - **Modern Taskbar Dock v2 (`#9`)** — Disabled (`ENABLE_MODERN_DOCK = false`, `ENABLE_TASKBAR_TAB = false`) until user asks to resume it.
