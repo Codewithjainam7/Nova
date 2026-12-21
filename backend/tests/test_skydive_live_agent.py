@@ -406,6 +406,7 @@ class TestSkydiveLiveAgent(unittest.IsolatedAsyncioTestCase):
         session = SkydiveLiveSession(provider_manager=fake_pm)
         with (
             patch("backend.skydive.live_agent.focus_window_by_title", return_value=(False, "No open window")),
+            patch("backend.skydive.live_agent.switch_browser_tab", return_value=(False, "No tab")),
             patch("backend.skydive.live_agent.list_visible_windows", return_value=[]),
             patch("backend.skydive.live_agent.skydive_runner._open_url_in_browser") as open_mock,
         ):

@@ -10,7 +10,7 @@ from backend.providers.schema import GenerationRequest, GenerationResponse, Stre
 
 _DEFAULT_GEMINI_FALLBACKS = [
     "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite",
+    "gemini-3.5-flash",
 ]
 
 
@@ -39,7 +39,7 @@ class GeminiProvider(ProviderInterface):
                 ordered.append(m)
         now = time.time()
         ready = [m for m in ordered if now >= self._model_cooldowns.get(m, 0.0)]
-        return ready or ordered
+        return ready
 
     @staticmethod
     def _is_rotatable_error(err: Exception) -> bool:
@@ -83,7 +83,10 @@ class GeminiProvider(ProviderInterface):
         config = types.GenerateContentConfig(**config_kwargs)
 
         last_err: Exception | None = None
-        for target_model in self._candidate_models(request.model):
+        candidates = self._candidate_models(request.model)
+        if not candidates:
+            raise RuntimeError("All Gemini models are currently on cooldown.")
+        for target_model in candidates:
             try:
                 response = await self.client.aio.models.generate_content(
                     model=target_model,

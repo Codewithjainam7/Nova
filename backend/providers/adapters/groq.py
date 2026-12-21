@@ -42,7 +42,8 @@ class GroqProvider(ProviderInterface):
                 ordered.append(m)
         now = time.time()
         ready = [m for m in ordered if now >= self._model_cooldowns.get(m, 0.0)]
-        return ready or ordered
+        # Never stall retrying all dead/rate-limited models sequentially — fail over in <1ms!
+        return ready
 
     @staticmethod
     def _is_rotatable_error(err: Exception) -> bool:
@@ -60,7 +61,10 @@ class GroqProvider(ProviderInterface):
 
         max_tokens = request.max_tokens or 1500
         last_err: Exception | None = None
-        for model_name in self._candidate_models(request.model):
+        candidates = self._candidate_models(request.model)
+        if not candidates:
+            raise RuntimeError("All Groq models are currently on cooldown.")
+        for model_name in candidates:
             kwargs = {
                 "messages": messages,
                 "model": model_name,
@@ -86,8 +90,15 @@ class GroqProvider(ProviderInterface):
                     usage.completion_tokens = response.usage.completion_tokens
                     usage.total_tokens = response.usage.total_tokens
 
+                content = (response.choices[0].message.content or "").strip()
+                if not content:
+                    last_err = RuntimeError(f"Groq model '{model_name}' returned empty content.")
+                    self._model_cooldowns[model_name] = time.time() + 120
+                    app_logger.warning(f"[GroqProvider] Model '{model_name}' returned empty content; rotating to next model.")
+                    continue
+
                 return GenerationResponse(
-                    content=response.choices[0].message.content or "",
+                    content=content,
                     usage=usage,
                     provider_used=self.provider_type,
                     model_used=model_name,

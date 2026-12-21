@@ -497,6 +497,74 @@ def find_control_by_name(
     return None
 
 
+def switch_browser_tab(query: str, browser_query: str = "Brave") -> Tuple[bool, str]:
+    """Fast (~300ms) zero-LLM switch to an open browser tab matching `query` via UIA TabItemControl."""
+    q_raw = (query or "").strip().lower()
+    if not q_raw or os.name != "nt":
+        return False, "No tab query provided."
+    try:
+        import uiautomation as auto
+    except Exception as exc:
+        return False, f"uiautomation unavailable: {exc}"
+
+    ok_f, _ = focus_window_by_title(browser_query)
+    if not ok_f:
+        for alt in ("Brave", "Chrome", "Edge"):
+            if alt.lower() != browser_query.lower():
+                ok_f, _ = focus_window_by_title(alt)
+                if ok_f:
+                    browser_query = alt
+                    break
+    if not ok_f:
+        return False, "No open browser window found."
+
+    stop_words = {"switch", "to", "the", "my", "tab", "window", "browser", "page", "open", "go", "show", "on", "in", "a", "an", "now", "please"}
+    q_tokens = [tok for tok in re.split(r"[^a-z0-9]+", q_raw) if len(tok) >= 2 and tok not in stop_words]
+    if not q_tokens:
+        return False, f"No tab keywords in '{query}'."
+
+    best: Optional[Tuple[int, str, int, int]] = None
+    try:
+        with auto.UIAutomationInitializerInThread():
+            root = _pick_uia_top_window(auto.GetRootControl().GetChildren() or [], browser_query)
+            if not root:
+                return False, f"Could not inspect {browser_query} tabs."
+            queue: List[Tuple[Any, int]] = [(root, 0)]
+            seen = 0
+            while queue and seen < 520:
+                ctrl, d = queue.pop(0)
+                seen += 1
+                try:
+                    ct = str(getattr(ctrl, "ControlTypeName", "") or "")
+                    if ct == "TabItemControl":
+                        nm = str(getattr(ctrl, "Name", "") or "").strip()
+                        nm_low = nm.lower()
+                        score = sum(2 if re.search(rf"\b{re.escape(tok)}\b", nm_low) else (1 if tok in nm_low else 0) for tok in q_tokens)
+                        rect = getattr(ctrl, "BoundingRectangle", None)
+                        if score > 0 and rect and (rect.right - rect.left) > 10 and (rect.bottom - rect.top) > 10:
+                            cx = (int(rect.left) + int(rect.right)) // 2
+                            cy = (int(rect.top) + int(rect.bottom)) // 2
+                            if best is None or score > best[0]:
+                                best = (score, nm, cx, cy)
+                    elif d < 11 and ct != "DocumentControl":
+                        for ch in (ctrl.GetChildren() or [])[:40]:
+                            queue.append((ch, d + 1))
+                except Exception:
+                    continue
+    except Exception as exc:
+        return False, f"Tab lookup failed: {exc}"
+
+    if not best:
+        return False, f"No open {browser_query} tab matched '{query}'."
+    _, tab_name, cx, cy = best
+    short_name = re.sub(r"\s*-\s*Memory usage.*$", "", tab_name, flags=re.I).strip()[:45]
+    # Click the tab directly via our tagged SendInput driver
+    driver = WindowsInputDriver()
+    driver.click_xy(cx, cy)
+    time.sleep(0.2)
+    return True, f"Switched to '{short_name}' tab."
+
+
 def collect_uia_elements(
     max_elements: int = 65,
     max_depth: int = 16,
@@ -526,10 +594,10 @@ def collect_uia_elements(
             hwnd = int(getattr(root, "NativeWindowHandle", 0) or 0)
             proc_name = _get_hwnd_process_name(hwnd)
 
-            # Wake Chromium accessibility cleanly if initial window looks empty
+            # Wake Chromium accessibility cleanly with short timeout (never stall 250ms per step)
             try:
                 if hwnd and "chrome_widgetwin" in class_name.lower():
-                    ctypes.windll.user32.SendMessageTimeoutW(hwnd, 0x003D, 0, -4, 0x0002, 250, None)
+                    ctypes.windll.user32.SendMessageTimeoutW(hwnd, 0x003D, 0, -4, 0x0002, 60, None)
             except Exception:
                 pass
 

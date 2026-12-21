@@ -31,6 +31,7 @@ from backend.skydive.windows_control import (
     is_foreground_process,
     list_visible_windows,
     skydive_kill_switch,
+    switch_browser_tab,
 )
 
 _SYSTEM_PROMPT = """You are DIMITRESCU, a real-time Windows desktop automation operator (Skydive Live).
@@ -58,7 +59,8 @@ Rules:
    When typing into a form field that already has placeholder/default text (like "Untitled form" or "Untitled Question"), set "replace": true so it selects all and replaces instead of appending.
 5. NEVER click password fields or perform irreversible actions (send message, submit payment, delete files, uninstall, install) without ask_confirm.
 6. On Google Forms, when asked to create a form or multi-question survey, NEVER click Gemini template suggestion ListItem cards ("Build a quiz...", "Collect RSVPs...", "Create a 5-question survey..."). Click "Help me create a form" (if modal isn't open), then click the ComboBox "Describe the form or quiz you want to create", set "replace": true when typing the user's prompt, then click "Create" -> "Create form" (or "Insert").
-7. After clicking a modal/reload button (like "Use here", "Leave", "Got it", "Close", "Create"), emit {"action": "wait", "seconds": 2.0} if the target input box is not yet visible — NEVER fall back to clicking "Address and search bar" when searching inside a webpage like WhatsApp or YouTube.
+   When asked to add/change a banner or header image on Google Forms: click "Customize Theme" if the Theme sidebar isn't open -> click "Choose image" (or "Edit Header Image") -> click a suitable banner image option inside the header modal -> click "Insert".
+7. After clicking a modal/reload button (like "Use here", "Leave", "Got it", "Close", "Create"), emit {"action": "wait", "seconds": 1.5} if the target input box is not yet visible — NEVER fall back to clicking "Address and search bar" when searching inside a webpage like WhatsApp or YouTube.
 8. Output raw JSON ONLY. No markdown fences or extra text."""
 
 
@@ -538,11 +540,11 @@ class SkydiveLiveSession:
                 Message(role=Role.USER, content=user_msg),
             ],
             temperature=0.0,
-            max_tokens=600,
+            max_tokens=400,
             cognitive_domain=CognitiveDomain.REFLEX,
             json_mode=True,
-            timeout=18.0,
-            retry_count=1,
+            timeout=7.5,
+            retry_count=0,
         )
         try:
             resp = await pm.generate(req)
@@ -669,7 +671,7 @@ class SkydiveLiveSession:
             max_tokens=220,
             cognitive_domain=CognitiveDomain.REFLEX,
             json_mode=True,
-            timeout=10.0,
+            timeout=5.0,
             retry_count=0,
         )
         try:
@@ -1114,12 +1116,29 @@ class SkydiveLiveSession:
                 )
             if m_switch and not re.search(r"\b(?:and|then)\b", clean_goal.lower()):
                 target_win = m_switch.group(1).strip()
+                # If user asked for a specific browser tab (e.g. "switch to Google Forms survey form tab"), click TabItem in ~300ms!
+                wants_tab = "tab" in clean_goal.lower() and not any(b == target_win for b in ("brave", "chrome", "edge", "browser"))
+                if wants_tab:
+                    ok_tb, tb_msg = await asyncio.to_thread(switch_browser_tab, target_win, self.last_target_window or "Brave")
+                    if ok_tb:
+                        self.last_target_window = self.last_target_window or "Brave"
+                        self.mode = "listening" if self.active else "idle"
+                        self._push_step("done", tb_msg)
+                        return {
+                            "ok": True,
+                            "status": "completed",
+                            "summary": tb_msg,
+                            "spoken_summary": _to_spoken(tb_msg, "Switched tab."),
+                            "actions": [f"switch_tab:{target_win}"],
+                            "fast_path": True,
+                            **self.get_state(),
+                        }
                 ok_sw, sw_msg = await asyncio.to_thread(focus_window_by_title, target_win)
                 if ok_sw:
                     if not any(k in target_win for k in ("ada", "nova", "electron")):
                         _app_m = re.search(r"'\s*\[([^\]]+)\]", sw_msg)
                         self.last_target_window = _app_m.group(1).strip() if _app_m else target_win.title()
-                    uia = await asyncio.to_thread(collect_uia_elements, 65, 16, 850)
+                    uia = await asyncio.to_thread(collect_uia_elements, 65, 16, 650)
                     self.target_window = str(uia.get("window_title") or target_win)
                     self.last_uia_count = int(uia.get("count") or 0)
                     summary = f"{sw_msg} Now seeing {self.last_uia_count} live controls."
@@ -1131,6 +1150,21 @@ class SkydiveLiveSession:
                         "summary": summary,
                         "spoken_summary": _to_spoken(sw_msg, "Switched."),
                         "actions": [f"focus_window:{target_win}"],
+                        "fast_path": True,
+                        **self.get_state(),
+                    }
+                # Fallback: try matching open browser TabItem even without the word "tab"!
+                ok_tb2, tb2_msg = await asyncio.to_thread(switch_browser_tab, target_win, self.last_target_window or "Brave")
+                if ok_tb2:
+                    self.last_target_window = self.last_target_window or "Brave"
+                    self.mode = "listening" if self.active else "idle"
+                    self._push_step("done", tb2_msg)
+                    return {
+                        "ok": True,
+                        "status": "completed",
+                        "summary": tb2_msg,
+                        "spoken_summary": _to_spoken(tb2_msg, "Switched tab."),
+                        "actions": [f"switch_tab:{target_win}"],
                         "fast_path": True,
                         **self.get_state(),
                     }
@@ -1240,8 +1274,14 @@ class SkydiveLiveSession:
                     app_logger.debug(f"[SkydiveLive] Google Forms Gemini helper skipped: {gem_exc}")
 
             # 0d. Smart LLM Intent Normalizer for clipped/noisy commands before raw GUI loop
-            # NEVER invoke intent normalizer on ambiguous 1-word noise like "BBS" (prevents hallucinated bbs.com!).
-            if allow_fast_path and 1 <= len(clean_goal.split()) <= 14:
+            # Skip 0d completely for clear on-screen GUI tasks so we don't burn an extra LLM round-trip!
+            _is_direct_gui_task = bool(
+                re.search(
+                    r"\b(?:add|click|press|scroll|type|fill|insert|pick|select|choose|change|edit|customize|set|banner|header|theme|color|background|image|button|checkbox|toggle|dropdown|menu)\b",
+                    clean_goal.lower(),
+                )
+            )
+            if allow_fast_path and 1 <= len(clean_goal.split()) <= 14 and not _is_direct_gui_task:
                 if len(clean_goal.split()) == 1:
                     if saved_pending:
                         self.pending_confirm = saved_pending
@@ -1411,6 +1451,8 @@ class SkydiveLiveSession:
             last_action_sig = ""
             stuck_repeats = 0
             last_changed = True
+            cached_uia: Optional[Dict[str, Any]] = None
+            open_wins = await asyncio.to_thread(list_visible_windows, 10)
             for step_idx in range(1, max(1, min(14, max_steps)) + 1):
                 if skydive_kill_switch.stopped:
                     self.mode = "stopped"
@@ -1419,8 +1461,11 @@ class SkydiveLiveSession:
                     return {"ok": False, "status": "stopped", "summary": msg, "actions": executed, **self.get_state()}
 
                 self.mode = "observing"
-                open_wins = await asyncio.to_thread(list_visible_windows, 12)
-                uia = await asyncio.to_thread(collect_uia_elements, 65, 16, 850)
+                if cached_uia is not None:
+                    uia = cached_uia
+                    cached_uia = None
+                else:
+                    uia = await asyncio.to_thread(collect_uia_elements, 65, 16, 650)
                 self.target_window = str(uia.get("window_title") or "Desktop")
                 self.last_uia_count = int(uia.get("count") or 0)
                 sig_before = _state_signature(uia)
@@ -1509,14 +1554,19 @@ class SkydiveLiveSession:
                     self._push_step("blocked", msg)
                     return {"ok": False, "status": "blocked", "summary": msg, "actions": executed, **self.get_state()}
 
-                # Wait longer after modal/reload buttons (e.g. WhatsApp 'Use here' / 'Leave') so the page settles
-                settle_s = 0.35
+                # Wait slightly longer after modal/reload buttons so the dialog/page renders before re-reading UIA
+                settle_s = 0.25
                 if act_name == "click_ref" and outcome == "ok":
                     msg_low = msg.lower()
                     if any(k in msg_low for k in ("'use here'", "'leave'", "'reload'", "'try again'", "'got it'", "'retry'", "'refresh'")):
                         settle_s = 2.0
+                    elif any(k in msg_low for k in ("'choose image'", "'edit header image'", "'customize theme'", "'help me create")):
+                        settle_s = 1.0
                 await asyncio.sleep(settle_s)
-                uia_after = await asyncio.to_thread(collect_uia_elements, 65, 16, 850)
+                uia_after = await asyncio.to_thread(collect_uia_elements, 65, 16, 650)
+                cached_uia = uia_after
+                if act_name in ("focus_window", "open_app", "open_url"):
+                    open_wins = await asyncio.to_thread(list_visible_windows, 10)
                 changed = _state_signature(uia_after) != sig_before
                 last_changed = changed
                 history.append(f"{act_name} -> {outcome}: {msg} (screen_changed={changed})")

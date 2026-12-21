@@ -1,7 +1,7 @@
 import asyncio
 import time
 from typing import AsyncGenerator
-from backend.providers.schema import GenerationRequest, GenerationResponse, StreamingToken, ProviderType
+from backend.providers.schema import CognitiveDomain, GenerationRequest, GenerationResponse, StreamingToken, ProviderType
 from backend.providers.registry import ProviderRegistry
 from backend.providers.factory import ProviderFactory
 from backend.providers.metrics import ProviderMetrics
@@ -129,7 +129,10 @@ class AIProviderManager:
 
         # Ensure model is valid for the chosen provider
         if not request.model or (target_type and provider.provider_type != target_type):
-            request.model = self._default_model_for_provider(provider.provider_type)
+            if provider.provider_type == ProviderType.GEMINI and domain == CognitiveDomain.REFLEX:
+                request.model = "gemini-3.5-flash-lite"
+            else:
+                request.model = self._default_model_for_provider(provider.provider_type)
 
         retries_left = request.retry_count
         attempted_providers = {provider.provider_type}
@@ -143,12 +146,17 @@ class AIProviderManager:
 
                 response = await asyncio.wait_for(provider.generate(request), timeout=request.timeout)
 
+                # Guard against empty completions (e.g. reasoning models exhausting small token caps)
+                if not (getattr(response, "content", None) or "").strip():
+                    raise RuntimeError(f"Provider {provider.provider_type.value} returned empty content.")
+
                 # Record metrics
                 self.metrics.token_tracker.record_usage(provider.provider_type, response.usage)
                 return response
 
             except asyncio.TimeoutError:
-                app_logger.error(f"Provider {provider.provider_type.value} timed out. Triggering immediate failover.")
+                app_logger.error(f"Provider {provider.provider_type.value} timed out. Cooling down 90s and failing over.")
+                self._cooldowns[provider.provider_type] = time.time() + 90
                 retries_left = -1
             except Exception as e:
                 err_msg = str(e)
@@ -194,7 +202,10 @@ class AIProviderManager:
                     app_logger.warning(f"Failing over from {provider.provider_type.value} to {fallback_provider.provider_type.value}")
                     provider = fallback_provider
                     attempted_providers.add(provider.provider_type)
-                    request.model = self._default_model_for_provider(provider.provider_type)
+                    if provider.provider_type == ProviderType.GEMINI and domain == CognitiveDomain.REFLEX:
+                        request.model = "gemini-3.5-flash-lite"
+                    else:
+                        request.model = self._default_model_for_provider(provider.provider_type)
                     retries_left = request.retry_count
                 else:
                     app_logger.critical("All AI providers exhausted.")
