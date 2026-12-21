@@ -283,7 +283,44 @@ def _match_window_record(wins: List[Dict[str, Any]], query: str) -> Optional[Dic
     )
     if hit:
         return hit
+
+    # Last resort: match explicit process alias token inside noisy STT (e.g. "brave dare" -> Brave)
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", q_core) if len(tok) >= 4]
+    for tok in tokens:
+        tok_exe = _PROCESS_ALIASES.get(tok)
+        if tok_exe:
+            hit = next((w for w in wins if (w.get("process") or "").lower() == tok_exe), None)
+            if hit:
+                return hit
+
     return next((w for w in wins if q in (w.get("title") or "").lower()), None)
+
+
+def is_foreground_process(expected_query: str) -> bool:
+    """Verify the actual OS foreground window matches `expected_query` (Freefall TARGET_NOT_IN_FRONT guard)."""
+    q = (expected_query or "").strip().lower()
+    if not q or os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        if not fg_hwnd:
+            return False
+        proc = _get_hwnd_process_name(fg_hwnd)
+        app = _friendly_app_label(proc).lower()
+        q_core = re.sub(r"\s+(?:window|tab|app|browser)$", "", q).strip() or q
+        if q_core == "browser":
+            return proc in _BROWSER_PROCESSES
+        alias_exe = _PROCESS_ALIASES.get(q) or _PROCESS_ALIASES.get(q_core)
+        if alias_exe:
+            return proc == alias_exe
+        if q_core == app or q_core == os.path.splitext(proc)[0]:
+            return True
+        buf = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(fg_hwnd, buf, 512)
+        return q_core in (buf.value or "").lower()
+    except Exception:
+        return False
 
 
 def list_visible_windows(limit: int = 12) -> List[Dict[str, Any]]:

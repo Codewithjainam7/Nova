@@ -22,10 +22,13 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.core.logger import app_logger
 from backend.skydive.instant_and_safety import evaluate_gui_command
 from backend.skydive.practical_runner import skydive_runner
+from urllib.parse import urlparse
+
 from backend.skydive.windows_control import (
     collect_uia_elements,
     find_control_by_name,
     focus_window_by_title,
+    is_foreground_process,
     list_visible_windows,
     skydive_kill_switch,
 )
@@ -156,6 +159,10 @@ def _repair_stt_homophones(text: str) -> str:
     fixes = (
         # "in this type" / "this type" -> "in this tab" (classic Indian-English STT homophone!)
         (r"\b(in\s+this|this|the\s+current|current|same|new)\s+type\b", r"\1 tab"),
+        (r"\bbrave\s+(?:dare|dear|there|bear)\b", "brave"),
+        (r"\bcontrol\s*(?:\+|plus)\s*([a-z0-9])\b", r"ctrl+\1"),
+        (r"\bctrl\s*\+\s*([a-z0-9])\b", r"ctrl+\1"),
+        (r"\bctrl\s+([a-z0-9])\b", r"ctrl+\1"),
         (r"\bgoogle\s+farms?\b", "google forms"),
         (r"\b(?:u\s*tube|you\s*tube)\b", "youtube"),
         (r"\bwhat(?:'s|s)?\s+app\b", "whatsapp"),
@@ -173,26 +180,62 @@ def _repair_stt_homophones(text: str) -> str:
     return t.strip()
 
 
+def _known_hosts() -> set:
+    hosts = set()
+    for _, url in _KNOWN_SITES.values():
+        h = (urlparse(url).hostname or "").lower().lstrip("www.")
+        if h:
+            hosts.add(h)
+    return hosts
+
+
+_KNOWN_HOSTS = _known_hosts()
+
+
+def _is_url_grounded(url: str, goal: str) -> bool:
+    """Freefall-style OpenTarget guard: reject LLM-invented domains like bravedare.com or bbs.com!"""
+    try:
+        parsed = urlparse((url or "").strip())
+        if parsed.scheme.lower() not in ("http", "https"):
+            return False
+        host = (parsed.hostname or "").lower().strip()
+        if not host or "." not in host:
+            return False
+        host_bare = host[4:] if host.startswith("www.") else host
+        if host_bare in _KNOWN_HOSTS:
+            return True
+        # Allow search URLs only on known search engines
+        if host_bare in {"search.brave.com", "www.google.com", "google.com", "www.youtube.com", "youtube.com"}:
+            return True
+        # Otherwise the user MUST have literally spoken/typed that domain!
+        g_low = (goal or "").lower()
+        return host_bare in g_low or host in g_low
+    except Exception:
+        return False
+
+
 _INTENT_NORMALIZER_PROMPT = """You normalize a noisy spoken Windows laptop voice command into EXACTLY ONE JSON intent.
 The user speaks Indian English or Hinglish. The first word ("Open", "Switch", "Search") may be missing from STT clipping.
 
 Output JSON ONLY (no markdown):
-- Open a website: {"intent":"open_url","url":"https://...","label":"Google Forms","browser":"brave","in_current_tab":true|false}
+- Open a KNOWN website or a domain the user explicitly spoke: {"intent":"open_url","url":"https://...","label":"Google Forms","browser":"brave","in_current_tab":true|false}
   (Known: Google Forms=https://forms.new, Docs=https://docs.new, Sheets=https://sheets.new, Slides=https://slides.new, YouTube=https://www.youtube.com/, WhatsApp=https://web.whatsapp.com/, GitHub=https://github.com/, Gmail=https://mail.google.com/, Drive=https://drive.google.com/, ChatGPT=https://chatgpt.com/)
+  CRITICAL: NEVER invent fake .com domains (like bravedare.com or bbs.com) from random words or names!
 - Search web/YouTube: {"intent":"search","platform":"youtube|google|brave","query":"...","browser":"brave","in_current_tab":true|false}
 - Switch window: {"intent":"switch_window","title":"Brave|Notepad|..."}
 - Create a Google Form survey via Gemini: {"intent":"forms_create","prompt":"..."}
 - GUI click/type/scroll/shortcut/download on screen: {"intent":"gui","command":"<cleaned English command>"}
-- Unclear/too ambiguous: {"intent":"clarify","question":"<short 1-sentence question>"}
+- Unclear/single word/too ambiguous: {"intent":"clarify","question":"<short 1-sentence question>"}
 
 Examples:
 - "Google Forms in this type." -> {"intent":"open_url","url":"https://forms.new","label":"Google Forms","browser":"brave","in_current_tab":true}
 - "forms in this tab" -> {"intent":"open_url","url":"https://forms.new","label":"Google Forms","browser":"brave","in_current_tab":true}
 - "switch to brave window" -> {"intent":"switch_window","title":"Brave"}
+- "BBS" -> {"intent":"clarify","question":"What would you like me to do with BBS?"}
 - "put youtube here" -> {"intent":"open_url","url":"https://www.youtube.com/","label":"YouTube","browser":"brave","in_current_tab":true}
 - "bbs gta 6 youtube" -> {"intent":"search","platform":"youtube","query":"bbs gta 6","browser":"brave","in_current_tab":false}
 - "make 7 question tech news survey using gemini" -> {"intent":"forms_create","prompt":"Create a 7-question multiple choice survey about the latest tech news"}
-Note: If an app/browser appears in Open windows (even tagged as [Brave] on a YouTube/Docs tab), emit "switch_window" — NEVER "gui" open_app!"""
+Note: If an app/browser appears in Open windows (even tagged as [Brave] on a YouTube/Docs tab), emit "switch_window" — NEVER "gui" open_app or invented open_url!"""
 
 
 def _to_spoken(msg: str, fallback: str = "Done.") -> str:
@@ -351,12 +394,23 @@ def _resolve_search_from_text(text: str, active_window: str = "") -> Optional[Tu
     return None
 
 
+def _normalize_confirm_text(text: str) -> str:
+    """Strip internal punctuation so 'Yes. Do it.' and 'Yes, do control + W.' match cleanly."""
+    t = _repair_stt_homophones(text or "").lower()
+    t = re.sub(r"[^\w\s+]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
 _APPROVE_RE = re.compile(
-    r"^(?:yes(?:\s+(?:please|proceed|do\s+it|go\s+ahead|publish|send|confirm|approve))?|proceed|approve(?:d)?|confirm(?:ed)?|go\s+ahead|do\s+it|ok(?:ay)?|sure|fine|publish(?:\s+it|\s+the\s+form)?|send(?:\s+it)?|publicity|haan(?:\s+karo|\s+kar\s+do)?|ha|kar\s+do|karo)$",
+    r"^(?:(?:yes|yeah|yep|yup|ok|okay|sure|fine|haan|ha)\s+)?"
+    r"(?:please\s+|do\s+)?(?:it|that|this|proceed|approve(?:d)?|confirm(?:ed)?|go\s+ahead|"
+    r"publish(?:\s+it|\s+the\s+form)?|send(?:\s+it)?|close(?:\s+it|\s+tab|\s+this\s+tab|\s+the\s+tab)?|"
+    r"ctrl\+w|ctrl\s+w|control\s+w|ctrl\+q|alt\+f4|kar\s+do|karo|band\s+karo|kar\s+de|publicity)$"
+    r"|^(?:yes|yeah|yep|yup|ok|okay|sure|fine|haan|ha)(?:\s+please)?$",
     re.IGNORECASE,
 )
 _CANCEL_RE = re.compile(
-    r"^(?:no|nope|cancel|abort|don'?t|stop|never\s*mind|nahi|mat\s+karo|ruko)$",
+    r"^(?:no|nope|cancel|abort|don\s*t(?:\s+do\s+it)?|stop|never\s*mind|nahi|mat\s+karo|ruko|leave\s+it)$",
     re.IGNORECASE,
 )
 
@@ -385,6 +439,7 @@ class SkydiveLiveSession:
         self.mode: str = "idle"  # idle | listening | observing | acting | thinking | awaiting_approval | stopped | error
         self.current_goal: str = ""
         self.target_window: str = ""
+        self.last_target_window: str = ""
         self.last_uia_count: int = 0
         self.last_action: str = ""
         self.steps: List[Dict[str, Any]] = []
@@ -519,6 +574,9 @@ class SkydiveLiveSession:
             url = str(act.get("url") or "").strip()
             if not re.match(r"^https?://", url, flags=re.I):
                 return ("err", f"Blocked non-http URL: {url}")
+            if not _is_url_grounded(url, goal):
+                app_logger.warning(f"[SkydiveLive] Blocked ungrounded planner URL {url!r} for goal {goal!r}")
+                return ("err", f"Refused unrequested URL '{url}'. Only open known sites or domains the user explicitly named.")
             in_cur = bool(act.get("in_current_tab", False))
             ok, msg = skydive_runner._open_url_in_browser(
                 url,
@@ -807,7 +865,7 @@ class SkydiveLiveSession:
 
         # 0. Handle spoken Approve / Cancel when a confirmation prompt is waiting!
         if self.pending_confirm and not approved:
-            q_ap = re.sub(r"\s+", " ", goal.lower().strip(" .!?"))
+            q_ap = _normalize_confirm_text(goal)
             if _CANCEL_RE.match(q_ap):
                 self.pending_confirm = None
                 self.mode = "listening" if self.active else "idle"
@@ -821,8 +879,42 @@ class SkydiveLiveSession:
                     **self.get_state(),
                 }
             if _APPROVE_RE.match(q_ap):
-                pending_goal = str(self.pending_confirm.get("goal") or "")
+                pending = dict(self.pending_confirm)
                 self.pending_confirm = None
+                p_action = pending.get("action")
+                # Freefall-style exact action replay with TARGET_NOT_IN_FRONT verification!
+                if isinstance(p_action, dict) and p_action.get("kind") == "press_combo":
+                    tgt = str(p_action.get("target_window") or self.last_target_window or "Brave")
+                    combo = str(p_action.get("combo") or "").lower().strip()
+                    spoken_ok = str(p_action.get("spoken_done") or "Done.")
+                    ok_f, f_msg = await asyncio.to_thread(focus_window_by_title, tgt)
+                    in_front = await asyncio.to_thread(is_foreground_process, tgt)
+                    if not ok_f or not in_front:
+                        msg_nf = f"Could not bring {tgt} to front; nothing was executed."
+                        self.mode = "listening" if self.active else "idle"
+                        self._push_step("error", msg_nf)
+                        return {
+                            "ok": False,
+                            "status": "failed",
+                            "summary": msg_nf,
+                            "spoken_summary": f"Couldn't switch to {tgt}.",
+                            "actions": [],
+                            **self.get_state(),
+                        }
+                    await asyncio.sleep(0.12)
+                    p_msg = await asyncio.to_thread(skydive_runner.input_driver.press_combo, combo)
+                    self.mode = "listening" if self.active else "idle"
+                    self._push_step("done", f"{spoken_ok} ({combo} on {tgt})")
+                    return {
+                        "ok": True,
+                        "status": "completed",
+                        "summary": f"{p_msg} on {tgt}.",
+                        "spoken_summary": spoken_ok,
+                        "actions": [f"focus_window:{tgt}", f"press_combo:{combo}"],
+                        "fast_path": True,
+                        **self.get_state(),
+                    }
+                pending_goal = str(pending.get("goal") or "")
                 if pending_goal:
                     return await self.run_instruction(
                         pending_goal,
@@ -931,6 +1023,87 @@ class SkydiveLiveSession:
                     **self.get_state(),
                 }
 
+            # 0a-3. Deterministic browser tab actions (uses last_target_window / Brave + TARGET_NOT_IN_FRONT guard!)
+            g_tab = re.sub(r"\s+", " ", clean_goal.lower().strip(" .!?"))
+            if re.match(r"^(?:please\s+|can\s+you\s+)?(?:close\s+(?:this|the|current|active)?\s*tab|(?:ye\s+|is\s+)?tab\s+band\s+kar(?:o|do)?)$", g_tab):
+                tab_target = self.last_target_window or "Brave"
+                if not approved:
+                    self.pending_confirm = {
+                        "goal": goal,
+                        "reason": f"Confirmation required before closing the active tab in {tab_target} (ctrl+w).",
+                        "risk_words": ["ctrl+w"],
+                        "action": {
+                            "kind": "press_combo",
+                            "combo": "ctrl+w",
+                            "target_window": tab_target,
+                            "spoken_done": "Tab closed.",
+                        },
+                    }
+                    self.mode = "awaiting_approval"
+                    self._push_step("confirm", self.pending_confirm["reason"])
+                    return {
+                        "ok": False,
+                        "status": "awaiting_approval",
+                        "summary": self.pending_confirm["reason"],
+                        "spoken_summary": "Say yes to close this tab.",
+                        "needs_confirm": self.pending_confirm,
+                        **self.get_state(),
+                    }
+                ok_f, _ = await asyncio.to_thread(focus_window_by_title, tab_target)
+                if not ok_f or not await asyncio.to_thread(is_foreground_process, tab_target):
+                    msg_nf = f"Could not bring {tab_target} to front; nothing was closed."
+                    self.mode = "listening" if self.active else "idle"
+                    self._push_step("error", msg_nf)
+                    return {"ok": False, "status": "failed", "summary": msg_nf, "spoken_summary": f"Couldn't switch to {tab_target}.", **self.get_state()}
+                await asyncio.sleep(0.12)
+                await asyncio.to_thread(skydive_runner.input_driver.press_combo, "ctrl+w")
+                self.mode = "listening" if self.active else "idle"
+                self._push_step("done", f"Tab closed in {tab_target}.")
+                return {
+                    "ok": True,
+                    "status": "completed",
+                    "summary": f"Closed active tab in {tab_target}.",
+                    "spoken_summary": "Tab closed.",
+                    "actions": [f"focus_window:{tab_target}", "press_combo:ctrl+w"],
+                    "fast_path": True,
+                    **self.get_state(),
+                }
+
+            _tab_shortcuts = (
+                (r"^(?:open\s+)?(?:a\s+)?(?:new|naya)\s+tab(?:\s+(?:in|on)\s+(brave|chrome|edge))?$", "ctrl+t", "Opened a new tab."),
+                (r"^(?:reopen|restore|undo\s+close)\s+(?:the\s+|last\s+)?tab$", "ctrl+shift+t", "Reopened tab."),
+                (r"^(?:next|agla)\s+tab$", "ctrl+tab", "Next tab."),
+                (r"^(?:previous|prev|pichla)\s+tab$", "ctrl+shift+tab", "Previous tab."),
+                (r"^(?:reload|refresh)(?:\s+(?:this\s+|the\s+)?(?:tab|page))?$", "ctrl+r", "Reloaded."),
+                (r"^(?:go\s+back|back\s+page)$", "alt+left", "Went back."),
+                (r"^(?:go\s+forward|forward\s+page)$", "alt+right", "Went forward."),
+            )
+            for t_pat, t_combo, t_spoken in _tab_shortcuts:
+                m_ts = re.match(t_pat, g_tab)
+                if m_ts:
+                    req_br = (m_ts.group(1) if m_ts.lastindex else "") or ""
+                    tab_target = req_br.title() if req_br else (self.last_target_window or "Brave")
+                    ok_f, _ = await asyncio.to_thread(focus_window_by_title, tab_target)
+                    if not ok_f or not await asyncio.to_thread(is_foreground_process, tab_target):
+                        msg_nf = f"Could not bring {tab_target} to front."
+                        self.mode = "listening" if self.active else "idle"
+                        self._push_step("error", msg_nf)
+                        return {"ok": False, "status": "failed", "summary": msg_nf, "spoken_summary": f"Couldn't switch to {tab_target}.", **self.get_state()}
+                    await asyncio.sleep(0.12)
+                    await asyncio.to_thread(skydive_runner.input_driver.press_combo, t_combo)
+                    self.last_target_window = tab_target
+                    self.mode = "listening" if self.active else "idle"
+                    self._push_step("done", t_spoken)
+                    return {
+                        "ok": True,
+                        "status": "completed",
+                        "summary": f"{t_spoken} ({t_combo} on {tab_target})",
+                        "spoken_summary": t_spoken,
+                        "actions": [f"focus_window:{tab_target}", f"press_combo:{t_combo}"],
+                        "fast_path": True,
+                        **self.get_state(),
+                    }
+
             # 0b. Instant direct window switch ("switch to brave", "switch to brave window", "bring brave to front")
             m_switch = re.match(
                 r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:switch\s+(?:to|over\s+to)|focus(?:\s+on)?|go\s+to|show|bring(?:\s+up)?|alt\s*tab\s+to)\s+(?:the\s+|my\s+)?([a-z0-9 ._-]{2,32}?)(?:\s+(?:tab|window|app|browser))?(?:\s+to\s+(?:the\s+)?front)?$",
@@ -945,6 +1118,9 @@ class SkydiveLiveSession:
                 target_win = m_switch.group(1).strip()
                 ok_sw, sw_msg = await asyncio.to_thread(focus_window_by_title, target_win)
                 if ok_sw:
+                    if not any(k in target_win for k in ("ada", "nova", "electron")):
+                        _app_m = re.search(r"'\s*\[([^\]]+)\]", sw_msg)
+                        self.last_target_window = _app_m.group(1).strip() if _app_m else target_win.title()
                     uia = await asyncio.to_thread(collect_uia_elements, 65, 16, 850)
                     self.target_window = str(uia.get("window_title") or target_win)
                     self.last_uia_count = int(uia.get("count") or 0)
@@ -1066,16 +1242,53 @@ class SkydiveLiveSession:
                     app_logger.debug(f"[SkydiveLive] Google Forms Gemini helper skipped: {gem_exc}")
 
             # 0d. Smart LLM Intent Normalizer for clipped/noisy commands before raw GUI loop
-            # Include open window titles so ADA's overlay being focused never hides Google Forms/Brave!
-            if allow_fast_path and len(clean_goal.split()) <= 14:
+            # NEVER invoke intent normalizer on ambiguous 1-word noise like "BBS" (prevents hallucinated bbs.com!).
+            if allow_fast_path and 1 <= len(clean_goal.split()) <= 14:
+                if len(clean_goal.split()) == 1:
+                    if saved_pending:
+                        self.pending_confirm = saved_pending
+                        self.mode = "awaiting_approval"
+                        return {
+                            "ok": False,
+                            "status": "awaiting_approval",
+                            "summary": saved_pending["reason"],
+                            "spoken_summary": "Still waiting — say yes or cancel.",
+                            "needs_confirm": saved_pending,
+                            "actions": [],
+                            **self.get_state(),
+                        }
+                    q_one = f"What should I do with '{clean_goal}'?"
+                    self.mode = "listening" if self.active else "idle"
+                    self._push_step("info", q_one)
+                    return {
+                        "ok": False,
+                        "status": "needs_clarification",
+                        "summary": q_one,
+                        "spoken_summary": q_one,
+                        "actions": [],
+                        **self.get_state(),
+                    }
                 _open_ctx = ", ".join(_format_window_label(w) for w in (await asyncio.to_thread(list_visible_windows, 8)))
                 _win_ctx = f"{self.target_window} | Open windows: {_open_ctx}" if _open_ctx else self.target_window
                 norm_intent = await self._understand_instruction(clean_goal, _win_ctx)
                 if norm_intent:
                     ni = str(norm_intent.get("intent") or "").lower()
                     if ni == "open_url" and re.match(r"^https?://", str(norm_intent.get("url") or ""), re.I):
-                        in_cur = bool(norm_intent.get("in_current_tab", False))
                         u_url = str(norm_intent["url"])
+                        if not _is_url_grounded(u_url, clean_goal):
+                            app_logger.warning(f"[SkydiveLive] Blocked hallucinated URL {u_url!r} for goal {clean_goal!r}")
+                            q_blk = f"I didn't recognize that site from '{clean_goal}'."
+                            self.mode = "listening" if self.active else "idle"
+                            self._push_step("info", q_blk)
+                            return {
+                                "ok": False,
+                                "status": "needs_clarification",
+                                "summary": q_blk,
+                                "spoken_summary": "Didn't catch which site or app you meant.",
+                                "actions": [],
+                                **self.get_state(),
+                            }
+                        in_cur = bool(norm_intent.get("in_current_tab", False))
                         u_lbl = str(norm_intent.get("label") or "page")
                         u_br = str(norm_intent.get("browser") or "brave")
                         ok_u, u_msg = await asyncio.to_thread(

@@ -321,6 +321,100 @@ class TestSkydiveLiveAgent(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lvl, "84%")
         conn_mock.assert_not_called()
 
+    async def test_switch_to_brave_dare_and_url_grounding(self):
+        from backend.skydive.live_agent import _is_url_grounded
+        from backend.skydive.windows_control import _match_window_record
+
+        self.assertEqual(_repair_stt_homophones("Switch to Brave Dare."), "Switch to brave.")
+        self.assertEqual(_repair_stt_homophones("Yes, do control + W."), "Yes, do ctrl+W.")
+        wins = [
+            {"title": "ADA // Autonomous AI Operating System", "hwnd": 111, "process": "electron.exe", "app": "ADA"},
+            {"title": "(7938) YouTube - Brave", "hwnd": 1050854, "process": "brave.exe", "app": "Brave"},
+        ]
+        # Even without homophone repair, alias token match finds Brave
+        self.assertEqual(_match_window_record(wins, "brave dare")["hwnd"], 1050854)
+
+        # Hallucinated domains MUST be rejected; known sites and explicitly spoken domains pass
+        self.assertFalse(_is_url_grounded("https://bravedare.com", "Switch to Brave Dare."))
+        self.assertFalse(_is_url_grounded("https://bbs.com", "BBS"))
+        self.assertTrue(_is_url_grounded("https://forms.new", "open forms"))
+        self.assertTrue(_is_url_grounded("https://github.com/openai", "open github.com"))
+
+        # Single-word 'BBS' must NEVER call _open_url_in_browser even if LLM would hallucinate bbs.com
+        fake_pm = MagicMock()
+        fake_pm.generate = AsyncMock(return_value=MagicMock(content='{"intent":"open_url","url":"https://bbs.com","label":"BBS"}'))
+        session = SkydiveLiveSession(provider_manager=fake_pm)
+        with patch("backend.skydive.live_agent.skydive_runner._open_url_in_browser") as open_mock:
+            res = await session.run_instruction("BBS")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "needs_clarification")
+        open_mock.assert_not_called()
+
+    async def test_close_tab_approvals_with_control_w_and_internal_period(self):
+        session = SkydiveLiveSession(provider_manager=MagicMock())
+        session.last_target_window = "Brave"
+
+        # 1. "Close this tab." stages deterministic ctrl+w pending action
+        r1 = await session.run_instruction("Close this tab.")
+        self.assertEqual(r1["status"], "awaiting_approval")
+        self.assertEqual(r1["spoken_summary"], "Say yes to close this tab.")
+        self.assertEqual(session.pending_confirm["action"]["combo"], "ctrl+w")
+
+        # 2. "Yes, do control + W." approves and executes ctrl+w ONLY after verifying Brave is foreground
+        with (
+            patch("backend.skydive.live_agent.focus_window_by_title", return_value=(True, "Focused [Brave].")) as foc_mock,
+            patch("backend.skydive.live_agent.is_foreground_process", return_value=True),
+            patch("backend.skydive.live_agent.skydive_runner.input_driver.press_combo", return_value="Pressed ctrl+w") as press_mock,
+        ):
+            r2 = await session.run_instruction("Yes, do control + W.")
+        self.assertTrue(r2["ok"], r2)
+        self.assertEqual(r2["spoken_summary"], "Tab closed.")
+        foc_mock.assert_called_once_with("Brave")
+        press_mock.assert_called_once_with("ctrl+w")
+
+        # 3. "Yes. Do it." (internal period!) ALSO works cleanly
+        r3 = await session.run_instruction("Close this tab.")
+        self.assertEqual(r3["status"], "awaiting_approval")
+        with (
+            patch("backend.skydive.live_agent.focus_window_by_title", return_value=(True, "Focused [Brave].")),
+            patch("backend.skydive.live_agent.is_foreground_process", return_value=True),
+            patch("backend.skydive.live_agent.skydive_runner.input_driver.press_combo", return_value="Pressed ctrl+w") as press_mock2,
+        ):
+            r4 = await session.run_instruction("Yes. Do it.")
+        self.assertTrue(r4["ok"], r4)
+        self.assertEqual(r4["spoken_summary"], "Tab closed.")
+        press_mock2.assert_called_once_with("ctrl+w")
+
+    async def test_close_tab_refuses_when_target_not_in_front(self):
+        session = SkydiveLiveSession(provider_manager=MagicMock())
+        session.last_target_window = "Brave"
+        await session.run_instruction("Close this tab.")
+        with (
+            patch("backend.skydive.live_agent.focus_window_by_title", return_value=(True, "Brought forward")),
+            patch("backend.skydive.live_agent.is_foreground_process", return_value=False),
+            patch("backend.skydive.live_agent.skydive_runner.input_driver.press_combo") as press_mock,
+        ):
+            res = await session.run_instruction("Yes. Do it.")
+        self.assertFalse(res["ok"])
+        self.assertIn("nothing was executed", res["summary"])
+        press_mock.assert_not_called()
+
+    async def test_intent_normalizer_blocks_hallucinated_bravedare_url(self):
+        fake_pm = MagicMock()
+        fake_pm.generate = AsyncMock(
+            return_value=MagicMock(content='{"intent":"open_url","url":"https://bravedare.com","label":"Brave Dare"}')
+        )
+        session = SkydiveLiveSession(provider_manager=fake_pm)
+        with (
+            patch("backend.skydive.live_agent.focus_window_by_title", return_value=(False, "No open window")),
+            patch("backend.skydive.live_agent.list_visible_windows", return_value=[]),
+            patch("backend.skydive.live_agent.skydive_runner._open_url_in_browser") as open_mock,
+        ):
+            res = await session.run_instruction("go to brave foo bar")
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["status"], "needs_clarification")
+        open_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
