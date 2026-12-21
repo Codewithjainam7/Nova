@@ -321,31 +321,30 @@ class TestSkydiveLiveAgent(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lvl, "84%")
         conn_mock.assert_not_called()
 
-    async def test_switch_to_brave_dare_and_url_grounding(self):
+    async def test_generic_alias_matching_and_url_grounding(self):
         from backend.skydive.live_agent import _is_url_grounded
         from backend.skydive.windows_control import _match_window_record
 
-        self.assertEqual(_repair_stt_homophones("Switch to Brave Dare."), "Switch to brave.")
         self.assertEqual(_repair_stt_homophones("Yes, do control + W."), "Yes, do ctrl+W.")
         wins = [
             {"title": "ADA // Autonomous AI Operating System", "hwnd": 111, "process": "electron.exe", "app": "ADA"},
             {"title": "(7938) YouTube - Brave", "hwnd": 1050854, "process": "brave.exe", "app": "Brave"},
         ]
-        # Even without homophone repair, alias token match finds Brave
+        # Generic alias token matching resolves noisy trailing words to the running app without one-off regexes
         self.assertEqual(_match_window_record(wins, "brave dare")["hwnd"], 1050854)
 
         # Hallucinated domains MUST be rejected; known sites and explicitly spoken domains pass
-        self.assertFalse(_is_url_grounded("https://bravedare.com", "Switch to Brave Dare."))
-        self.assertFalse(_is_url_grounded("https://bbs.com", "BBS"))
+        self.assertFalse(_is_url_grounded("https://random-hallucinated.com", "Switch to Brave"))
+        self.assertFalse(_is_url_grounded("https://example-word.com", "hello"))
         self.assertTrue(_is_url_grounded("https://forms.new", "open forms"))
         self.assertTrue(_is_url_grounded("https://github.com/openai", "open github.com"))
 
-        # Single-word 'BBS' must NEVER call _open_url_in_browser even if LLM would hallucinate bbs.com
+        # Any ambiguous single word must NEVER call _open_url_in_browser even if LLM invents a .com URL
         fake_pm = MagicMock()
-        fake_pm.generate = AsyncMock(return_value=MagicMock(content='{"intent":"open_url","url":"https://bbs.com","label":"BBS"}'))
+        fake_pm.generate = AsyncMock(return_value=MagicMock(content='{"intent":"open_url","url":"https://anything.com","label":"Anything"}'))
         session = SkydiveLiveSession(provider_manager=fake_pm)
         with patch("backend.skydive.live_agent.skydive_runner._open_url_in_browser") as open_mock:
-            res = await session.run_instruction("BBS")
+            res = await session.run_instruction("hello")
         self.assertFalse(res["ok"])
         self.assertEqual(res["status"], "needs_clarification")
         open_mock.assert_not_called()

@@ -159,7 +159,6 @@ def _repair_stt_homophones(text: str) -> str:
     fixes = (
         # "in this type" / "this type" -> "in this tab" (classic Indian-English STT homophone!)
         (r"\b(in\s+this|this|the\s+current|current|same|new)\s+type\b", r"\1 tab"),
-        (r"\bbrave\s+(?:dare|dear|there|bear)\b", "brave"),
         (r"\bcontrol\s*(?:\+|plus)\s*([a-z0-9])\b", r"ctrl+\1"),
         (r"\bctrl\s*\+\s*([a-z0-9])\b", r"ctrl+\1"),
         (r"\bctrl\s+([a-z0-9])\b", r"ctrl+\1"),
@@ -220,7 +219,7 @@ The user speaks Indian English or Hinglish. The first word ("Open", "Switch", "S
 Output JSON ONLY (no markdown):
 - Open a KNOWN website or a domain the user explicitly spoke: {"intent":"open_url","url":"https://...","label":"Google Forms","browser":"brave","in_current_tab":true|false}
   (Known: Google Forms=https://forms.new, Docs=https://docs.new, Sheets=https://sheets.new, Slides=https://slides.new, YouTube=https://www.youtube.com/, WhatsApp=https://web.whatsapp.com/, GitHub=https://github.com/, Gmail=https://mail.google.com/, Drive=https://drive.google.com/, ChatGPT=https://chatgpt.com/)
-  CRITICAL: NEVER invent fake .com domains (like bravedare.com or bbs.com) from random words or names!
+  CRITICAL: NEVER invent a .com/.org/.net URL from spoken words unless the user explicitly said that domain!
 - Search web/YouTube: {"intent":"search","platform":"youtube|google|brave","query":"...","browser":"brave","in_current_tab":true|false}
 - Switch window: {"intent":"switch_window","title":"Brave|Notepad|..."}
 - Create a Google Form survey via Gemini: {"intent":"forms_create","prompt":"..."}
@@ -231,7 +230,6 @@ Examples:
 - "Google Forms in this type." -> {"intent":"open_url","url":"https://forms.new","label":"Google Forms","browser":"brave","in_current_tab":true}
 - "forms in this tab" -> {"intent":"open_url","url":"https://forms.new","label":"Google Forms","browser":"brave","in_current_tab":true}
 - "switch to brave window" -> {"intent":"switch_window","title":"Brave"}
-- "BBS" -> {"intent":"clarify","question":"What would you like me to do with BBS?"}
 - "put youtube here" -> {"intent":"open_url","url":"https://www.youtube.com/","label":"YouTube","browser":"brave","in_current_tab":true}
 - "bbs gta 6 youtube" -> {"intent":"search","platform":"youtube","query":"bbs gta 6","browser":"brave","in_current_tab":false}
 - "make 7 question tech news survey using gemini" -> {"intent":"forms_create","prompt":"Create a 7-question multiple choice survey about the latest tech news"}

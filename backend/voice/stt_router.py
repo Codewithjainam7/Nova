@@ -1,9 +1,9 @@
 """Cooldown-aware multi-tier Speech-to-Text router for ADA & Skydive Live.
 
 Tiers:
-1. Groq `whisper-large-v3` (highest accuracy, separate quota bucket from turbo)
-2. Groq `whisper-large-v3-turbo` (ultra-fast fallback)
-3. Gemini Audio (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemini-3.5-flash`)
+1. Groq `whisper-large-v3` (highest accuracy when quota is available)
+2. Gemini Audio (`gemini-3.5-flash-lite` -> `gemini-3.1-flash-lite` -> `gemini-3.5-flash`; strong on Indian English/Hinglish)
+3. Groq `whisper-large-v3-turbo` (fast backup when Gemini is busy/unavailable)
 4. Google Web Speech (`en-IN`) via `speech_recognition` (zero API quota, great Hinglish)
 
 All tiers share a clean desktop + Indian-English/Hinglish domain vocabulary prompt so
@@ -188,54 +188,61 @@ class STTRouter:
             return {"transcript": "", "provider": "vad_gate", "model": "rms"}
         stt_lang = (os.getenv("ADA_STT_LANGUAGE") or "").strip() or None
 
-        # 1 & 2. Groq Whisper models (separate quota buckets; v3 is best accuracy)
-        groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
-        if groq_key:
-            order = (
-                ["whisper-large-v3", "whisper-large-v3-turbo"]
-                if prefer_accuracy
-                else ["whisper-large-v3-turbo", "whisper-large-v3"]
-            )
-            for model_id in order:
-                ck = f"groq:{model_id}"
-                if self.is_cooled_down(ck):
-                    continue
-                try:
-                    from groq import Groq
+        def _try_groq(model_id: str) -> Optional[Dict[str, str]]:
+            groq_key = (os.getenv("GROQ_API_KEY") or "").strip()
+            if not groq_key:
+                return None
+            ck = f"groq:{model_id}"
+            if self.is_cooled_down(ck):
+                return None
+            try:
+                from groq import Groq
 
-                    client = Groq(api_key=groq_key)
-                    kwargs = {
-                        "file": (filename, audio_bytes),
-                        "model": model_id,
-                        "response_format": "verbose_json",
-                        "temperature": 0.0,
-                        "prompt": _WHISPER_PROMPT,
-                    }
-                    if stt_lang:
-                        kwargs["language"] = stt_lang
-                    res = client.audio.transcriptions.create(**kwargs)
-                    raw_text = (getattr(res, "text", None) or "").strip()
-                    segs = getattr(res, "segments", None) or []
-                    if segs:
-                        # Drop high-uncertainty silence hallucinations reported by Whisper itself
-                        avg_no_speech = sum(float((s.get("no_speech_prob", 0.0) if isinstance(s, dict) else getattr(s, "no_speech_prob", 0.0)) or 0.0) for s in segs) / len(segs)
-                        avg_logprob = sum(float((s.get("avg_logprob", 0.0) if isinstance(s, dict) else getattr(s, "avg_logprob", 0.0)) or 0.0) for s in segs) / len(segs)
-                        if avg_no_speech >= 0.55 and avg_logprob < -0.75:
-                            app_logger.debug(f"[STTRouter] Dropped low-confidence Whisper segment ({model_id}: ns={avg_no_speech:.2f}, lp={avg_logprob:.2f}): {raw_text!r}")
-                            return {"transcript": "", "provider": "groq", "model": model_id}
-                    cleaned = clean_stt_transcript(raw_text)
-                    app_logger.info(f"[STTRouter] Groq {model_id}: {raw_text!r} -> {cleaned!r}")
-                    return {"transcript": cleaned, "provider": "groq", "model": model_id}
-                except Exception as exc:
-                    msg = str(exc)
-                    cd = self._cooldown_seconds_from_error(msg)
-                    if cd > 0:
-                        self.mark_cooldown(ck, cd)
-                        app_logger.warning(f"[STTRouter] Groq {model_id} cooled down {cd:.0f}s ({msg[:110]})")
-                    else:
-                        app_logger.warning(f"[STTRouter] Groq {model_id} error: {msg[:130]}")
+                client = Groq(api_key=groq_key)
+                kwargs = {
+                    "file": (filename, audio_bytes),
+                    "model": model_id,
+                    "response_format": "verbose_json",
+                    "temperature": 0.0,
+                    "prompt": _WHISPER_PROMPT,
+                }
+                if stt_lang:
+                    kwargs["language"] = stt_lang
+                res = client.audio.transcriptions.create(**kwargs)
+                raw_text = (getattr(res, "text", None) or "").strip()
+                segs = getattr(res, "segments", None) or []
+                if segs:
+                    # Drop high-uncertainty silence hallucinations reported by Whisper itself
+                    avg_no_speech = sum(float((s.get("no_speech_prob", 0.0) if isinstance(s, dict) else getattr(s, "no_speech_prob", 0.0)) or 0.0) for s in segs) / len(segs)
+                    avg_logprob = sum(float((s.get("avg_logprob", 0.0) if isinstance(s, dict) else getattr(s, "avg_logprob", 0.0)) or 0.0) for s in segs) / len(segs)
+                    if avg_no_speech >= 0.55 and avg_logprob < -0.75:
+                        app_logger.debug(f"[STTRouter] Dropped low-confidence Whisper segment ({model_id}: ns={avg_no_speech:.2f}, lp={avg_logprob:.2f}): {raw_text!r}")
+                        return {"transcript": "", "provider": "groq", "model": model_id}
+                cleaned = clean_stt_transcript(raw_text)
+                app_logger.info(f"[STTRouter] Groq {model_id}: {raw_text!r} -> {cleaned!r}")
+                return {"transcript": cleaned, "provider": "groq", "model": model_id}
+            except Exception as exc:
+                msg = str(exc)
+                cd = self._cooldown_seconds_from_error(msg)
+                if cd > 0:
+                    self.mark_cooldown(ck, cd)
+                    app_logger.warning(f"[STTRouter] Groq {model_id} cooled down {cd:.0f}s ({msg[:110]})")
+                else:
+                    app_logger.warning(f"[STTRouter] Groq {model_id} error: {msg[:130]}")
+                return None
 
-        # 3. Gemini Audio fallback (with Indian-English + Hinglish homophone prompt)
+        # 1. Groq whisper-large-v3 first when prefer_accuracy=True (skip turbo until AFTER Gemini!)
+        if prefer_accuracy:
+            out = _try_groq("whisper-large-v3")
+            if out is not None:
+                return out
+        else:
+            for model_id in ("whisper-large-v3-turbo", "whisper-large-v3"):
+                out = _try_groq(model_id)
+                if out is not None:
+                    return out
+
+        # 2. Gemini Audio (much stronger than whisper-large-v3-turbo on Indian English 'tab' vs 'dare' & Hinglish)
         gemini_key = (os.getenv("GEMINI_API_KEY") or "").strip()
         if gemini_key:
             gemini_models = list(
@@ -273,6 +280,12 @@ class STTRouter:
                     if cd > 0:
                         self.mark_cooldown(ck, cd)
                     app_logger.warning(f"[STTRouter] Gemini {g_model} notice: {msg[:130]}")
+
+        # 3. Groq whisper-large-v3-turbo backup (only if v3 and Gemini were unavailable)
+        if prefer_accuracy:
+            out = _try_groq("whisper-large-v3-turbo")
+            if out is not None:
+                return out
 
         # 4. Zero-quota Google Speech fallback (`en-IN` handles Indian English + Hinglish well)
         if not skip_google_fallback:
