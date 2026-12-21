@@ -540,10 +540,10 @@ class SkydiveLiveSession:
                 Message(role=Role.USER, content=user_msg),
             ],
             temperature=0.0,
-            max_tokens=400,
+            max_tokens=1200,
             cognitive_domain=CognitiveDomain.REFLEX,
             json_mode=True,
-            timeout=7.5,
+            timeout=10.0,
             retry_count=0,
         )
         try:

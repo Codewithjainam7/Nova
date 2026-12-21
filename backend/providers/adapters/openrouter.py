@@ -66,7 +66,8 @@ class OpenRouterProvider(ProviderInterface):
             "model": model_name,
             "messages": messages,
             "temperature": request.temperature,
-            "max_tokens": request.max_tokens or 2048,
+            # Ensure reasoning-capable models (e.g. nemotron-3.5-super-vl) have headroom to emit final content
+            "max_tokens": max(int(request.max_tokens or 1500), 1200),
             "stream": False
         }
 

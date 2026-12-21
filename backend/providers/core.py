@@ -123,7 +123,17 @@ class AIProviderManager:
                         break
                     candidate = self.fallback_manager.get_fallback(candidate.provider_type)
                 if provider is None:
-                    raise RuntimeError("All AI providers failed.")
+                    # Half-open circuit breaker: pick the provider whose cooldown expires soonest instead of deadlocking
+                    non_ollama = [
+                        pt for pt in self.registry.providers.keys()
+                        if pt != ProviderType.OLLAMA
+                    ]
+                    if non_ollama:
+                        soonest = min(non_ollama, key=lambda pt: self._cooldowns.get(pt, 0.0))
+                        provider = self.registry.get_provider(soonest)
+                        app_logger.warning(f"All providers cooled down; probing soonest ({soonest.value}) once.")
+                    else:
+                        raise RuntimeError("All AI providers failed.")
             else:
                 provider = initial
 
@@ -155,8 +165,8 @@ class AIProviderManager:
                 return response
 
             except asyncio.TimeoutError:
-                app_logger.error(f"Provider {provider.provider_type.value} timed out. Cooling down 90s and failing over.")
-                self._cooldowns[provider.provider_type] = time.time() + 90
+                app_logger.error(f"Provider {provider.provider_type.value} timed out. Cooling down 25s and failing over.")
+                self._cooldowns[provider.provider_type] = time.time() + 25
                 retries_left = -1
             except Exception as e:
                 err_msg = str(e)

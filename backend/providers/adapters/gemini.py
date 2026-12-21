@@ -108,8 +108,10 @@ class GeminiProvider(ProviderInterface):
             except Exception as e:
                 last_err = e
                 if self._is_rotatable_error(e):
-                    self._model_cooldowns[target_model] = time.time() + 600
-                    app_logger.warning(f"[GeminiProvider] Model '{target_model}' unavailable/limited; rotating to next model.")
+                    low_e = str(e).lower()
+                    cd_s = 25 if ("503" in low_e or "unavailable" in low_e or "overloaded" in low_e) else 180
+                    self._model_cooldowns[target_model] = time.time() + cd_s
+                    app_logger.warning(f"[GeminiProvider] Model '{target_model}' unavailable/limited (cd={cd_s}s); rotating to next model.")
                     continue
                 raise
 

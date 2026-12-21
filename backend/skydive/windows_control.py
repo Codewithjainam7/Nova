@@ -623,7 +623,43 @@ def collect_uia_elements(
                     except Exception:
                         continue
 
-            walk_roots = [doc_root, root] if doc_root is not None else [root]
+            # If a nested in-page modal/iframe dialog exists (e.g. Google Forms 'Select Header' / 'OnePick' / Drive picker),
+            # promote it ahead of the dimmed background document so its tiles, buttons, and 'Insert' get refs #1..#50!
+            modal_root = None
+            modal_rect = None
+            if doc_root is not None:
+                dr = getattr(doc_root, "BoundingRectangle", None)
+                doc_w = int(dr.right - dr.left) if dr else 1920
+                doc_h = int(dr.bottom - dr.top) if dr else 1080
+                mq: List[Tuple[Any, int]] = [(doc_root, 0)]
+                mseen = 0
+                best_depth = -1
+                while mq and mseen < 450:
+                    mc, md = mq.pop(0)
+                    mseen += 1
+                    try:
+                        mct = str(getattr(mc, "ControlTypeName", "") or "")
+                        mnm = str(getattr(mc, "Name", "") or "").strip()
+                        mr = getattr(mc, "BoundingRectangle", None)
+                        if md > 0 and mr and mct in ("WindowControl", "DialogControl", "DocumentControl"):
+                            mw = int(mr.right - mr.left)
+                            mh = int(mr.bottom - mr.top)
+                            smaller_than_page = (mw < doc_w * 0.94 or mh < doc_h * 0.94)
+                            if mw >= 240 and mh >= 180 and smaller_than_page and (mnm or mct in ("DialogControl", "WindowControl")):
+                                if md >= best_depth:
+                                    best_depth = md
+                                    modal_root = mc
+                                    modal_rect = (int(mr.left), int(mr.top), int(mr.right), int(mr.bottom))
+                        if md < 12:
+                            for mch in (mc.GetChildren() or [])[:35]:
+                                mq.append((mch, md + 1))
+                    except Exception:
+                        continue
+
+            if modal_root is not None:
+                walk_roots = [modal_root, doc_root]
+            else:
+                walk_roots = [doc_root, root] if doc_root is not None else [root]
             text_count = 0
             seen_keys = set()
             seen = 0
@@ -636,8 +672,10 @@ def collect_uia_elements(
             for wr_idx, wr in enumerate(walk_roots):
                 if wr is None or len(elements) >= max_elements:
                     continue
-                # Reserve almost all budget for the webpage Document; allow ~10 outer browser controls (tabs/url bar)
-                cap = max_elements if (doc_root is None or wr_idx == 1) else max(15, max_elements - 8)
+                is_modal_walk = (modal_root is not None and wr_idx == 0)
+                is_bg_doc = (modal_root is not None and wr_idx == 1)
+                # Reserve almost all budget for the active modal or webpage Document
+                cap = max_elements if (wr_idx == 1 or (doc_root is None and modal_root is None)) else max(15, max_elements - 10)
                 queue: List[Tuple[Any, int]] = [(wr, 0)]
                 w_seen = 0
                 w_max_nodes = max_nodes if wr_idx == 0 else 350
@@ -661,10 +699,17 @@ def collect_uia_elements(
                             is_pw = True
 
                         on_screen = (sx <= cx <= sx + sw) and (sy <= cy <= sy + sh)
+                        # Clip scrolled-out items inside modal iframes so visible tiles/buttons aren't starved
+                        if is_modal_walk and modal_rect is not None:
+                            ml, mt, mr_x, mb_y = modal_rect
+                            on_screen = on_screen and (ml <= cx <= mr_x) and (mt <= cy <= mb_y)
                         is_interactive = ctrl_type in _INTERACTIVE_ROLES
                         is_useful_text = ctrl_type == "Text" and bool(raw_name) and text_count < 14
                         # On outer browser shell when webpage doc was found, keep only Address bar / TabItems
-                        if doc_root is not None and wr_idx == 1 and ctrl_type not in ("Edit", "TabItem"):
+                        if modal_root is None and doc_root is not None and wr_idx == 1 and ctrl_type not in ("Edit", "TabItem"):
+                            is_useful_text = False
+                            is_interactive = False
+                        if is_bg_doc and ctrl_type not in ("Button", "Edit"):
                             is_useful_text = False
                             is_interactive = False
 

@@ -106,8 +106,10 @@ class GroqProvider(ProviderInterface):
             except Exception as e:
                 last_err = e
                 if self._is_rotatable_error(e):
-                    self._model_cooldowns[model_name] = time.time() + 600
-                    app_logger.warning(f"[GroqProvider] Model '{model_name}' unavailable/limited; rotating to next model.")
+                    low_e = str(e).lower()
+                    cd_s = 25 if ("503" in low_e or "overloaded" in low_e) else (600 if "404" in low_e or "does not exist" in low_e else 180)
+                    self._model_cooldowns[model_name] = time.time() + cd_s
+                    app_logger.warning(f"[GroqProvider] Model '{model_name}' unavailable/limited (cd={cd_s}s); rotating to next model.")
                     continue
                 raise
 
