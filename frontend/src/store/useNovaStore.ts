@@ -53,6 +53,15 @@ export interface RepetitionSuggestionPayload {
   events_count: number;
 }
 
+export interface SkydiveStatusPayload {
+  active: boolean;
+  agent: string;
+  mode: string;
+  target_app?: string;
+  last_action?: string;
+  kill_switch_stopped?: boolean;
+}
+
 export type IslandState = 'idle' | 'listening' | 'voice-listening' | 'thinking' | 'executing' | 'browser' | 'desktop' | 'vision' | 'error';
 
 interface NovaState {
@@ -68,8 +77,10 @@ interface NovaState {
   pendingConfirm: PendingActionConfirm | null;
   focusMode: FocusMode;
   proactiveSuggestion: RepetitionSuggestionPayload | null;
+  skydiveStatus: SkydiveStatusPayload | null;
 
   // Actions
+  setSkydiveStatus: (st: SkydiveStatusPayload | null) => void;
   setProactiveSuggestion: (sug: RepetitionSuggestionPayload | null) => void;
   setFocusMode: (mode: FocusMode) => void;
   setPendingConfirm: (conf: PendingActionConfirm | null) => void;
@@ -102,7 +113,9 @@ export const useNovaStore = create<NovaState>((set) => ({
   pendingConfirm: null,
   focusMode: 'normal',
   proactiveSuggestion: null,
+  skydiveStatus: null,
 
+  setSkydiveStatus: (st) => set({ skydiveStatus: st }),
   setProactiveSuggestion: (sug) => set({ proactiveSuggestion: sug }),
   setFocusMode: (mode) => set({ focusMode: mode }),
   setPendingConfirm: (conf) => set({ pendingConfirm: conf }),

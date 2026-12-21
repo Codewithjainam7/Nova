@@ -1,4 +1,6 @@
-"""NOVA Three-Agent Autonomous AI Architecture foundation package."""
+"""NOVA Autonomous AI Architecture package."""
+
+from typing import TYPE_CHECKING
 
 from backend.agents.coordination.schema import (
     AgentId,
@@ -12,7 +14,17 @@ from backend.agents.coordination.schema import (
     ToolScope,
     VerificationBlock,
 )
-from backend.agents.orchestrator.ada import ADAOrchestrator
+
+if TYPE_CHECKING:
+    from backend.agents.orchestrator.ada import ADAOrchestrator
+
+
+def __getattr__(name: str):
+    if name == "ADAOrchestrator":
+        from backend.agents.orchestrator.ada import ADAOrchestrator
+
+        return ADAOrchestrator
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "ADAOrchestrator",

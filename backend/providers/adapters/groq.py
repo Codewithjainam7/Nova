@@ -1,9 +1,18 @@
 import os
-from typing import AsyncGenerator
+import time
+from typing import AsyncGenerator, List
 from groq import AsyncGroq
 
+from backend.core.logger import app_logger
 from backend.providers.interface import ProviderInterface
 from backend.providers.schema import GenerationRequest, GenerationResponse, StreamingToken, ProviderType, UsageMetrics
+
+_DEFAULT_GROQ_FALLBACKS = [
+    "qwen/qwen3.8-27b",
+    "openai/gpt-oss-20b",
+    "allam-2-7b",
+]
+
 
 class GroqProvider(ProviderInterface):
     def __init__(self):
@@ -11,6 +20,7 @@ class GroqProvider(ProviderInterface):
         if not api_key:
             raise ValueError("GROQ_API_KEY not found in environment.")
         self.client = AsyncGroq(api_key=api_key)
+        self._model_cooldowns: dict[str, float] = {}
 
     @property
     def provider_type(self) -> ProviderType:
@@ -22,9 +32,25 @@ class GroqProvider(ProviderInterface):
     def _convert_messages(self, messages):
         return [{"role": msg.role.value, "content": msg.content} for msg in messages]
 
+    def _candidate_models(self, requested_model: str | None) -> List[str]:
+        primary = (requested_model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-120b")).strip()
+        env_fb = os.getenv("GROQ_MODEL_FALLBACKS", "").strip()
+        fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()] if env_fb else list(_DEFAULT_GROQ_FALLBACKS)
+        ordered: List[str] = []
+        for m in [primary, *fallbacks]:
+            if m and m not in ordered:
+                ordered.append(m)
+        now = time.time()
+        ready = [m for m in ordered if now >= self._model_cooldowns.get(m, 0.0)]
+        return ready or ordered
+
+    @staticmethod
+    def _is_rotatable_error(err: Exception) -> bool:
+        low = str(err).lower()
+        return any(k in low for k in ("429", "rate_limit", "rate limit", "quota", "404", "does not exist", "not found", "503", "overloaded"))
+
     async def generate(self, request: GenerationRequest) -> GenerationResponse:
         messages = self._convert_messages(request.messages)
-        model_name = request.model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-20b")
 
         # Ensure json directive if json_mode requested
         if getattr(request, "json_mode", False):
@@ -33,59 +59,86 @@ class GroqProvider(ProviderInterface):
                 messages.insert(0, {"role": "system", "content": "You are a JSON assistant. Output valid JSON only."})
 
         max_tokens = request.max_tokens or 1500
-        kwargs = {
-            "messages": messages,
-            "model": model_name,
-            "temperature": request.temperature,
-            "max_tokens": max_tokens,
-            "stream": False
-        }
+        last_err: Exception | None = None
+        for model_name in self._candidate_models(request.model):
+            kwargs = {
+                "messages": messages,
+                "model": model_name,
+                "temperature": request.temperature,
+                "max_tokens": max_tokens,
+                "stream": False,
+            }
+            if getattr(request, "json_mode", False):
+                kwargs["response_format"] = {"type": "json_object"}
+            try:
+                try:
+                    response = await self.client.chat.completions.create(**kwargs)
+                except Exception as inner_e:
+                    if "json" in str(inner_e).lower() and "response_format" in kwargs:
+                        del kwargs["response_format"]
+                        response = await self.client.chat.completions.create(**kwargs)
+                    else:
+                        raise inner_e
 
-        if getattr(request, "json_mode", False):
-            kwargs["response_format"] = {"type": "json_object"}
+                usage = UsageMetrics()
+                if response.usage:
+                    usage.prompt_tokens = response.usage.prompt_tokens
+                    usage.completion_tokens = response.usage.completion_tokens
+                    usage.total_tokens = response.usage.total_tokens
 
-        try:
-            response = await self.client.chat.completions.create(**kwargs)
-        except Exception as e:
-            if "json" in str(e).lower() and "response_format" in kwargs:
-                del kwargs["response_format"]
-                response = await self.client.chat.completions.create(**kwargs)
-            else:
-                raise e
+                return GenerationResponse(
+                    content=response.choices[0].message.content or "",
+                    usage=usage,
+                    provider_used=self.provider_type,
+                    model_used=model_name,
+                )
+            except Exception as e:
+                last_err = e
+                if self._is_rotatable_error(e):
+                    self._model_cooldowns[model_name] = time.time() + 600
+                    app_logger.warning(f"[GroqProvider] Model '{model_name}' unavailable/limited; rotating to next model.")
+                    continue
+                raise
 
-        usage = UsageMetrics()
-        if response.usage:
-            usage.prompt_tokens = response.usage.prompt_tokens
-            usage.completion_tokens = response.usage.completion_tokens
-            usage.total_tokens = response.usage.total_tokens
-
-        return GenerationResponse(
-            content=response.choices[0].message.content or "",
-            usage=usage,
-            provider_used=self.provider_type,
-            model_used=model_name
-        )
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("No Groq models available.")
 
     async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamingToken, None]:
         messages = self._convert_messages(request.messages)
-        model_name = request.model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-20b")
+        last_err: Exception | None = None
+        chosen_model = None
+        stream = None
 
-        stream = await self.client.chat.completions.create(
-            messages=messages,
-            model=model_name,
-            temperature=request.temperature,
-            max_tokens=request.max_tokens,
-            stream=True
-        )
+        for model_name in self._candidate_models(request.model):
+            try:
+                stream = await self.client.chat.completions.create(
+                    messages=messages,
+                    model=model_name,
+                    temperature=request.temperature,
+                    max_tokens=request.max_tokens,
+                    stream=True,
+                )
+                chosen_model = model_name
+                break
+            except Exception as e:
+                last_err = e
+                if self._is_rotatable_error(e):
+                    self._model_cooldowns[model_name] = time.time() + 600
+                    app_logger.warning(f"[GroqProvider] Streaming model '{model_name}' limited; rotating.")
+                    continue
+                raise
+
+        if stream is None or chosen_model is None:
+            raise last_err or RuntimeError("No Groq models available for streaming.")
 
         async for chunk in stream:
             content = chunk.choices[0].delta.content or ""
-            # Groq returns usage in a special chunk or we can just omit it if not available
             is_final = chunk.choices[0].finish_reason is not None
 
             yield StreamingToken(
                 token=content,
                 is_final=is_final,
                 provider_used=self.provider_type,
-                model_used=model_name
+                model_used=chosen_model,
             )

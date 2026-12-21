@@ -106,29 +106,19 @@ class SettingsController(AppController):
             elif intent in ["navigate_to_tab", "navigate", "open_tab", "go_to_tab"]:
                 target_uri = self._resolve_uri(entity or "")
                 app_logger.info(f"Navigating to Settings tab '{entity}' via URI: {target_uri}")
+                if target_uri == "ms-settings:windowsupdate" and ("update" in (entity or "").lower() or "check" in (entity or "").lower()):
+                    from backend.desktop.windows_maintenance import _click_windows_update_button
+                    res = _click_windows_update_button(wait_sec=5.0)
+                    return bool(res.get("settings_opened"))
                 self.launch(target_uri)
-                time.sleep(1.5)
-
-                # If they navigated to update, trigger update check if requested
-                if "update" in (entity or "").lower() or "check" in (entity or "").lower():
-                    try:
-                        import pyautogui
-                        time.sleep(1.0)
-                        pyautogui.press('enter')
-                    except Exception:
-                        pass
+                time.sleep(1.0)
                 return True
 
             elif intent in ["check_updates", "check_for_updates"] or (entity and "update" in entity.lower()):
-                app_logger.info("SettingsController: Navigating to Windows Update directly")
-                self.launch("ms-settings:windowsupdate")
-                time.sleep(2.0)
-                try:
-                    import pyautogui
-                    pyautogui.press('enter')
-                except Exception:
-                    pass
-                return True
+                app_logger.info("SettingsController: Navigating to Windows Update via UI Automation")
+                from backend.desktop.windows_maintenance import _click_windows_update_button
+                res = _click_windows_update_button(wait_sec=6.0)
+                return bool(res.get("settings_opened"))
 
             elif intent == "search" and entity:
                 self.launch("ms-settings:")

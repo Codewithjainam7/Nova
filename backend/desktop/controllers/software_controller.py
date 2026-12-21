@@ -77,6 +77,104 @@ SOFTWARE_CATALOG: Dict[str, Dict[str, Any]] = {
         "url": "https://brave.com",
         "version": "latest",
         "aliases": ["brave", "brave browser"]
+    },
+    "blender": {
+        "name": "Blender",
+        "winget_id": "BlenderFoundation.Blender",
+        "url": "https://www.blender.org/download/",
+        "version": "latest",
+        "aliases": ["blender", "blender 3d", "blender3d"]
+    },
+    "vlc": {
+        "name": "VLC Media Player",
+        "winget_id": "VideoLAN.VLC",
+        "url": "https://www.videolan.org/vlc/",
+        "version": "latest",
+        "aliases": ["vlc", "vlc player"]
+    },
+    "obs": {
+        "name": "OBS Studio",
+        "winget_id": "OBSProject.OBSStudio",
+        "url": "https://obsproject.com/download",
+        "version": "latest",
+        "aliases": ["obs", "obs studio"]
+    },
+    "notepad++": {
+        "name": "Notepad++",
+        "winget_id": "Notepad++.Notepad++",
+        "url": "https://notepad-plus-plus.org/downloads/",
+        "version": "latest",
+        "aliases": ["notepad++", "notepad plus plus"]
+    },
+    "7zip": {
+        "name": "7-Zip",
+        "winget_id": "7zip.7zip",
+        "url": "https://www.7-zip.org/download.html",
+        "version": "latest",
+        "aliases": ["7zip", "7-zip", "seven zip"]
+    },
+    "godot": {
+        "name": "Godot Engine",
+        "winget_id": "GodotEngine.GodotEngine",
+        "url": "https://godotengine.org/download/",
+        "version": "latest",
+        "aliases": ["godot", "godot engine"]
+    },
+    "telegram": {
+        "name": "Telegram Desktop",
+        "winget_id": "Telegram.TelegramDesktop",
+        "url": "https://desktop.telegram.org/",
+        "version": "latest",
+        "aliases": ["telegram desktop", "telegram", "tg desktop"]
+    },
+    "discord": {
+        "name": "Discord",
+        "winget_id": "Discord.Discord",
+        "url": "https://discord.com/download",
+        "version": "latest",
+        "aliases": ["discord", "discord desktop"]
+    },
+    "spotify": {
+        "name": "Spotify",
+        "winget_id": "Spotify.Spotify",
+        "url": "https://www.spotify.com/download/windows/",
+        "version": "latest",
+        "aliases": ["spotify", "spotify desktop"]
+    },
+    "whatsapp": {
+        "name": "WhatsApp Desktop",
+        "winget_id": "9NKSQGP7F2NH",
+        "url": "https://www.whatsapp.com/download",
+        "version": "latest",
+        "aliases": ["whatsapp desktop", "whatsapp"]
+    },
+    "steam": {
+        "name": "Steam",
+        "winget_id": "Valve.Steam",
+        "url": "https://store.steampowered.com/about/",
+        "version": "latest",
+        "aliases": ["steam", "steam client"]
+    },
+    "zoom": {
+        "name": "Zoom",
+        "winget_id": "Zoom.Zoom",
+        "url": "https://zoom.us/download",
+        "version": "latest",
+        "aliases": ["zoom", "zoom workplace"]
+    },
+    "winrar": {
+        "name": "WinRAR",
+        "winget_id": "RARLab.WinRAR",
+        "url": "https://www.win-rar.com/download.html",
+        "version": "latest",
+        "aliases": ["winrar", "win rar"]
+    },
+    "postman": {
+        "name": "Postman",
+        "winget_id": "Postman.Postman",
+        "url": "https://www.postman.com/downloads/",
+        "version": "latest",
+        "aliases": ["postman"]
     }
 }
 

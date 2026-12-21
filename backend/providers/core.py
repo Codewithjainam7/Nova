@@ -89,16 +89,43 @@ class AIProviderManager:
         target_type = request.provider_type
         domain = getattr(request, "cognitive_domain", None)
 
-        # If requested provider is on cooldown, select fallback directly
-        if target_type and time.time() < self._cooldowns.get(target_type, 0):
-            fallback_p = self.fallback_manager.get_fallback(target_type)
-            if fallback_p:
-                app_logger.info(f"Provider {target_type.value} is on rate-limit cooldown. Using {fallback_p.provider_type.value}")
-                provider = fallback_p
+        # Respect active cooldowns for both explicit and automatic provider selection
+        now_ts = time.time()
+        provider = None
+        if target_type and now_ts < self._cooldowns.get(target_type, 0):
+            candidate = self.fallback_manager.get_fallback(target_type)
+            hops = 0
+            while candidate and now_ts < self._cooldowns.get(candidate.provider_type, 0) and hops < 4:
+                candidate = self.fallback_manager.get_fallback(candidate.provider_type)
+                hops += 1
+            if candidate and now_ts >= self._cooldowns.get(candidate.provider_type, 0):
+                app_logger.info(f"Provider {target_type.value} is on rate-limit cooldown. Using {candidate.provider_type.value}")
+                provider = candidate
             else:
-                provider = self.selector.select(force_provider=target_type, domain=domain)
+                raise RuntimeError("All AI providers failed.")
         else:
-            provider = self.selector.select(force_provider=target_type, domain=domain)
+            initial = self.selector.select(force_provider=target_type, domain=domain)
+            if not target_type and now_ts < self._cooldowns.get(initial.provider_type, 0):
+                candidate = self.fallback_manager.get_fallback(initial.provider_type)
+                seen = {initial.provider_type}
+                while candidate and candidate.provider_type not in seen:
+                    seen.add(candidate.provider_type)
+                    if candidate.provider_type == ProviderType.OLLAMA:
+                        try:
+                            if not await candidate.check_health():
+                                candidate = self.fallback_manager.get_fallback(candidate.provider_type)
+                                continue
+                        except Exception:
+                            candidate = self.fallback_manager.get_fallback(candidate.provider_type)
+                            continue
+                    if now_ts >= self._cooldowns.get(candidate.provider_type, 0):
+                        provider = candidate
+                        break
+                    candidate = self.fallback_manager.get_fallback(candidate.provider_type)
+                if provider is None:
+                    raise RuntimeError("All AI providers failed.")
+            else:
+                provider = initial
 
         # Ensure model is valid for the chosen provider
         if not request.model or (target_type and provider.provider_type != target_type):
@@ -143,9 +170,14 @@ class AIProviderManager:
                 # Trigger Fallback (cycle-safe)
                 self.metrics.fallbacks_triggered += 1
                 fallback_provider = self.fallback_manager.get_fallback(provider.provider_type)
-                # Walk chain to find an unattempted provider
+                # Walk chain to find an unattempted, non-cooled-down provider
                 hops = 0
-                while fallback_provider and fallback_provider.provider_type in attempted_providers and hops < 4:
+                now_hop = time.time()
+                while fallback_provider and (
+                    fallback_provider.provider_type in attempted_providers
+                    or now_hop < self._cooldowns.get(fallback_provider.provider_type, 0)
+                ) and hops < 4:
+                    attempted_providers.add(fallback_provider.provider_type)
                     fallback_provider = self.fallback_manager.get_fallback(fallback_provider.provider_type)
                     hops += 1
                 if fallback_provider and fallback_provider.provider_type not in attempted_providers:

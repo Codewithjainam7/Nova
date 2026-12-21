@@ -9,7 +9,13 @@ from backend.agents.coordination.schema import (
     PermissionLevel,
     ToolScope,
 )
-from backend.agents.personas import ADA_PERSONA, LEON_PERSONA, WESKER_PERSONA, PersonaProfile
+from backend.agents.personas import (
+    ADA_PERSONA,
+    DIMITRESCU_PERSONA,
+    LEON_PERSONA,
+    WESKER_PERSONA,
+    PersonaProfile,
+)
 from backend.agents.router.core import AgentRouter
 from backend.agents.router.health import AgentAvailabilityTracker, AgentHealthMonitor
 from backend.agents.router.policy import AgentSelectionPolicy
@@ -76,11 +82,26 @@ DEFAULT_AUTHORITIES: Dict[AgentId, AgentAuthorityProfile] = {
         can_contact_user_by_default=False,
         can_delegate=False,
     ),
+    AgentId.DIMITRESCU: AgentAuthorityProfile(
+        agent_id=AgentId.DIMITRESCU,
+        allowed_tools=frozenset({
+            ToolScope.GUI_OBSERVE,
+            ToolScope.GUI_CONTROL,
+            ToolScope.SOFTWARE_AUTOMATION,
+            ToolScope.SOFTWARE_INSTALL,
+            ToolScope.FILES_SCOPED,
+            ToolScope.BROWSER,
+        }),
+        max_permission_level=PermissionLevel.LEVEL_3_ELEVATED,
+        auto_execute_max_level=PermissionLevel.LEVEL_2_ROUTINE,
+        can_contact_user_by_default=False,
+        can_delegate=False,
+    ),
 }
 
 
 class ThreeAgentRegistry:
-    """Manages canonical `ada`, `leon`, and `wesker` registrations over `AgentRouter`."""
+    """Manages canonical `ada`, `leon`, `wesker`, and `dimitrescu` registrations over `AgentRouter`."""
 
     def __init__(self):
         self.router_registry = AgentRegistry()
@@ -119,6 +140,13 @@ class ThreeAgentRegistry:
                 DEFAULT_AUTHORITIES[AgentId.WESKER],
                 ["windows_readonly", "windows_service_allowlist", "windows_elevated", "security_audit", "diagnostics"],
                 9,
+            ),
+            (
+                AgentId.DIMITRESCU,
+                DIMITRESCU_PERSONA,
+                DEFAULT_AUTHORITIES[AgentId.DIMITRESCU],
+                ["skydive_observe", "skydive_gui_action", "install_software", "blender_script", "run_practical"],
+                8,
             ),
         ]
 

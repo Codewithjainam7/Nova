@@ -72,6 +72,17 @@ VOICE_SPECS: Dict[str, RVCVoiceSpec] = {
         rms_mix_rate=0.25,
         protect=0.33,
     ),
+    "dimitrescu": RVCVoiceSpec(
+        agent_id="dimitrescu",
+        display_name="DIMITRESCU (Lady Alcina Dimitrescu)",
+        model_path=BASE_RVC_DIR / "dimitrescu" / "AlcinaDimitrescu.pth",
+        index_path=BASE_RVC_DIR / "dimitrescu" / "added_IVF761_Flat_nprobe_1_AlcinaDimitrescu_v2.index",
+        base_tts_voice=os.getenv("DIMITRESCU_TTS_VOICE", "en-GB-LibbyNeural"),
+        default_pitch=int(os.getenv("DIMITRESCU_RVC_PITCH", "-2")),
+        index_rate=0.65,
+        rms_mix_rate=0.25,
+        protect=0.33,
+    ),
 }
 
 
@@ -278,7 +289,17 @@ class _LoadedRVCModel:
         if not isinstance(cfg, (list, tuple)) or len(cfg) < 18:
             raise ValueError(f"Unsupported RVC checkpoint config in {spec.model_path}")
 
-        self.tgt_sr: int = int(ckpt.get("sr", cfg[-1]) or cfg[-1])
+        raw_sr = ckpt.get("sr", cfg[-1])
+        if isinstance(raw_sr, str):
+            sr_txt = raw_sr.strip().lower()
+            if sr_txt.endswith("k") and sr_txt[:-1].isdigit():
+                self.tgt_sr = int(sr_txt[:-1]) * 1000
+            elif sr_txt.isdigit():
+                self.tgt_sr = int(sr_txt)
+            else:
+                self.tgt_sr = int(cfg[-1])
+        else:
+            self.tgt_sr = int(raw_sr or cfg[-1])
         # RVC config[16] is spk_embed_dim (usually 109); align config[-1] as integer sr.
         net_g = SynthesizerTrnMs768NSFsid(*cfg)
         # Clear dec.enc references if present in v2 ckpt; standard v2 excludes enc_q during inference
@@ -319,6 +340,8 @@ class RVCVoiceEngine:
             return "leon"
         if key in ("wesker", "rvc-wesker", "albert_wesker", "albert wesker"):
             return "wesker"
+        if key in ("dimitrescu", "dimistreu", "rvc-dimitrescu", "lady dimitrescu", "alcina dimitrescu", "alcina"):
+            return "dimitrescu"
         return None
 
     def get_base_tts_voice(self, agent_id: str) -> str:

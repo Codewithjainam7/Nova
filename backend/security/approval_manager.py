@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
-from backend.agents.coordination.schema import PermissionLevel
 from backend.core.permissions import ActionTier, PermissionManager, permission_manager
 from backend.database.action_log import ActionAuditLog, action_audit_log
+
+if TYPE_CHECKING:
+    from backend.agents.coordination.schema import PermissionLevel
 
 
 class SecurityApprovalManager:
@@ -25,27 +27,30 @@ class SecurityApprovalManager:
         mission_id: str,
         task_id: str,
         capability_id: str,
-        permission_level: PermissionLevel,
+        permission_level: "PermissionLevel",
         exact_action: str,
         expected_impact: str,
         readonly_precheck: Optional[str] = None,
         conversation_id: str = "default",
+        agent_id: str = "wesker",
     ) -> Dict[str, Any]:
+        lvl_val = int(permission_level)
+        lvl_name = getattr(permission_level, "name", f"LEVEL_{lvl_val}")
         tier = (
             ActionTier.DRY_RUN_THEN_CONFIRM
-            if permission_level >= PermissionLevel.LEVEL_4_CRITICAL
+            if lvl_val >= 4
             else ActionTier.CONFIRM
         )
         preview = {
             "capability_id": capability_id,
-            "permission_level": permission_level.name,
+            "permission_level": lvl_name,
             "exact_action": exact_action,
             "expected_impact": expected_impact,
             "readonly_precheck": readonly_precheck or "Read-only inspection required prior to elevation.",
-            "unattended_allowed": permission_level < PermissionLevel.LEVEL_4_CRITICAL,
+            "unattended_allowed": lvl_val < 4,
         }
         prompt = (
-            f"Approval required ({permission_level.name}): {exact_action}. "
+            f"Approval required ({lvl_name}): {exact_action}. "
             f"Expected impact: {expected_impact}"
         )
         record = self.perm_mgr.stage_confirmation(
@@ -65,7 +70,7 @@ class SecurityApprovalManager:
                 execution_id=mission_id,
                 task_id=task_id,
                 intent=capability_id,
-                app="wesker",
+                app=agent_id,
                 entity=exact_action[:300],
                 risk_tier=tier.value,
                 status="awaiting_approval",

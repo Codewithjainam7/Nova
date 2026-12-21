@@ -1331,16 +1331,28 @@ Return exactly ONE JSON object matching this schema. Do not output markdown, jus
             goal = Goal(primary_goal=f"Open {app_raw.capitalize()} on phone")
             return Plan(plan_id=str(uuid.uuid4()), intent=intent, goal=goal, tasks=[task])
 
-        # 6. Open generic desktop application (Only for true desktop apps, NOT phone/mobile apps)
+        # 6. Open generic desktop application (Only for true desktop apps, NOT compound requests or phone/mobile apps)
         if (clean_lower.startswith("open ") or clean_lower.startswith("launch ")) and not any(k in clean_lower for k in ["msg", "message", "send", "whatsapp", "telegram", "instagram", "insta", "text", "phone"]):
+            try:
+                from backend.desktop.windows_maintenance import is_windows_update_query
+                if is_windows_update_query(clean_lower):
+                    return None
+            except Exception:
+                pass
             app_name = re.sub(r'^(?:open|launch)\s+', '', clean_lower).strip()
-            task = Task(
-                task_id=str(uuid.uuid4()),
-                description=f"Launch {app_name.capitalize()}",
-                required_tools=["desktop"],
-                risk=RiskLevel.LOW,
-                action_metadata={"app": app_name, "intent": "open_app", "desktop_action": "APP_LAUNCH"}
+            # Avoid greedily treating multi-step sentences like "open settings and check if there are any updates" as an app name
+            is_compound_request = (
+                len(app_name.split()) > 4
+                and any(tok in f" {app_name} " for tok in (" and ", " then ", " if ", " whether ", " check ", " tell ", " find "))
             )
-            return Plan(plan_id=str(uuid.uuid4()), intent=Intent(primary_intent=IntentType.LAUNCH_APPLICATION, confidence=0.95, raw_query=query), goal=Goal(primary_goal=f"Launch {app_name.capitalize()}"), tasks=[task])
+            if not is_compound_request and app_name:
+                task = Task(
+                    task_id=str(uuid.uuid4()),
+                    description=f"Launch {app_name.capitalize()}",
+                    required_tools=["desktop"],
+                    risk=RiskLevel.LOW,
+                    action_metadata={"app": app_name, "intent": "open_app", "desktop_action": "APP_LAUNCH"}
+                )
+                return Plan(plan_id=str(uuid.uuid4()), intent=Intent(primary_intent=IntentType.LAUNCH_APPLICATION, confidence=0.95, raw_query=query), goal=Goal(primary_goal=f"Launch {app_name.capitalize()}"), tasks=[task])
 
         return None

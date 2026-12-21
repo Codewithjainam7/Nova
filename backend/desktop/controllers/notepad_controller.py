@@ -8,6 +8,10 @@ import uiautomation as auto
 
 def _ensure_desktop():
     try:
+        ctypes.windll.ole32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED for worker threads
+    except Exception:
+        pass
+    try:
         user32 = ctypes.windll.user32
         h_default = user32.OpenDesktopW("Default", 0, False, 0x01FF)
         if h_default:
@@ -105,13 +109,26 @@ class NotepadController(AppController):
         except Exception:
             pass
 
-        # Fallback to keystroke injection
-        if not append:
-            auto.SendKeys("{Ctrl}a{Delete}")
-            time.sleep(0.1)
+        # Fallback to unicode SendInput (avoids SendKeys escaping bugs on Win11 RichEditD2DPT)
+        from backend.skydive.windows_control import WindowsInputDriver
 
-        # Send text in chunks for stability
-        auto.SendKeys(text)
+        drv = WindowsInputDriver()
+        if not append:
+            drv.press_combo("ctrl+a")
+            time.sleep(0.08)
+            drv.press_combo("del")
+            time.sleep(0.08)
+
+        if "\n" in text:
+            lines = text.split("\n")
+            for idx, line in enumerate(lines):
+                if line:
+                    drv.type_text(line)
+                if idx < len(lines) - 1:
+                    drv.press_combo("enter")
+        elif text:
+            drv.type_text(text)
+
         self.last_content = text
         return True
 

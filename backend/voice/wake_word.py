@@ -153,13 +153,16 @@ class WakeWordService:
             try:
                 from groq import Groq
                 client = Groq(api_key=self.groq_api_key)
-                res = client.audio.transcriptions.create(
-                    file=("audio.wav", wav_bytes),
-                    model="whisper-large-v3-turbo",
-                    response_format="json",
-                    language="en",
-                    prompt=None  # Never pass sentences in prompt to prevent Whisper echo hallucinations
-                )
+                stt_lang = (os.getenv("ADA_STT_LANGUAGE") or "").strip() or None
+                whisper_kwargs = {
+                    "file": ("audio.wav", wav_bytes),
+                    "model": "whisper-large-v3-turbo",
+                    "response_format": "json",
+                    "prompt": None,  # Never pass sentences in prompt to prevent Whisper echo hallucinations
+                }
+                if stt_lang:
+                    whisper_kwargs["language"] = stt_lang
+                res = client.audio.transcriptions.create(**whisper_kwargs)
                 text = (res.text or "").strip()
                 # Filter out known Whisper silence hallucinations
                 if text.lower().rstrip(".!?,") in HALLUCINATION_BLACK_LIST or len(text) < 3:
@@ -169,9 +172,9 @@ class WakeWordService:
             except Exception as e:
                 app_logger.warning(f"[WakeWord] Groq Whisper error: {e}. Falling back to Google Speech.")
 
-        # 2. Fallback: Free Google Speech Recognizer
+        # 2. Fallback: Free Google Speech Recognizer (en-IN handles English + Hinglish well)
         try:
-            text = self.recognizer.recognize_google(audio_data)
+            text = self.recognizer.recognize_google(audio_data, language=os.getenv("ADA_GOOGLE_STT_LANG", "en-IN"))
             return (text or "").strip()
         except Exception:
             return ""

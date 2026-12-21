@@ -14,7 +14,13 @@ import os
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.agents.personas import ADA_PERSONA, LEON_PERSONA, WESKER_PERSONA, PersonaProfile
+from backend.agents.personas import (
+    ADA_PERSONA,
+    DIMITRESCU_PERSONA,
+    LEON_PERSONA,
+    WESKER_PERSONA,
+    PersonaProfile,
+)
 from backend.core.di import di_container
 from backend.core.logger import app_logger
 from backend.providers.schema import GenerationRequest, Message, ProviderType, Role
@@ -37,6 +43,7 @@ ALLOWED_PLAN_INTENTS: Dict[str, Dict[str, str]] = {
         "run_command": "windows_readonly",
         "restart_nova_service": "windows_service_allowlist",
         "security_advisory": "security_audit",
+        "laptop_activity_audit": "security_audit",
     },
     "leon": {
         "research": "research",
@@ -49,6 +56,13 @@ ALLOWED_PLAN_INTENTS: Dict[str, Dict[str, str]] = {
         "investigate_error": "project_tracking",
         "code_review": "project_tracking",
         "qa_analysis": "project_tracking",
+    },
+    "dimitrescu": {
+        "skydive_observe": "gui_observe",
+        "skydive_gui_action": "gui_control",
+        "install_software": "software_install",
+        "blender_script": "software_automation",
+        "run_practical": "software_automation",
     },
 }
 
@@ -211,6 +225,8 @@ class AgentCognitiveBrain:
             return LEON_PERSONA
         if key == "wesker":
             return WESKER_PERSONA
+        if key == "dimitrescu":
+            return DIMITRESCU_PERSONA
         return ADA_PERSONA
 
     async def plan_mission_steps(
@@ -225,8 +241,9 @@ class AgentCognitiveBrain:
             "You are planning a Three-Agent mission across ADA -> WESKER (Windows OS, telemetry, ports, "
             "processes, services, dev env, startup/secrets audit, allowlisted commands, security_advisory) "
             "and LEON (research, compare_options, project_tracking, docs_drafting, organize_files, "
-            "preview_files, browser_workflow, investigate_error, code_review, qa_analysis).\n"
-            "Return STRICT JSON ONLY: {\"steps\": [{\"agent\": \"wesker\"|\"leon\", \"intent\": \"...\", "
+            "preview_files, browser_workflow, investigate_error, code_review, qa_analysis) "
+            "and DIMITRESCU (skydive_observe, skydive_gui_action, install_software, blender_script, run_practical).\n"
+            "Return STRICT JSON ONLY: {\"steps\": [{\"agent\": \"wesker\"|\"leon\"|\"dimitrescu\", \"intent\": \"...\", "
             "\"title\": \"...\", \"depends_on_prev\": bool, \"inputs\": {...}}]}.\n"
             "Rules:\n"
             "- Max 3 steps. Only assign real intents listed above.\n"

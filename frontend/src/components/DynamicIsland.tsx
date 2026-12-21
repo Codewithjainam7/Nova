@@ -23,7 +23,6 @@ import {
   Mic,
   ArrowUp,
   Zap,
-  Smartphone,
   BatteryCharging,
   MessageSquare,
   Bell,
@@ -33,6 +32,7 @@ import {
   Laptop,
   X,
   Move,
+  AlignLeft,
   CheckCircle2,
   Trash2,
 } from 'lucide-react';
@@ -79,6 +79,20 @@ interface HardwareTelemetry {
   };
 }
 
+interface LyricsPayload {
+  found: boolean;
+  synced: boolean;
+  instrumental: boolean;
+  source?: string;
+  track_name?: string;
+  artist_name?: string;
+  has_devanagari?: boolean;
+  lines: { time: number; text: string }[];
+  plain_lines: string[];
+  roman_lines?: { time: number; text: string }[];
+  roman_plain_lines?: string[];
+}
+
 interface MediaTrack {
   title: string;
   artist: string;
@@ -90,7 +104,7 @@ interface MediaTrack {
   thumbnail: string | null;
 }
 
-type IslandTab = 'now-playing' | 'gaming-stats';
+type IslandTab = 'now-playing' | 'gaming-stats' | 'colors';
 type LightingMode = 'single' | 'multi' | 'rgb';
 type AutoColorStyle = 'full-rgb' | 'single-cycle';
 type RoamStyle = 'orbit' | 'dual' | 'sweep' | 'breathe' | 'comet' | 'aurora' | 'prism' | 'strobe';
@@ -958,6 +972,8 @@ export const DynamicIsland: React.FC = () => {
     setPendingConfirm,
     proactiveSuggestion,
     setProactiveSuggestion,
+    skydiveStatus,
+    setSkydiveStatus,
   } = useNovaStore();
   const { sendChat } = useNovaWebSocket();
 
@@ -1000,7 +1016,37 @@ export const DynamicIsland: React.FC = () => {
     } catch {}
   }, [soundProfileIdx]);
 
-  const [showLightingPanel, setShowLightingPanel] = useState(true);
+  const [showLyrics, setShowLyrics] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('nova_island_show_lyrics');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [useRomanLyrics, setUseRomanLyrics] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('nova_island_roman_lyrics') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [albumGlowEnabled, setAlbumGlowEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('nova_island_album_glow');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [albumPalette, setAlbumPalette] = useState<[string, string, string] | null>(null);
+  const [awayArmed, setAwayArmed] = useState<boolean>(false);
+  const [awayEtaIso, setAwayEtaIso] = useState<string | null>(null);
+  const [focusEndsAt, setFocusEndsAt] = useState<number | null>(null);
+  const [lyricsData, setLyricsData] = useState<LyricsPayload | null>(null);
+  const [lyricsLoading, setLyricsLoading] = useState(false);
+  const activeLyricRef = useRef<HTMLButtonElement | null>(null);
+  const lastLyricsKeyRef = useRef<string>('');
   const [isPinned, setIsPinned] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
@@ -1530,6 +1576,200 @@ export const DynamicIsland: React.FC = () => {
     return () => clearInterval(interval);
   }, []);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem('nova_island_show_lyrics', String(showLyrics));
+    } catch {}
+  }, [showLyrics]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nova_island_roman_lyrics', String(useRomanLyrics));
+    } catch {}
+  }, [useRomanLyrics]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('nova_island_album_glow', String(albumGlowEnabled));
+    } catch {}
+  }, [albumGlowEnabled]);
+
+  // Poll Away Guard status lightly for the 1-tap island pill
+  useEffect(() => {
+    let cancelled = false;
+    const pollAway = async () => {
+      try {
+        const r = await fetch('http://127.0.0.1:8000/api/away-mode');
+        if (!r.ok) return;
+        const d = await r.json();
+        if (cancelled) return;
+        const st = d?.away_mode || d?.state || d;
+        setAwayArmed(Boolean(st?.enabled));
+        setAwayEtaIso(st?.eta_at || null);
+      } catch {}
+    };
+    pollAway();
+    const id = window.setInterval(pollAway, 15000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  // Extract 3 vibrant dominant colors from current album art thumbnail
+  useEffect(() => {
+    const thumb = currentMedia?.thumbnail;
+    if (!thumb || !albumGlowEnabled) {
+      setAlbumPalette(null);
+      return;
+    }
+    let cancelled = false;
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (cancelled) return;
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 16;
+        canvas.height = 16;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, 16, 16);
+        const data = ctx.getImageData(0, 0, 16, 16).data;
+        const buckets: Record<number, { r: number; g: number; b: number; w: number }> = {};
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          const mx = Math.max(r, g, b);
+          const mn = Math.min(r, g, b);
+          const sat = mx === 0 ? 0 : (mx - mn) / mx;
+          const lum = (mx + mn) / 2;
+          if (lum < 28 || lum > 235) continue;
+          const key = ((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5);
+          const weight = 0.25 + sat * 2.5;
+          if (!buckets[key]) buckets[key] = { r: 0, g: 0, b: 0, w: 0 };
+          buckets[key].r += r * weight;
+          buckets[key].g += g * weight;
+          buckets[key].b += b * weight;
+          buckets[key].w += weight;
+        }
+        const sorted = Object.values(buckets)
+          .sort((a, b) => b.w - a.w)
+          .slice(0, 3)
+          .map((bk) => {
+            const rr = Math.round(bk.r / bk.w);
+            const gg = Math.round(bk.g / bk.w);
+            const bb = Math.round(bk.b / bk.w);
+            return `rgb(${rr}, ${gg}, ${bb})`;
+          });
+        if (sorted.length >= 1) {
+          setAlbumPalette([sorted[0], sorted[1] || sorted[0], sorted[2] || sorted[1] || sorted[0]]);
+        } else {
+          setAlbumPalette(null);
+        }
+      } catch {
+        setAlbumPalette(null);
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled) setAlbumPalette(null);
+    };
+    img.src = thumb;
+    return () => {
+      cancelled = true;
+    };
+  }, [currentMedia?.thumbnail, albumGlowEnabled]);
+
+  const handleToggleAwayGuard = async () => {
+    try {
+      if (awayArmed) {
+        const r = await fetch('http://127.0.0.1:8000/api/away-mode/return', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        if (r.ok) {
+          setAwayArmed(false);
+          setAwayEtaIso(null);
+          setRecentResponse('Away Guard disarmed — welcome back, Boss.');
+        }
+      } else {
+        const r = await fetch('http://127.0.0.1:8000/api/away-mode/enable', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ note: 'Quick-armed from Dynamic Island', eta_minutes: 30, armed_guard: true }),
+        });
+        if (r.ok) {
+          const d = await r.json().catch(() => ({}));
+          const st = d?.away_mode || d?.state || d;
+          setAwayArmed(true);
+          setAwayEtaIso(st?.eta_at || new Date(Date.now() + 30 * 60000).toISOString());
+          setRecentResponse('Away Guard armed for 30 min.');
+        }
+      }
+    } catch {}
+  };
+
+  const handleToggleFocusTimer = () => {
+    if (focusEndsAt && focusEndsAt > Date.now()) {
+      setFocusEndsAt(null);
+      setRecentResponse('Focus timer cleared.');
+    } else {
+      setFocusEndsAt(Date.now() + 25 * 60 * 1000);
+      setRecentResponse('25m Focus timer started.');
+    }
+  };
+
+  const timerLabel = (() => {
+    if (focusEndsAt && focusEndsAt > nowMs) {
+      const s = Math.max(0, Math.floor((focusEndsAt - nowMs) / 1000));
+      const mm = String(Math.floor(s / 60)).padStart(2, '0');
+      const ss = String(s % 60).padStart(2, '0');
+      return `${mm}:${ss}`;
+    }
+    if (awayArmed && awayEtaIso) {
+      const remMin = Math.max(0, Math.ceil((new Date(awayEtaIso).getTime() - nowMs) / 60000));
+      return remMin > 0 ? `${remMin}m` : 'ARMED';
+    }
+    return awayArmed ? 'ARMED' : '';
+  })();
+
+  // Fetch synced/plain lyrics whenever the playing track changes
+  useEffect(() => {
+    if (!currentMedia?.title) {
+      lastLyricsKeyRef.current = '';
+      setLyricsData(null);
+      setLyricsLoading(false);
+      return;
+    }
+    const key = `${currentMedia.title}::${currentMedia.artist || ''}`;
+    if (key === lastLyricsKeyRef.current) return;
+    lastLyricsKeyRef.current = key;
+
+    const controller = new AbortController();
+    setLyricsLoading(true);
+    setLyricsData(null);
+
+    const params = new URLSearchParams({
+      title: currentMedia.title,
+      artist: currentMedia.artist || '',
+      duration: String(Math.round(currentMedia.duration || 0)),
+    });
+    fetch(`http://127.0.0.1:8000/api/system/media/lyrics?${params.toString()}`, {
+      signal: controller.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (controller.signal.aborted) return;
+        setLyricsData(d?.lyrics || null);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setLyricsData(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLyricsLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [currentMedia?.title, currentMedia?.artist, currentMedia?.duration]);
+
   // Poll Real Windows GSMTC Media Controller
   useEffect(() => {
     let isMounted = true;
@@ -1869,24 +2109,11 @@ export const DynamicIsland: React.FC = () => {
     handleDispatch('what is my phone battery percentage');
   };
 
-  const handleLaunchTouchpad = async (e?: React.MouseEvent) => {
-    e?.stopPropagation();
-    try {
-      setIslandState('executing', 'Opening Ultra Touchpad on Phone...');
-      const res = await fetch('http://127.0.0.1:8000/api/devices/touchpad/launch', { method: 'POST' });
-      if (res.ok) {
-        const data = await res.json();
-        setRecentResponse(data.status === 'SUCCESS' ? 'Wireless Trackpad opened on phone!' : data.message || 'Could not launch touchpad.');
-      }
-      setIslandState('idle');
-    } catch {
-      setRecentResponse('Backend offline: cannot open touchpad.');
-      setIslandState('idle');
-    }
-  };
-
   const extraCardHeight =
-    (pendingConfirm ? 78 : 0) + (proactiveSuggestion ? 78 : 0) + (recentResponse ? 68 : 0);
+    (pendingConfirm ? 78 : 0) +
+    (proactiveSuggestion ? 78 : 0) +
+    (skydiveStatus?.active ? 72 : 0) +
+    (recentResponse ? 68 : 0);
 
   const topExtraLines = notificationQueue
     .slice(0, 3)
@@ -1909,16 +2136,19 @@ export const DynamicIsland: React.FC = () => {
             (expandedNotifId ? 92 : 0)
         );
 
+  const lyricsExtraHeight =
+    !showNotifications && activeTab === 'now-playing' && showLyrics && currentMedia ? 166 : 0;
+
   const expandedHeight =
     (showNotifications
       ? notifBodyEst
       : activeTab === 'gaming-stats'
       ? 500
-      : showLightingPanel
+      : activeTab === 'colors'
       ? lightingMode === 'rgb'
-        ? 684
-        : 650
-      : 370) + extraCardHeight;
+        ? 545
+        : 510
+      : 360) + extraCardHeight + lyricsExtraHeight;
 
   useEffect(() => {
     try {
@@ -2135,6 +2365,25 @@ export const DynamicIsland: React.FC = () => {
   const curSecClamped = Math.min(totalDur, Math.max(0, playbackSec));
   const initialPlayedW = Math.max(4, (currentMedia ? curSecClamped / totalDur : 0.35) * SVG_WIDTH);
 
+  let activeLyricIdx = -1;
+  if (lyricsData?.synced && lyricsData.lines.length > 0) {
+    const syncTime = curSecClamped + 0.35;
+    for (let i = 0; i < lyricsData.lines.length; i++) {
+      if (lyricsData.lines[i].time <= syncTime) {
+        activeLyricIdx = i;
+      } else {
+        break;
+      }
+    }
+  }
+  useEffect(() => {
+    if (expanded && showLyrics && activeTab === 'now-playing' && !showNotifications && activeLyricRef.current) {
+      try {
+        activeLyricRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch {}
+    }
+  }, [activeLyricIdx, expanded, showLyrics, activeTab, showNotifications]);
+
   const effectiveVolume = isMuted ? 0 : volumeLevel;
   const VolumeIcon = effectiveVolume === 0 ? VolumeX : effectiveVolume < 50 ? Volume1 : Volume2;
   const activePreset = intensity <= 40 ? 'Low' : intensity <= 78 ? 'Med' : 'Max';
@@ -2169,6 +2418,10 @@ export const DynamicIsland: React.FC = () => {
   const ramGbStr = roundTo(telemetry.memory.used_gb || 12.6, 1);
 
   const buildPatternGradient = (): string => {
+    if (albumGlowEnabled && albumPalette && currentMedia) {
+      const [a0, a1, a2] = albumPalette;
+      return `conic-gradient(from 0deg, ${a0} 0deg, ${a1} 120deg, ${a2} 240deg, ${a0} 360deg)`;
+    }
     const c0 = activeColor.hex;
     const c1 = activeColor.secondary;
     const c2 = activeColor.tertiary;
@@ -2482,8 +2735,23 @@ export const DynamicIsland: React.FC = () => {
                   </div>
                 ) : topNotif ? (
                   <NotificationAppIcon platform={topNotif.platform} pkg={topNotif.pkg} size="xs" />
+                ) : skydiveStatus?.active ? (
+                  <img
+                    src="./agents/dimitrescu.jpg"
+                    alt="DIMITRESCU"
+                    draggable={false}
+                    className="w-6 h-6 rounded-full object-cover object-top ring-1 ring-amber-400/70 shrink-0"
+                  />
                 ) : (
-                  <span className={clsx('w-2 h-2 rounded-full shrink-0', isVoiceActive ? 'bg-emerald-400 animate-ping' : 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]')} />
+                  <img
+                    src="./agents/ada.jpg"
+                    alt="ADA"
+                    draggable={false}
+                    className={clsx(
+                      'w-6 h-6 rounded-full object-cover object-top shrink-0 ring-1',
+                      isVoiceActive ? 'ring-emerald-400 shadow-[0_0_8px_#34d399]' : 'ring-rose-400/70'
+                    )}
+                  />
                 )}
 
                 <span className="text-[12px] font-semibold text-white truncate tracking-tight">
@@ -2491,6 +2759,8 @@ export const DynamicIsland: React.FC = () => {
                     ? currentMedia.title
                     : topNotif
                     ? topNotif.sender
+                    : skydiveStatus?.active
+                    ? `DIMITRESCU • ${skydiveStatus.target_app || skydiveStatus.mode}`
                     : activeTab === 'gaming-stats'
                     ? `${telemetry.display.hz || 144}Hz • ${telemetry.gpu.temp}°C • RTX 3050`
                     : 'ADA • NEURAL LINK'}
@@ -2498,6 +2768,22 @@ export const DynamicIsland: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 shrink-0" style={{ WebkitAppRegion: 'no-drag' } as any}>
+                {skydiveStatus?.active && (
+                  <button
+                    type="button"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      try {
+                        await fetch('http://127.0.0.1:8000/api/skydive/stop', { method: 'POST' });
+                      } catch {}
+                      setSkydiveStatus(null);
+                    }}
+                    title="Emergency Stop Skydive (Esc×2)"
+                    className="px-2 py-0.5 rounded-full bg-rose-500/25 hover:bg-rose-500/45 border border-rose-400/50 text-[10px] font-semibold text-rose-100 cursor-pointer transition-colors"
+                  >
+                    Stop
+                  </button>
+                )}
                 {hasNotifs && (
                   <button
                     type="button"
@@ -2578,12 +2864,16 @@ export const DynamicIsland: React.FC = () => {
 
               {/* Header Bar */}
               <div className="flex items-center justify-between gap-2">
-                <div className="relative grid grid-cols-2 p-1 rounded-full bg-white/[0.05] border border-white/[0.07] w-[236px]">
+                <div className="relative grid grid-cols-3 p-1 rounded-full bg-white/[0.05] border border-white/[0.07] w-[264px] shrink-0">
                   {!showNotifications && (
                     <div
                       className={clsx(
-                        'pointer-events-none absolute top-1 bottom-1 w-[calc(50%-4px)] rounded-full bg-white/[0.15] shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
-                        activeTab === 'gaming-stats' ? 'translate-x-full' : 'translate-x-0'
+                        'pointer-events-none absolute top-1 bottom-1 w-[calc(33.333%-3px)] rounded-full bg-white/[0.15] shadow-[inset_0_1px_0_rgba(255,255,255,0.24)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)]',
+                        activeTab === 'gaming-stats'
+                          ? 'translate-x-full'
+                          : activeTab === 'colors'
+                          ? 'translate-x-[200%]'
+                          : 'translate-x-0'
                       )}
                       style={{ left: '4px' }}
                     />
@@ -2596,12 +2886,12 @@ export const DynamicIsland: React.FC = () => {
                       setActiveTab('now-playing');
                     }}
                     className={clsx(
-                      'relative z-10 flex items-center justify-center gap-1.5 py-1.5 rounded-full text-[11.5px] font-semibold tracking-tight transition-colors cursor-pointer',
+                      'relative z-10 flex items-center justify-center gap-1 py-1.5 rounded-full text-[11px] font-semibold tracking-tight transition-colors cursor-pointer whitespace-nowrap',
                       !showNotifications && activeTab === 'now-playing' ? 'text-white' : 'text-white/50 hover:text-white/85'
                     )}
                   >
-                    <Music className="w-3.5 h-3.5" />
-                    <span>Now Playing</span>
+                    <Music className="w-3.5 h-3.5 shrink-0" />
+                    <span>Playing</span>
                   </button>
                   <button
                     type="button"
@@ -2611,12 +2901,27 @@ export const DynamicIsland: React.FC = () => {
                       setActiveTab('gaming-stats');
                     }}
                     className={clsx(
-                      'relative z-10 flex items-center justify-center gap-1.5 py-1.5 rounded-full text-[11.5px] font-semibold tracking-tight transition-colors cursor-pointer',
+                      'relative z-10 flex items-center justify-center gap-1 py-1.5 rounded-full text-[11px] font-semibold tracking-tight transition-colors cursor-pointer whitespace-nowrap',
                       !showNotifications && activeTab === 'gaming-stats' ? 'text-white' : 'text-white/50 hover:text-white/85'
                     )}
                   >
-                    <Activity className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Gaming &amp; Stats</span>
+                    <Activity className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Stats</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setShowNotifications(false);
+                      setActiveTab('colors');
+                    }}
+                    className={clsx(
+                      'relative z-10 flex items-center justify-center gap-1 py-1.5 rounded-full text-[11px] font-semibold tracking-tight transition-colors cursor-pointer whitespace-nowrap',
+                      !showNotifications && activeTab === 'colors' ? 'text-white' : 'text-white/50 hover:text-white/85'
+                    )}
+                  >
+                    <Palette className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                    <span>Colors</span>
                   </button>
                 </div>
 
@@ -2671,26 +2976,17 @@ export const DynamicIsland: React.FC = () => {
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (!showNotifications && activeTab === 'now-playing') {
-                        setShowLightingPanel((s) => !s);
-                      } else {
-                        const idx = THEME_COLORS.findIndex((c) => c.id === selectedColorId);
-                        setSelectedColorId(THEME_COLORS[(idx + 1) % THEME_COLORS.length].id);
-                      }
+                      setShowLyrics((s) => !s);
                     }}
-                    title="Toggle Lighting Mode Panel"
+                    title="Toggle Live Lyrics"
                     className={clsx(
-                      'h-8 px-2.5 rounded-full flex items-center gap-1.5 border transition-all cursor-pointer active:scale-90',
-                      !showNotifications && activeTab === 'now-playing' && showLightingPanel
-                        ? 'bg-white/[0.14] border-white/22 text-white'
-                        : 'bg-white/[0.04] border-white/[0.08] text-white/65 hover:text-white hover:bg-white/[0.1]'
+                      'w-8 h-8 rounded-full flex items-center justify-center border transition-all cursor-pointer active:scale-90',
+                      showLyrics
+                        ? 'bg-cyan-500/20 border-cyan-400/45 text-cyan-200'
+                        : 'bg-white/[0.04] border-white/[0.08] text-white/60 hover:text-white hover:bg-white/[0.1]'
                     )}
                   >
-                    <span
-                      className="w-2.5 h-2.5 rounded-full"
-                      style={{ background: 'conic-gradient(from 0deg, #22c55e, #06b6d4, #a855f7, #ec4899, #f59e0b, #22c55e)' }}
-                    />
-                    <Palette className="w-3.5 h-3.5" />
+                    <AlignLeft className="w-3.5 h-3.5" />
                   </button>
 
                   <button
@@ -2842,7 +3138,7 @@ export const DynamicIsland: React.FC = () => {
                           <p className="text-[11.5px] text-white/45 mt-0.5">
                             {phoneStats.connected
                               ? 'No unread notifications from POCO X6 Neo'
-                              : 'Turn on Wireless Debugging or click Test Msg below'}
+                              : 'Turn on Wireless Debugging to mirror phone notifications'}
                           </p>
                         </div>
                         <div className="mt-1 flex items-center gap-2">
@@ -3062,32 +3358,156 @@ export const DynamicIsland: React.FC = () => {
                       </div>
                     </div>
 
-                    {/* Recessed Lighting Mode Panel */}
-                    {showLightingPanel && (
+                    {/* Live Synced Lyrics Card */}
+                    {showLyrics && currentMedia && (
                       <div
-                        className="rounded-2xl px-3.5 py-0.5 divide-y divide-white/[0.06]"
-                        style={{ background: 'rgba(255, 255, 255, 0.032)', border: '1px solid rgba(255, 255, 255, 0.06)' }}
+                        className="rounded-2xl px-3.5 py-2.5 flex flex-col gap-1.5"
+                        style={{
+                          background: 'rgba(255, 255, 255, 0.035)',
+                          border: '1px solid rgba(255, 255, 255, 0.07)',
+                        }}
                       >
+                        <div className="flex items-center justify-between text-[10px] font-semibold tracking-wider text-white/50 uppercase">
+                          <span className="flex items-center gap-1.5">
+                            <AlignLeft className="w-3 h-3 text-cyan-300" />
+                            <span>
+                              {lyricsData?.synced
+                                ? 'Live Lyrics'
+                                : lyricsData?.found && !lyricsData?.instrumental
+                                ? 'Lyrics (Unsynced)'
+                                : 'Lyrics'}
+                            </span>
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {lyricsData?.has_devanagari && (
+                              <button
+                                type="button"
+                                onClick={() => setUseRomanLyrics((v) => !v)}
+                                title="Toggle Hinglish (Romanized) / Devanagari lyrics"
+                                className={clsx(
+                                  'px-1.5 py-0.5 rounded-md text-[9.5px] font-semibold border cursor-pointer transition-all normal-case',
+                                  useRomanLyrics
+                                    ? 'bg-cyan-500/25 border-cyan-400/50 text-cyan-100'
+                                    : 'bg-white/[0.06] border-white/10 text-white/65 hover:text-white'
+                                )}
+                              >
+                                {useRomanLyrics ? 'हिं' : 'EN'}
+                              </button>
+                            )}
+                            {lyricsData?.synced && (
+                              <span className="text-[9.5px] normal-case font-normal text-white/35">
+                                Click any line to seek
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {lyricsLoading ? (
+                          <div className="py-3 text-center text-[12px] text-white/45">
+                            Finding lyrics for {currentMedia.title}...
+                          </div>
+                        ) : lyricsData?.instrumental ? (
+                          <div className="py-3 text-center text-[12px] text-white/55">
+                            ♪ Instrumental track
+                          </div>
+                        ) : lyricsData?.synced && lyricsData.lines.length > 0 ? (
+                          <div className="max-h-[140px] overflow-y-auto cyber-scrollbar flex flex-col gap-1.5 pr-1 scroll-smooth">
+                            {(useRomanLyrics && lyricsData.has_devanagari && lyricsData.roman_lines?.length
+                              ? lyricsData.roman_lines
+                              : lyricsData.lines
+                            ).map((line, idx) => {
+                              const isActive = idx === activeLyricIdx;
+                              const isPast = activeLyricIdx >= 0 && idx < activeLyricIdx;
+                              const isNext = activeLyricIdx >= 0 && idx === activeLyricIdx + 1;
+                              return (
+                                <button
+                                  key={`${line.time}-${idx}`}
+                                  type="button"
+                                  ref={isActive ? activeLyricRef : undefined}
+                                  onClick={() => handleSeek(line.time / Math.max(1, totalDur))}
+                                  className={clsx(
+                                    'text-left leading-snug rounded-lg px-2.5 py-1 transition-all duration-200 cursor-pointer',
+                                    isActive
+                                      ? 'text-[14.5px] font-semibold text-white bg-white/[0.08]'
+                                      : isNext
+                                      ? 'text-[12.5px] font-medium text-white/55 hover:text-white/85'
+                                      : isPast
+                                      ? 'text-[12px] text-white/30 hover:text-white/65'
+                                      : 'text-[12px] text-white/35 hover:text-white/70'
+                                  )}
+                                  style={
+                                    isActive
+                                      ? { textShadow: '0 0 14px rgba(56,189,248,0.45)' }
+                                      : undefined
+                                  }
+                                >
+                                  {line.text}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        ) : lyricsData?.plain_lines && lyricsData.plain_lines.length > 0 ? (
+                          <div className="max-h-[140px] overflow-y-auto cyber-scrollbar flex flex-col gap-1.5 pr-1">
+                            {(useRomanLyrics && lyricsData.has_devanagari && lyricsData.roman_plain_lines?.length
+                              ? lyricsData.roman_plain_lines
+                              : lyricsData.plain_lines
+                            ).map((ln, idx) => (
+                              <div key={idx} className="text-[12.5px] leading-snug text-white/70 px-1.5">
+                                {ln}
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="py-3 text-center text-[12px] text-white/40">
+                            No lyrics found for this track
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ) : activeTab === 'colors' ? (
+                  /* ================= TAB 3: COLOR & LIGHTING SETTINGS ================= */
+                  <div className="flex flex-col gap-3">
+                    <div
+                      className="rounded-2xl px-3.5 py-1 divide-y divide-white/[0.06]"
+                      style={{ background: 'rgba(255, 255, 255, 0.032)', border: '1px solid rgba(255, 255, 255, 0.06)' }}
+                    >
                         <div className="py-2 flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-white/65 uppercase shrink-0">
                             <Sparkles className="w-3.5 h-3.5" style={{ color: activeColor.isChroma ? '#38bdf8' : activeColor.hex }} />
                             <span>Lighting Mode</span>
                           </div>
-                          <div className="flex items-center p-0.5 rounded-full bg-white/[0.045] border border-white/[0.06]">
-                            {LIGHTING_MODES.map((m) => (
-                              <button
-                                key={m.id}
-                                type="button"
-                                onClick={() => setLightingMode(m.id)}
-                                className={clsx(
-                                  'px-2.5 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap transition-all cursor-pointer',
-                                  lightingMode === m.id ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]' : 'text-white/50 hover:text-white/85'
-                                )}
-                              >
-                                {m.label}
-                              </button>
-                            ))}
+                            <div className="flex items-center p-0.5 rounded-full bg-white/[0.045] border border-white/[0.06]">
+                              {LIGHTING_MODES.map((m) => (
+                                <button
+                                  key={m.id}
+                                  type="button"
+                                  onClick={() => setLightingMode(m.id)}
+                                  className={clsx(
+                                    'px-2.5 py-0.5 rounded-full text-[10.5px] font-medium whitespace-nowrap transition-all cursor-pointer',
+                                    lightingMode === m.id ? 'bg-white/[0.16] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]' : 'text-white/50 hover:text-white/85'
+                                  )}
+                                >
+                                  {m.label}
+                                </button>
+                              ))}
+                            </div>
                           </div>
+
+                        <div className="py-1.5 flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-medium text-white/50 uppercase tracking-wider">Album-Art Glow</span>
+                          <button
+                            type="button"
+                            onClick={() => setAlbumGlowEnabled((v) => !v)}
+                            className={clsx(
+                              'px-2.5 py-0.5 rounded-full text-[10px] font-semibold border cursor-pointer transition-all',
+                              albumGlowEnabled
+                                ? 'bg-emerald-500/20 border-emerald-400/45 text-emerald-100'
+                                : 'bg-white/[0.05] border-white/10 text-white/50 hover:text-white/80'
+                            )}
+                          >
+                            {albumGlowEnabled ? (albumPalette ? 'Matched Art' : 'On (Waiting Art)') : 'Off'}
+                          </button>
                         </div>
 
                         {lightingMode === 'rgb' && (
@@ -3233,7 +3653,6 @@ export const DynamicIsland: React.FC = () => {
                           ))}
                         </div>
                       </div>
-                    )}
                   </div>
                 ) : (
                   /* ================= TAB 2: 2x2 APPLE BENTO GAMING & REAL STATS GRID ================= */
@@ -3436,6 +3855,33 @@ export const DynamicIsland: React.FC = () => {
                 </div>
               )}
 
+              {/* SKYDIVE ACTIVE LIVE CONTROL BAR */}
+              {skydiveStatus?.active && (
+                <div className="w-full p-2.5 rounded-2xl bg-rose-500/15 border border-rose-400/40 flex flex-col gap-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-rose-200 font-semibold flex items-center gap-1.5">
+                      <Activity className="w-3.5 h-3.5 text-rose-400 animate-pulse shrink-0" />
+                      DIMITRESCU • Skydive ({skydiveStatus.target_app || skydiveStatus.mode})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await fetch('http://127.0.0.1:8000/api/skydive/stop', { method: 'POST' });
+                        } catch {}
+                        setSkydiveStatus(null);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/30 hover:bg-rose-500/50 border border-rose-400/60 text-rose-100 font-medium cursor-pointer"
+                    >
+                      Stop (Esc×2)
+                    </button>
+                  </div>
+                  {skydiveStatus.last_action && (
+                    <div className="text-white/85 text-[11px] leading-snug truncate">{skydiveStatus.last_action}</div>
+                  )}
+                </div>
+              )}
+
               {/* LIVE RESPONSE PREVIEW CARD */}
               {recentResponse && (
                 <div className="w-full p-2.5 rounded-2xl bg-white/[0.07] border border-white/10 flex items-start justify-between gap-2 text-xs">
@@ -3501,17 +3947,29 @@ export const DynamicIsland: React.FC = () => {
               <div className="grid grid-cols-6 gap-1.5">
                 {[
                   { label: 'Briefing', icon: Zap, iconColor: 'text-amber-400', hover: 'hover:border-amber-400/45 hover:bg-amber-400/[0.12]', action: () => handleDispatch('give me my morning briefing') },
-                  { label: 'Touchpad', icon: Smartphone, iconColor: 'text-cyan-400', hover: 'hover:border-cyan-400/45 hover:bg-cyan-400/[0.12]', action: () => handleLaunchTouchpad() },
                   {
-                    label: phoneStats.connected ? `Phone ${phoneStats.battery ?? 80}%` : 'Phone: Sync',
+                    label: awayArmed ? (timerLabel ? `Away ${timerLabel}` : 'Away ON') : 'Away',
+                    icon: Shield,
+                    iconColor: awayArmed ? 'text-emerald-300' : 'text-amber-300',
+                    hover: awayArmed ? 'border-emerald-400/50 bg-emerald-500/[0.16]' : 'hover:border-amber-400/45 hover:bg-amber-400/[0.12]',
+                    action: () => handleToggleAwayGuard(),
+                  },
+                  {
+                    label: focusEndsAt && focusEndsAt > nowMs ? timerLabel : 'Focus 25m',
+                    icon: Sparkles,
+                    iconColor: focusEndsAt && focusEndsAt > nowMs ? 'text-fuchsia-300' : 'text-indigo-300',
+                    hover: focusEndsAt && focusEndsAt > nowMs ? 'border-fuchsia-400/50 bg-fuchsia-500/[0.16]' : 'hover:border-indigo-400/45 hover:bg-indigo-400/[0.12]',
+                    action: () => handleToggleFocusTimer(),
+                  },
+                  {
+                    label: phoneStats.connected ? `Phone ${phoneStats.battery ?? 80}%` : 'Phone',
                     icon: BatteryCharging,
                     iconColor: 'text-emerald-400',
                     hover: 'hover:border-emerald-400/45 hover:bg-emerald-400/[0.12]',
                     action: () => handleCheckPhoneStatus(),
                   },
                   { label: 'Message', icon: MessageSquare, iconColor: 'text-sky-400', hover: 'hover:border-sky-400/45 hover:bg-sky-400/[0.12]', action: () => { setInputValue('msg '); inputRef.current?.focus(); } },
-                  { label: 'Test Msg', icon: Bell, iconColor: 'text-teal-400', hover: 'hover:border-teal-400/45 hover:bg-teal-400/[0.12]', action: handleSimulateMessage },
-                  { label: 'Lock PC', icon: Shield, iconColor: 'text-rose-400', hover: 'hover:border-rose-400/50 hover:bg-rose-500/[0.16]', action: () => handleDispatch('lock my laptop') },
+                  { label: 'Lock', icon: Shield, iconColor: 'text-rose-400', hover: 'hover:border-rose-400/50 hover:bg-rose-500/[0.16]', action: () => handleDispatch('lock my laptop') },
                 ].map((pill) => {
                   const Icon = pill.icon;
                   return (

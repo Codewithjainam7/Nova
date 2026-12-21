@@ -125,6 +125,7 @@ const VOICE_PREVIEW_SAMPLES: Record<string, string> = {
   ada: 'ADA systems online. All monitoring and autonomous workflows are standing by, sir.',
   leon: 'Leon S. Kennedy reporting. Research findings are compiled and verified.',
   wesker: 'Albert Wesker here. All system diagnostics and security audits are within parameters.',
+  dimitrescu: 'Lady Alcina Dimitrescu here. Visual screen automation, Blender scripting, and software workflows await your command.',
 };
 
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || 'http://127.0.0.1:8000';
@@ -170,7 +171,7 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
     const key = agentId.trim().toLowerCase();
     const spoken = (text || '').trim() || VOICE_PREVIEW_SAMPLES[key];
     if (!spoken) return;
-    const isRvc = key === 'leon' || key === 'wesker';
+    const isRvc = key === 'leon' || key === 'wesker' || key === 'dimitrescu';
     notify(isRvc ? `Synthesizing ${key.toUpperCase()} RVC voice...` : `Speaking as ${key.toUpperCase()}...`);
     speakResponse(spoken, key === 'ada' ? undefined : key);
   };
@@ -461,17 +462,47 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
       </div>
 
       {/* AGENT ROSTER + GIT STATUS STRIP */}
-      <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-        {agents.map((ag) => (
-          <div key={ag.agent_id} className="p-3.5 rounded-xl bg-black/40 border border-white/12 space-y-1.5">
+      <div className="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-6 gap-3">
+        {agents.map((ag) => {
+          const agKey = ag.agent_id.toLowerCase();
+          const avatarMap: Record<string, { src: string; ring: string }> = {
+            ada: { src: './agents/ada.jpg', ring: 'ring-rose-500/60' },
+            leon: { src: './agents/leon.jpg', ring: 'ring-sky-400/60' },
+            wesker: { src: './agents/wesker.jpg', ring: 'ring-emerald-400/60' },
+            dimitrescu: { src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/60' },
+          };
+          const avatar = avatarMap[agKey];
+          const isSpeakingThis = voiceStatus.active && (voiceStatus.agent || 'ada') === agKey;
+          return (
+          <div key={ag.agent_id} className="p-3.5 rounded-xl bg-black/40 border border-white/12 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 font-bold text-xs uppercase tracking-wider text-white">
-                <Bot className="w-3.5 h-3.5 text-cyan-300" />
-                {ag.agent_id}
+              <div className="flex items-center gap-2.5 min-w-0">
+                {avatar ? (
+                  <img
+                    src={avatar.src}
+                    alt={ag.name}
+                    draggable={false}
+                    className={clsx(
+                      'w-10 h-10 rounded-xl object-cover object-top shrink-0 ring-2 transition-shadow',
+                      avatar.ring,
+                      isSpeakingThis && 'ring-emerald-400 shadow-[0_0_14px_rgba(52,211,153,0.65)]',
+                    )}
+                  />
+                ) : (
+                  <div className="w-10 h-10 rounded-xl bg-white/[0.06] border border-white/10 flex items-center justify-center shrink-0">
+                    <Bot className="w-4 h-4 text-cyan-300" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="font-bold text-xs uppercase tracking-wider text-white truncate">
+                    {ag.agent_id}
+                  </div>
+                  <div className="text-[11px] text-slate-300 truncate">{ag.name}</div>
+                </div>
               </div>
               <span
                 className={clsx(
-                  'text-[10px] font-mono px-2 py-0.5 rounded-full',
+                  'text-[10px] font-mono px-2 py-0.5 rounded-full shrink-0',
                   ag.status === 'available'
                     ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/35'
                     : ag.status === 'busy'
@@ -482,19 +513,18 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
                 {ag.status}
               </span>
             </div>
-            <div className="text-xs text-slate-300 truncate">{ag.name}</div>
             <div className="flex items-center justify-between gap-2">
               <div className="text-[11px] font-mono text-slate-400 truncate">
                 {ag.cli_version ? `CLI ${ag.cli_version}` : ag.permission_level}
               </div>
-              {VOICE_PREVIEW_SAMPLES[ag.agent_id.toLowerCase()] && (
+              {VOICE_PREVIEW_SAMPLES[agKey] && (
                 <button
                   type="button"
                   onClick={() => handlePlayAgentVoice(ag.agent_id)}
-                  title={agentVoices[ag.agent_id.toLowerCase()]?.engine || `Test ${ag.agent_id.toUpperCase()} voice`}
+                  title={agentVoices[agKey]?.engine || `Test ${ag.agent_id.toUpperCase()} voice`}
                   className={clsx(
                     'px-2 py-0.5 rounded-full text-[10px] font-mono border flex items-center gap-1 cursor-pointer shrink-0 transition-colors',
-                    voiceStatus.active && (voiceStatus.agent || 'ada') === ag.agent_id.toLowerCase()
+                    isSpeakingThis
                       ? 'bg-emerald-500/25 border-emerald-400/60 text-emerald-100'
                       : 'bg-cyan-500/15 border-cyan-400/35 text-cyan-200 hover:bg-cyan-500/30',
                   )}
@@ -502,21 +532,22 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
                   <Volume2
                     className={clsx(
                       'w-3 h-3',
-                      voiceStatus.active && (voiceStatus.agent || 'ada') === ag.agent_id.toLowerCase() && 'animate-pulse',
+                      isSpeakingThis && 'animate-pulse',
                     )}
                   />
-                  {voiceStatus.active && (voiceStatus.agent || 'ada') === ag.agent_id.toLowerCase()
+                  {isSpeakingThis
                     ? voiceStatus.phase === 'synthesizing'
                       ? 'Synth...'
                       : 'Speaking'
-                    : agentVoices[ag.agent_id.toLowerCase()]?.available && (ag.agent_id.toLowerCase() === 'leon' || ag.agent_id.toLowerCase() === 'wesker')
+                    : agentVoices[agKey]?.available && (agKey === 'leon' || agKey === 'wesker' || agKey === 'dimitrescu')
                     ? 'RVC Voice'
                     : 'Voice'}
                 </button>
               )}
             </div>
           </div>
-        ))}
+          );
+        })}
 
         <div className="p-3.5 rounded-xl bg-black/40 border border-emerald-500/25 space-y-1.5">
           <div className="flex items-center gap-1.5 font-bold text-xs uppercase tracking-wider text-emerald-300">

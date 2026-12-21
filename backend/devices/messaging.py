@@ -52,18 +52,51 @@ class MessagingHub:
     def _ensure_provider(self):
         if self.provider_manager is None:
             try:
+                from backend.core.di import di_container
                 from backend.providers.core import AIProviderManager
-                self.provider_manager = AIProviderManager()
-                self.provider_manager.bootstrap()
+
+                existing = di_container.resolve(AIProviderManager)
+                if existing is not None:
+                    self.provider_manager = existing
+                else:
+                    self.provider_manager = AIProviderManager()
+                    self.provider_manager.bootstrap()
             except Exception as e:
                 app_logger.warning(f"[MessagingHub] AIProviderManager init fallback: {e}")
+
+    @staticmethod
+    def _should_use_llm_draft(sender: str, platform: str, message: str) -> bool:
+        """Avoids burning daily free-tier LLM quotas on game raids, reels, and promo notifications."""
+        plat = (platform or "").lower().strip()
+        msg_low = (message or "").lower().strip()
+        # Only draft via LLM for actual chat platforms unless explicitly enabled for all
+        if plat not in {"whatsapp", "instagram", "telegram", "sms", "messages"}:
+            return False
+        skip_markers = (
+            "shared an instant",
+            "sent you a reel",
+            "sent a reel",
+            "sent you a post",
+            "sent you a video",
+            "sent an attachment",
+            "liked a message",
+            "reacted to",
+            "missed voice call",
+            "missed video call",
+            "village is being raided",
+        )
+        if any(m in msg_low for m in skip_markers):
+            return False
+        return len(msg_low) >= 4
 
     async def draft_reply(self, sender: str, platform: str, message: str) -> str:
         """
         Synthesizes a smart, natural, contextual reply draft from Jainam's perspective
         using ADA's AI provider. Falls back to deterministic heuristics if AI is offline.
         """
-        self._ensure_provider()
+        use_llm = self._should_use_llm_draft(sender, platform, message)
+        if use_llm:
+            self._ensure_provider()
 
         prompt = (
             f"You are ADA, the personal AI assistant for Jainam.\n"
@@ -74,7 +107,7 @@ class MessagingHub:
             f"Rules: Return ONLY the exact reply text. Do NOT add quotes, greetings, or prefixes."
         )
 
-        if self.provider_manager:
+        if use_llm and self.provider_manager:
             try:
                 from backend.providers.schema import GenerationRequest, Message, Role, CognitiveDomain
                 req = GenerationRequest(

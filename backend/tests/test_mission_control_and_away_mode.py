@@ -194,12 +194,12 @@ class TestMissionControlAPIAndAuth(unittest.TestCase):
         ):
             self.assertEqual(self.client.get(route).status_code, 401, f"Expected 401 on {route}")
 
-        # 2. /api/agents shows ADA, LEON, WESKER, Antigravity + Git status preserving uncommitted edits
+        # 2. /api/agents shows ADA, LEON, WESKER, DIMITRESCU, Antigravity + Git status preserving uncommitted edits
         ag_resp = self.client.get("/api/agents", headers=self.headers)
         self.assertEqual(ag_resp.status_code, 200)
         ag_data = ag_resp.json()
         ids = {a["agent_id"] for a in ag_data["agents"]}
-        self.assertEqual(ids, {"ada", "leon", "wesker", "antigravity"})
+        self.assertEqual(ids, {"ada", "leon", "wesker", "dimitrescu", "antigravity"})
         self.assertTrue(ag_data["git"]["ok"])
 
         # 3. Create mission, pause, resume, stage approval -> resolve remotely, and toggle Away Mode

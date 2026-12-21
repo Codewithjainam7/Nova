@@ -10,12 +10,28 @@ interface ResponseOverlayProps {
   isProcessing: boolean;
 }
 
+const RESPONSE_AVATARS: Record<string, { label: string; src: string; ring: string; titleColor: string }> = {
+  ada: { label: 'ADA DIRECTIVE RESPONSE', src: './agents/ada.jpg', ring: 'ring-rose-500/60', titleColor: 'text-rose-300' },
+  leon: { label: 'LEON DIRECTIVE RESPONSE', src: './agents/leon.jpg', ring: 'ring-sky-400/60', titleColor: 'text-sky-300' },
+  wesker: { label: 'WESKER DIRECTIVE RESPONSE', src: './agents/wesker.jpg', ring: 'ring-emerald-400/60', titleColor: 'text-emerald-300' },
+  dimitrescu: { label: 'DIMITRESCU DIRECTIVE RESPONSE', src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/60', titleColor: 'text-amber-300' },
+};
+
+function detectResponseSpeaker(text: string) {
+  const t = text || '';
+  if (/\[WESKER\]/i.test(t)) return RESPONSE_AVATARS.wesker;
+  if (/\[LEON\]/i.test(t)) return RESPONSE_AVATARS.leon;
+  if (/\[DIMITRESCU\]/i.test(t)) return RESPONSE_AVATARS.dimitrescu;
+  return RESPONSE_AVATARS.ada;
+}
+
 export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({
   response,
   interimTranscript,
   isListening,
   isProcessing
 }) => {
+  const speaker = detectResponseSpeaker(response);
   const { isCustomizerOpen } = useWidgetStore();
   const [dismissed, setDismissed] = React.useState(false);
 
@@ -146,9 +162,15 @@ export const ResponseOverlay: React.FC<ResponseOverlayProps> = ({
               <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
-            <div className="flex items-center justify-center gap-1.5 sm:gap-2 mb-2 px-6">
-              <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-cyan-400 animate-pulse shrink-0" />
-              <p className="text-[10px] text-cyan-300 uppercase tracking-widest font-hud font-bold">ADA DIRECTIVE RESPONSE</p>
+            <div className="flex items-center justify-center gap-2 sm:gap-2.5 mb-2 px-6">
+              <img
+                src={speaker.src}
+                alt={speaker.label}
+                draggable={false}
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg object-cover object-top shrink-0 ring-2 ${speaker.ring}`}
+              />
+              <Volume2 className={`w-3.5 h-3.5 sm:w-4 sm:h-4 animate-pulse shrink-0 ${speaker.titleColor}`} />
+              <p className={`text-[10px] uppercase tracking-widest font-hud font-bold ${speaker.titleColor}`}>{speaker.label}</p>
             </div>
             <div className="max-h-[34vh] overflow-y-auto overflow-x-hidden no-scrollbar px-2">
               <p className="text-white/95 text-xs sm:text-sm leading-relaxed font-sans font-normal tracking-wide whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{response}</p>

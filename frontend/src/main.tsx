@@ -4,11 +4,13 @@ import App from './App.tsx'
 import './index.css'
 
 import { DynamicIsland } from './components/DynamicIsland'
+import { ModernTaskbarDock } from './components/Dock/ModernTaskbarDock'
 import { NovaWebSocketProvider } from './contexts/NovaWebSocket'
 
 const isIslandMode = typeof window !== 'undefined' && window.location.search.includes('island=true');
+const isDockMode = typeof window !== 'undefined' && window.location.search.includes('dock=true');
 
-if (isIslandMode && typeof document !== 'undefined') {
+if ((isIslandMode || isDockMode) && typeof document !== 'undefined') {
   document.documentElement.style.backgroundColor = 'transparent';
   document.documentElement.style.background = 'transparent';
   document.body.style.backgroundColor = 'transparent';
@@ -16,6 +18,14 @@ if (isIslandMode && typeof document !== 'undefined') {
 }
 
 const RootComponent = () => {
+  if (isDockMode) {
+    return (
+      <div className="w-screen h-screen overflow-hidden bg-transparent m-0 p-0 border-0 outline-none select-none">
+        <ModernTaskbarDock />
+      </div>
+    );
+  }
+
   if (isIslandMode) {
     return (
       <NovaWebSocketProvider>

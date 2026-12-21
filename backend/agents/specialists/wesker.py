@@ -18,6 +18,7 @@ from backend.agents.coordination.schema import (
 from backend.agents.personas import WESKER_PERSONA
 from backend.agents.specialists.base import BaseSpecialistAgent
 from backend.database.action_log import ActionAuditLog, action_audit_log
+from backend.security.activity_audit import inspect_laptop_activity
 from backend.security.approval_manager import SecurityApprovalManager
 from backend.security.capability_registry import SecurityCapabilityRegistry, capability_registry
 from backend.security.command_policy import CommandPolicyEngine
@@ -476,6 +477,29 @@ class WESKERSpecialist(BaseSpecialistAgent):
                 actions_performed=[f"scan_exposed_secrets('{scan_res['scanned_root']}')"],
                 passed=True,
                 evidence=[baseline_sum],
+                permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
+            )
+
+        if cap.capability_id == "sys.activity_audit":
+            query_text = str(inputs.get("scope") or task.description or "")
+            act_res = inspect_laptop_activity(query=query_text)
+            summary_txt = act_res.get("summary_text") or "Local activity audit completed."
+            self._audit(task, cap.capability_id, "laptop_activity_audit", "LEVEL_1", "completed", True, summary_txt[:220])
+            return self.build_result(
+                mission_id=task.mission_id,
+                task_id=task.task_id,
+                status=MissionStatus.COMPLETED,
+                summary=summary_txt,
+                findings=[{
+                    "hours": act_res.get("hours"),
+                    "tamper_detected": act_res.get("tamper_detected"),
+                    "game_alerts": act_res.get("game_alerts", [])[:15],
+                    "lock_events": act_res.get("lock_events", [])[:15],
+                    "apps_observed": act_res.get("apps_observed", [])[:10],
+                }],
+                actions_performed=["inspect_laptop_activity()"],
+                passed=True,
+                evidence=[summary_txt.splitlines()[0]],
                 permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
             )
 

@@ -303,10 +303,68 @@ export function stopSpeaking() {
   setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
 }
 
-function playSingleUtterance(cleanText: string, normAgent: string, seqId: number, onFinished?: () => void) {
+function buildTtsUrl(cleanText: string, normAgent: string): string {
+  const agentParam = normAgent ? `&agent=${encodeURIComponent(normAgent)}` : '';
+  return `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}${agentParam}&_v=${ADA_TTS_BOOT_TOKEN}`;
+}
+
+function splitSpeechChunks(text: string, normAgent: string): string[] {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  const isRvc = normAgent === 'leon' || normAgent === 'wesker' || normAgent === 'dimitrescu';
+  const maxChars = isRvc ? 88 : 165;
+  if (clean.length <= maxChars) return [clean];
+
+  const sentences = clean.match(/[^.!?;\n]+[.!?;]?/g) || [clean];
+  const chunks: string[] = [];
+  let cur = '';
+  for (const raw of sentences) {
+    const part = raw.trim();
+    if (!part) continue;
+    if (part.length > maxChars) {
+      if (cur) {
+        chunks.push(cur);
+        cur = '';
+      }
+      const words = part.split(' ');
+      let buf = '';
+      for (const w of words) {
+        if (!buf) buf = w;
+        else if (buf.length + 1 + w.length <= maxChars) buf += ` ${w}`;
+        else {
+          chunks.push(buf);
+          buf = w;
+        }
+      }
+      if (buf) cur = buf;
+      continue;
+    }
+    if (!cur) cur = part;
+    else if (cur.length + 1 + part.length <= maxChars) cur += ` ${part}`;
+    else {
+      chunks.push(cur);
+      cur = part;
+    }
+  }
+  if (cur) chunks.push(cur);
+  return chunks.length ? chunks : [clean];
+}
+
+function prefetchTtsChunk(cleanText: string, normAgent: string) {
+  if (!cleanText) return;
   try {
-    const agentParam = normAgent ? `&agent=${encodeURIComponent(normAgent)}` : '';
-    const ttsUrl = `http://127.0.0.1:8000/api/tts?text=${encodeURIComponent(cleanText)}${agentParam}&_v=${ADA_TTS_BOOT_TOKEN}`;
+    fetch(buildTtsUrl(cleanText, normAgent), { cache: 'force-cache' }).catch(() => {});
+  } catch {}
+}
+
+function playSingleUtterance(
+  cleanText: string,
+  normAgent: string,
+  seqId: number,
+  onFinished?: () => void,
+  nextPrefetch?: { text: string; agent: string }
+) {
+  try {
+    const ttsUrl = buildTtsUrl(cleanText, normAgent);
     const audio = new Audio(ttsUrl);
     audio.preload = 'auto';
     audio.playbackRate = 1.0;
@@ -316,6 +374,7 @@ function playSingleUtterance(cleanText: string, normAgent: string, seqId: number
     setVoicePlaybackStatus({ active: true, phase: 'synthesizing', agent: speakerLabel });
     console.info('[ADA Voice] Speaking:', speakerLabel, cleanText);
 
+    let prefetched = false;
     let finished = false;
     const finishOnce = (continueNext: boolean) => {
       if (finished) return;
@@ -334,6 +393,10 @@ function playSingleUtterance(cleanText: string, normAgent: string, seqId: number
     audio.onplaying = () => {
       if (seqId === activePlaybackSeqId && activeAudio === audio) {
         setVoicePlaybackStatus({ active: true, phase: 'playing', agent: speakerLabel });
+        if (!prefetched && nextPrefetch && nextPrefetch.text) {
+          prefetched = true;
+          prefetchTtsChunk(nextPrefetch.text, nextPrefetch.agent);
+        }
       }
     };
     audio.onended = () => finishOnce(true);
@@ -359,25 +422,30 @@ function playSingleUtterance(cleanText: string, normAgent: string, seqId: number
 }
 
 export const speakSequence = (segments: SpokenSegment[]) => {
-  const cleaned = (segments || [])
-    .map((seg) => ({
-      text: (seg.text || '').replace(/[*#_`]/g, '').trim(),
-      agent: (seg.agent || '').trim().toLowerCase(),
-    }))
-    .filter((seg) => seg.text.length > 0);
-  if (cleaned.length === 0) return;
+  const expanded: { text: string; agent: string }[] = [];
+  for (const seg of segments || []) {
+    const raw = (seg.text || '').replace(/[*#_`]/g, '').trim();
+    if (!raw) continue;
+    const norm = (seg.agent || '').trim().toLowerCase();
+    const resolved = norm === 'ada' ? '' : norm;
+    for (const chunk of splitSpeechChunks(raw, resolved)) {
+      expanded.push({ text: chunk, agent: resolved });
+    }
+  }
+  if (expanded.length === 0) return;
 
   stopSpeaking();
   const seqId = activePlaybackSeqId;
   const playAt = (idx: number) => {
-    if (seqId !== activePlaybackSeqId || idx >= cleaned.length) {
+    if (seqId !== activePlaybackSeqId || idx >= expanded.length) {
       if (seqId === activePlaybackSeqId) {
         setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
       }
       return;
     }
-    const item = cleaned[idx];
-    playSingleUtterance(item.text, item.agent === 'ada' ? '' : item.agent, seqId, () => playAt(idx + 1));
+    const item = expanded[idx];
+    const next = idx + 1 < expanded.length ? expanded[idx + 1] : undefined;
+    playSingleUtterance(item.text, item.agent, seqId, () => playAt(idx + 1), next);
   };
   playAt(0);
 };
@@ -400,7 +468,18 @@ export const speakResponse = (text: string, agent?: string) => {
   lastSpokenText = dedupeKey;
   lastSpokenTime = now;
 
+  const chunks = splitSpeechChunks(cleanText, resolvedAgent);
   stopSpeaking();
   const seqId = activePlaybackSeqId;
-  playSingleUtterance(cleanText, resolvedAgent, seqId);
+  const playAt = (idx: number) => {
+    if (seqId !== activePlaybackSeqId || idx >= chunks.length) {
+      if (seqId === activePlaybackSeqId) {
+        setVoicePlaybackStatus({ active: false, phase: 'idle', agent: null });
+      }
+      return;
+    }
+    const next = idx + 1 < chunks.length ? { text: chunks[idx + 1], agent: resolvedAgent } : undefined;
+    playSingleUtterance(chunks[idx], resolvedAgent, seqId, () => playAt(idx + 1), next);
+  };
+  playAt(0);
 };

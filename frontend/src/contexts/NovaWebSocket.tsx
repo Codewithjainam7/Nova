@@ -167,6 +167,11 @@ export const NovaWebSocketProvider: React.FC<{ children: React.ReactNode }> = ({
               useNovaStore.getState().setProactiveSuggestion(data.payload);
             }
             break;
+          case 'SKYDIVE_STATUS':
+            if (data.payload) {
+              useNovaStore.getState().setSkydiveStatus(data.payload);
+            }
+            break;
           case 'WAKE_WORD_BARGE_IN':
             stopAdaSpeaking();
             setIslandState('voice-listening', 'Listening, Boss...');

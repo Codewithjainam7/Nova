@@ -408,6 +408,12 @@ class CapabilityRouter:
                 task.action_metadata["execution_output"] = "Putting laptop to sleep, Boss."
                 return True
 
+            if intent in {"wake_screen", "wake", "wake_display", "turn_on_screen"}:
+                from backend.desktop.windows_maintenance import wake_screen
+                ok, msg = wake_screen()
+                task.action_metadata["execution_output"] = msg
+                return ok
+
             # 1. Semantic Intent Routing (Spotify, Settings, Calculator, Notepad, File Explorer, Folder Organization)
             file_organize_intents = {"organize", "organize_folder", "sort_folder", "clean_folder"}
             if intent in file_organize_intents:

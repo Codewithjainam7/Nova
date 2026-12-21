@@ -1,11 +1,18 @@
 import os
-import asyncio
-from typing import AsyncGenerator
+import time
+from typing import AsyncGenerator, List
 from google import genai
 from google.genai import types
 
+from backend.core.logger import app_logger
 from backend.providers.interface import ProviderInterface
 from backend.providers.schema import GenerationRequest, GenerationResponse, StreamingToken, ProviderType, UsageMetrics
+
+_DEFAULT_GEMINI_FALLBACKS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+]
+
 
 class GeminiProvider(ProviderInterface):
     def __init__(self):
@@ -13,6 +20,7 @@ class GeminiProvider(ProviderInterface):
         if not api_key:
             raise ValueError("GEMINI_API_KEY not found in environment.")
         self.client = genai.Client(api_key=api_key, http_options={"api_version": "v1beta"})
+        self._model_cooldowns: dict[str, float] = {}
 
     @property
     def provider_type(self) -> ProviderType:
@@ -20,6 +28,23 @@ class GeminiProvider(ProviderInterface):
 
     async def check_health(self) -> bool:
         return True
+
+    def _candidate_models(self, requested_model: str | None) -> List[str]:
+        primary = (requested_model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.5-flash")).strip()
+        env_fb = os.getenv("GEMINI_MODEL_FALLBACKS", "").strip()
+        fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()] if env_fb else list(_DEFAULT_GEMINI_FALLBACKS)
+        ordered: List[str] = []
+        for m in [primary, *fallbacks]:
+            if m and m not in ordered:
+                ordered.append(m)
+        now = time.time()
+        ready = [m for m in ordered if now >= self._model_cooldowns.get(m, 0.0)]
+        return ready or ordered
+
+    @staticmethod
+    def _is_rotatable_error(err: Exception) -> bool:
+        low = str(err).lower()
+        return any(k in low for k in ("429", "resource_exhausted", "quota", "not found", "404", "not supported", "invalid", "503", "unavailable"))
 
     def _convert_messages(self, messages):
         # Gemini handles system instructions separately
@@ -57,38 +82,37 @@ class GeminiProvider(ProviderInterface):
 
         config = types.GenerateContentConfig(**config_kwargs)
 
-        # Use async client; fall back cleanly to gemini-2.5-flash if configured preview model is unavailable
-        target_model = request.model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
-        try:
-            response = await self.client.aio.models.generate_content(
-                model=target_model,
-                contents=contents,
-                config=config
-            )
-        except Exception as e:
-            err_low = str(e).lower()
-            if target_model != "gemini-2.5-flash" and any(k in err_low for k in ("not found", "404", "not supported", "invalid")):
-                target_model = "gemini-2.5-flash"
+        last_err: Exception | None = None
+        for target_model in self._candidate_models(request.model):
+            try:
                 response = await self.client.aio.models.generate_content(
                     model=target_model,
                     contents=contents,
-                    config=config
+                    config=config,
                 )
-            else:
+                usage = UsageMetrics()
+                if hasattr(response, "usage_metadata") and response.usage_metadata:
+                    usage.prompt_tokens = response.usage_metadata.prompt_token_count
+                    usage.completion_tokens = response.usage_metadata.candidates_token_count
+                    usage.total_tokens = response.usage_metadata.total_token_count
+
+                return GenerationResponse(
+                    content=response.text or "",
+                    usage=usage,
+                    provider_used=self.provider_type,
+                    model_used=target_model,
+                )
+            except Exception as e:
+                last_err = e
+                if self._is_rotatable_error(e):
+                    self._model_cooldowns[target_model] = time.time() + 600
+                    app_logger.warning(f"[GeminiProvider] Model '{target_model}' unavailable/limited; rotating to next model.")
+                    continue
                 raise
 
-        usage = UsageMetrics()
-        if hasattr(response, 'usage_metadata') and response.usage_metadata:
-            usage.prompt_tokens = response.usage_metadata.prompt_token_count
-            usage.completion_tokens = response.usage_metadata.candidates_token_count
-            usage.total_tokens = response.usage_metadata.total_token_count
-
-        return GenerationResponse(
-            content=response.text,
-            usage=usage,
-            provider_used=self.provider_type,
-            model_used=target_model
-        )
+        if last_err is not None:
+            raise last_err
+        raise RuntimeError("No Gemini models available.")
 
     async def generate_stream(self, request: GenerationRequest) -> AsyncGenerator[StreamingToken, None]:
         contents, system_instruction = self._convert_messages(request.messages)
@@ -101,29 +125,43 @@ class GeminiProvider(ProviderInterface):
             config_kwargs["system_instruction"] = system_instruction
 
         config = types.GenerateContentConfig(**config_kwargs)
-        model_name = request.model or os.getenv("GEMINI_DEFAULT_MODEL", "gemini-2.5-flash")
+        last_err: Exception | None = None
+        chosen_model = None
+        stream_iter = None
 
-        async for chunk in await self.client.aio.models.generate_content_stream(
-            model=model_name,
-            contents=contents,
-            config=config
-        ):
+        for model_name in self._candidate_models(request.model):
+            try:
+                stream_iter = await self.client.aio.models.generate_content_stream(
+                    model=model_name,
+                    contents=contents,
+                    config=config,
+                )
+                chosen_model = model_name
+                break
+            except Exception as e:
+                last_err = e
+                if self._is_rotatable_error(e):
+                    self._model_cooldowns[model_name] = time.time() + 600
+                    app_logger.warning(f"[GeminiProvider] Streaming model '{model_name}' limited; rotating.")
+                    continue
+                raise
+
+        if stream_iter is None or chosen_model is None:
+            raise last_err or RuntimeError("No Gemini models available for streaming.")
+
+        async for chunk in stream_iter:
             usage = None
-            if hasattr(chunk, 'usage_metadata') and chunk.usage_metadata:
+            if hasattr(chunk, "usage_metadata") and chunk.usage_metadata:
                 usage = UsageMetrics(
                     prompt_tokens=chunk.usage_metadata.prompt_token_count,
                     completion_tokens=chunk.usage_metadata.candidates_token_count,
-                    total_tokens=chunk.usage_metadata.total_token_count
+                    total_tokens=chunk.usage_metadata.total_token_count,
                 )
-
-            is_final = False # we determine final by catching the end of stream, or if usage is present
-            if usage:
-                is_final = True
 
             yield StreamingToken(
                 token=chunk.text,
-                is_final=is_final,
+                is_final=bool(usage),
                 usage=usage,
                 provider_used=self.provider_type,
-                model_used=model_name
+                model_used=chosen_model,
             )

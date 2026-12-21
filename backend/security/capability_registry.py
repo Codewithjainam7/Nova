@@ -130,6 +130,16 @@ class SecurityCapabilityRegistry:
                 allow_unattended=True,
             ),
             SystemCapabilityDescriptor(
+                capability_id="sys.activity_audit",
+                intent="laptop_activity_audit",
+                permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
+                tool_scope=ToolScope.SECURITY_AUDIT,
+                description="Audit local Recall snapshots, FocusShield transitions, and Windows lock/unlock events for unauthorized laptop activity.",
+                expected_impact="None (read-only local log & encrypted Recall audit).",
+                requires_approval=False,
+                allow_unattended=True,
+            ),
+            SystemCapabilityDescriptor(
                 capability_id="sys.service_restart_nova",
                 intent="restart_nova_service",
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,

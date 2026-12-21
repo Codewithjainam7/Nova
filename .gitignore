@@ -76,6 +76,7 @@ nova_chroma_db/
 # Temporary screenshots & XML dumps
 *.png
 *.jpg
+!frontend/public/agents/*.jpg
 *.jpeg
 *.xml
 *.pdf

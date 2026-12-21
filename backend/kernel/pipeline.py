@@ -8,6 +8,10 @@ import os
 import time
 import asyncio
 import json
+from typing import Any
+
+_AWAY_BACKGROUND_TASKS: set[asyncio.Task] = set()
+
 
 class KernelPipeline:
     """
@@ -24,6 +28,79 @@ class KernelPipeline:
         # Send a WebSocket payload. The exact format depends on how main.py handles it,
         # but here we emit an event that main.py could listen to, or we just rely on KernelEventType.
         await self.event_bus.publish(KernelEventType.STREAM_CHUNK, {"session_id": session.session_id, "content": message})
+
+    async def _speak_if_voice(self, is_voice: bool, voice: Any, text: str):
+        """Sanitize markdown/paths and play TTS only when invoked from voice input."""
+        if not (is_voice and voice):
+            return
+        import re as _re
+        app_logger.info("Routing to VoiceEngine for TTS")
+        tts_text = _re.sub(r"```[\s\S]*?```", "", text or "")
+        tts_text = _re.sub(r"https?://\S+", "", tts_text)
+        tts_text = _re.sub(r"[A-Za-z]:\\[^\s`\"']+", "the folder", tts_text)
+        tts_text = _re.sub(r"[`*_#]", "", tts_text)
+        tts_text = " ".join(tts_text.split()).strip() or "Done, Boss."
+        audio_out = await voice.manager.tts.synthesize(tts_text)
+        await voice.manager.player.play(audio_out)
+
+    def _build_offline_chat_fallback(
+        self,
+        user_intent: str,
+        execution_context: str,
+        memory: Any,
+        err: Exception,
+    ) -> str:
+        """Graceful local response when all cloud/local LLM providers fail (e.g. 429 RPD exhaustion)."""
+        from backend.security.activity_audit import is_laptop_activity_query, inspect_laptop_activity
+
+        if is_laptop_activity_query(user_intent):
+            return inspect_laptop_activity(query=user_intent)["summary_text"]
+
+        # Only surface retrieved memory lines that are genuinely relevant to the user's message
+        q_low = (user_intent or "").lower()
+        internal_rule_markers = (
+            "always default to whatsapp",
+            "never attempt to launch mobile apps",
+            "maintain a natural, warm",
+            "resolve whatsapp groups by ascii",
+            "- name:",
+            "- preferred tone:",
+            "- primary devices:",
+            "- primary apps:",
+        )
+        asking_messaging = any(k in q_low for k in ("whatsapp", "instagram", "insta", "telegram", "message", "msg", "group", "reply", "tone"))
+        asking_profile = any(k in q_low for k in ("my name", "who am i", "my device", "my phone", "my laptop model", "my apps", "my profile"))
+        mem_lines: list[str] = []
+        if execution_context and q_low and not set(q_low.strip()) <= {"?", "!"}:
+            for ln in execution_context.splitlines():
+                s = ln.strip()
+                if not (s.startswith("- ") or "[Recall]" in s):
+                    continue
+                s_low = s.lower()
+                if not asking_messaging and any(m in s_low for m in internal_rule_markers[:4]):
+                    continue
+                if not asking_profile and any(s_low.startswith(m) for m in internal_rule_markers[4:]):
+                    continue
+                mem_lines.append(s)
+                if len(mem_lines) >= 4:
+                    break
+
+        note_parts = [
+            "All configured cloud LLM providers (Groq, Gemini, OpenRouter) have hit their current API rate/quota limits and local Ollama is not active.",
+        ]
+        if mem_lines:
+            note_parts.append("Relevant local memory entries:\n" + "\n".join(mem_lines))
+        else:
+            note_parts.append(
+                "Local commands still work right now:\n"
+                "- Check laptop status / battery / disk / running apps\n"
+                "- Open settings and check for updates\n"
+                "- Did anyone use my laptop in my absence\n"
+                "- Take screenshot / webcam photo / lock laptop\n"
+                "- Open/control apps & Notepad, terminal themes, and ADB phone controls"
+            )
+        app_logger.warning(f"[Pipeline] Using offline chat fallback after provider error: {err}")
+        return "\n\n".join(note_parts)
 
     async def execute(self, session: KernelSession, request: KernelRequest) -> KernelResponse:
         try:
@@ -242,6 +319,259 @@ class KernelPipeline:
                 await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
                 return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=reply_txt)
 
+            # Voice Away Guard: Arm (with optional ETA & safe ongoing work continuation) & Early/Late Return Debrief
+            from backend.core.away_mode import away_mode_manager, parse_away_arm_command, is_away_return_command
+            from backend.security.tamper_notifier import tamper_notifier
+
+            if is_away_return_command(user_intent):
+                from backend.agents.orchestrator import ADAOrchestrator
+                orch_ret = di_container.resolve(ADAOrchestrator)
+                debrief = await asyncio.to_thread(
+                    away_mode_manager.disarm_with_debrief,
+                    orchestrator=orch_ret,
+                )
+                reply_txt = debrief.get("summary_text") or "Welcome back, Boss. Away Guard is now disarmed."
+                try:
+                    from backend.main import events_ws_manager
+                    await events_ws_manager.broadcast(json.dumps({
+                        "type": "AWAY_MODE_CHANGED",
+                        "payload": away_mode_manager.get_state().model_dump(),
+                    }))
+                except Exception:
+                    pass
+                await self._speak_if_voice(is_voice, voice, reply_txt)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                try:
+                    from backend.memory.tiered_memory import tiered_memory
+                    tiered_memory.index_conversation_turn("user", user_intent, session_id=session.session_id)
+                    tiered_memory.index_conversation_turn("assistant", reply_txt, session_id=session.session_id)
+                except Exception:
+                    pass
+                return KernelResponse(
+                    request_id=request.request_id,
+                    session_id=session.session_id,
+                    status=KernelState.COMPLETED,
+                    content=reply_txt,
+                    metrics={"away_debrief": debrief},
+                )
+
+            arm_cfg = parse_away_arm_command(user_intent)
+            if arm_cfg is not None:
+                from backend.agents.orchestrator import ADAOrchestrator
+                from backend.agents.coordination.schema import ToolScope
+                orch_aw = di_container.resolve(ADAOrchestrator)
+                if orch_aw is None:
+                    orch_aw = ADAOrchestrator()
+                    di_container.register_singleton(ADAOrchestrator, orch_aw)
+
+                ws_snap_name = None
+                try:
+                    from backend.services.workspace_profiles import workspace_profiles
+                    wp = await asyncio.to_thread(workspace_profiles.save_profile, "away_resume", True)
+                    ws_snap_name = (wp.get("profile") or {}).get("name", "away_resume")
+                except Exception:
+                    pass
+
+                continued_ids = []
+                skipped_notes = []
+                if arm_cfg.get("continue_work"):
+                    try:
+                        candidates = orch_aw.mission_store.list_missions(limit=15)
+                        for m_rec in candidates:
+                            if m_rec.status not in (MissionStatus.PAUSED, MissionStatus.PLANNING):
+                                continue
+                            has_pending_ap = any(ap.status == "pending" for ap in m_rec.approval_requests)
+                            unsafe_tasks = [
+                                t for t in m_rec.tasks
+                                if t.status != MissionStatus.COMPLETED
+                                and (
+                                    t.requested_permission_level.value >= 3
+                                    or ToolScope.GUI_CONTROL in t.required_tools
+                                    or ToolScope.SOFTWARE_INSTALL in t.required_tools
+                                )
+                            ]
+                            if has_pending_ap or unsafe_tasks:
+                                skipped_notes.append(f"`{m_rec.mission_id}` (needs approval/active screen)")
+                                continue
+                            if m_rec.tasks:
+                                continued_ids.append(m_rec.mission_id)
+                                _t = asyncio.create_task(orch_aw.resume_mission(m_rec.mission_id))
+                                _AWAY_BACKGROUND_TASKS.add(_t)
+                                _t.add_done_callback(_AWAY_BACKGROUND_TASKS.discard)
+                    except Exception as ae:
+                        app_logger.debug(f"[AwayGuard] Mission continuation check skipped: {ae}")
+
+                away_state = away_mode_manager.enable(
+                    note=arm_cfg.get("note", ""),
+                    eta_minutes=arm_cfg.get("eta_minutes"),
+                    armed_guard=True,
+                    continued_missions=continued_ids,
+                    workspace_snapshot=ws_snap_name,
+                )
+                locked_now = False
+                if arm_cfg.get("should_lock"):
+                    try:
+                        import ctypes, sys
+                        if sys.platform == "win32":
+                            await asyncio.to_thread(ctypes.windll.user32.LockWorkStation)
+                            locked_now = True
+                    except Exception:
+                        pass
+
+                try:
+                    from backend.main import events_ws_manager
+                    await events_ws_manager.broadcast(json.dumps({
+                        "type": "AWAY_MODE_CHANGED",
+                        "payload": away_state.model_dump(),
+                    }))
+                except Exception:
+                    pass
+
+                eta_txt = (
+                    f"ETA: **{arm_cfg['eta_minutes']:g} min** (I will stay armed even if you return late, and disarm whenever you say **\"I'm back\"** — early or late)."
+                    if arm_cfg.get("eta_minutes") is not None
+                    else "No ETA set — I will stay armed until you say **\"I'm back\"**."
+                )
+                ch_list = tamper_notifier.configured_channels()
+                alert_txt = (
+                    f"Phone tamper alerts: **ACTIVE** via `{', '.join(ch_list)}`."
+                    if ch_list
+                    else "Phone tamper alerts: **logging locally** (add `TELEGRAM_BOT_TOKEN` & `TELEGRAM_CHAT_ID` to `.env` for instant free Telegram push alerts)."
+                )
+                lines = [
+                    "Away Guard is now **ARMED**, Boss.",
+                    eta_txt,
+                    alert_txt,
+                    "Note: keep the PC powered on and awake so local monitoring and background tasks continue.",
+                ]
+                if locked_now:
+                    lines.append("Windows Workstation has been **locked**.")
+                if ws_snap_name:
+                    lines.append(f"Workspace snapshot saved (`{ws_snap_name}`).")
+                if continued_ids:
+                    lines.append(f"Continuing safe background mission(s): {', '.join(f'`{mid}`' for mid in continued_ids)}.")
+                if skipped_notes:
+                    lines.append(f"Held safely for your return: {', '.join(skipped_notes)}.")
+                reply_txt = "\n".join(lines)
+
+                await self._speak_if_voice(is_voice, voice, reply_txt)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                try:
+                    from backend.memory.tiered_memory import tiered_memory
+                    tiered_memory.index_conversation_turn("user", user_intent, session_id=session.session_id)
+                    tiered_memory.index_conversation_turn("assistant", reply_txt, session_id=session.session_id)
+                except Exception:
+                    pass
+                return KernelResponse(
+                    request_id=request.request_id,
+                    session_id=session.session_id,
+                    status=KernelState.COMPLETED,
+                    content=reply_txt,
+                    metrics={"away_mode": away_state.model_dump()},
+                )
+
+            # Local Absence / Tamper / Laptop Activity Fast-Path (zero cloud LLM dependency)
+            from backend.security.activity_audit import is_laptop_activity_query, inspect_laptop_activity
+            if is_laptop_activity_query(user_intent):
+                audit_res = await asyncio.to_thread(inspect_laptop_activity, user_intent)
+                reply_txt = audit_res.get("summary_text") or "No recent local activity records found, Boss."
+                try:
+                    from backend.database.action_log import action_audit_log
+                    action_audit_log.log_action(
+                        execution_id=session.session_id,
+                        task_id="laptop_activity_audit",
+                        intent="laptop_activity_audit",
+                        app="security",
+                        entity=user_intent[:120],
+                        risk_tier="AUTO",
+                        status="verified",
+                        verification_status="VERIFIED",
+                        output_summary=reply_txt[:240],
+                    )
+                except Exception:
+                    pass
+                await self._speak_if_voice(is_voice, voice, reply_txt)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                try:
+                    from backend.memory.tiered_memory import tiered_memory
+                    tiered_memory.index_conversation_turn("user", user_intent, session_id=session.session_id)
+                    tiered_memory.index_conversation_turn("assistant", reply_txt, session_id=session.session_id)
+                except Exception:
+                    pass
+                return KernelResponse(request_id=request.request_id, session_id=session.session_id, status=KernelState.COMPLETED, content=reply_txt)
+
+            # Real Windows Update Install/Check (Software + Drivers) & Offline Laptop Controls Fast-Path
+            from backend.desktop.windows_maintenance import (
+                check_windows_updates,
+                close_desktop_app,
+                format_network_status_text,
+                format_recent_files_text,
+                format_time_date_text,
+                format_update_install_status,
+                handle_brightness_command,
+                handle_media_command,
+                handle_volume_command,
+                is_brightness_command,
+                is_close_app_command,
+                is_install_updates_command,
+                is_media_command,
+                is_network_status_query,
+                is_recent_files_query,
+                is_time_date_query,
+                is_update_progress_query,
+                is_volume_command,
+                is_wake_screen_command,
+                is_windows_update_query,
+                read_update_install_status,
+                should_open_settings_for_updates,
+                start_windows_updates_install,
+                try_safe_math,
+                wake_screen,
+            )
+            local_fast_reply: Optional[str] = None
+            if is_wake_screen_command(user_intent):
+                _, local_fast_reply = await asyncio.to_thread(wake_screen)
+            elif is_update_progress_query(user_intent):
+                data = await asyncio.to_thread(read_update_install_status)
+                local_fast_reply = format_update_install_status(data)
+            elif is_install_updates_command(user_intent):
+                inst_res = await asyncio.to_thread(start_windows_updates_install, True, True)
+                local_fast_reply = inst_res.get("summary_text") or "Triggered Windows Update installation."
+            elif is_windows_update_query(user_intent):
+                open_ui = should_open_settings_for_updates(user_intent)
+                upd_res = await asyncio.to_thread(check_windows_updates, open_ui, True, 35.0)
+                local_fast_reply = upd_res.get("summary_text") or "Windows Update check completed."
+            elif is_network_status_query(user_intent):
+                local_fast_reply = await asyncio.to_thread(format_network_status_text)
+            elif is_volume_command(user_intent):
+                local_fast_reply = await asyncio.to_thread(handle_volume_command, user_intent)
+            elif is_brightness_command(user_intent):
+                local_fast_reply = await asyncio.to_thread(handle_brightness_command, user_intent)
+            elif is_media_command(user_intent):
+                local_fast_reply = await asyncio.to_thread(handle_media_command, user_intent)
+            elif is_recent_files_query(user_intent):
+                local_fast_reply = await asyncio.to_thread(format_recent_files_text, user_intent)
+            elif is_time_date_query(user_intent):
+                local_fast_reply = format_time_date_text()
+            elif is_close_app_command(user_intent):
+                local_fast_reply = await asyncio.to_thread(close_desktop_app, user_intent)
+            else:
+                local_fast_reply = try_safe_math(user_intent)
+
+            if local_fast_reply is not None:
+                await self._speak_if_voice(is_voice, voice, local_fast_reply)
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(
+                    request_id=request.request_id,
+                    session_id=session.session_id,
+                    status=KernelState.COMPLETED,
+                    content=local_fast_reply,
+                )
+
             if any(k in q_follow for k in ("why is this failing", "fix this error", "what is this error")):
                 from backend.vision.screen_vision import analyze_active_window_error
                 cop = await analyze_active_window_error(provider_manager=provider_manager)
@@ -438,26 +768,49 @@ class KernelPipeline:
             norm_term_low = _agent_re.sub(
                 r"\b(?:bakcground|backgorund|backgroung|backgroud)\b", "background", norm_term_low, flags=_agent_re.IGNORECASE
             )
+            norm_term_low = _agent_re.sub(r"\bbg\b", "background", norm_term_low, flags=_agent_re.IGNORECASE)
             both_spec_m = _agent_re.match(
-                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make|test)\s+(?:leon\s+and\s+wesker|wesker\s+and\s+leon|both\s+(?:agents?|specialists?))\b(.*)$",
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make|test)\s+(?:leon\s+and\s+wesker|wesker\s+and\s+leon|all\s+(?:agents?|specialists?)|both\s+(?:agents?|specialists?))\b(.*)$",
                 raw_clean,
                 flags=_agent_re.IGNORECASE,
             )
             single_say_m = None if both_spec_m else _agent_re.match(
-                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make)\s+(leon|wesker)\s+(?:to\s+)?(?:say|speak|read|talk)\b[\s:,-]*(.*)$",
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:ask|tell|have|let|make)\s+(leon|wesker|(?:lady\s+)?dimitrescu|(?:lady\s+)?dimistreu|alcina)\s+(?:to\s+)?(?:say|speak|read|talk)\b[\s:,-]*(.*)$",
                 raw_clean,
                 flags=_agent_re.IGNORECASE,
             )
             single_task_m = None if (both_spec_m or single_say_m) else _agent_re.match(
-                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:(?:ask|tell|have|let|assign)\s+(leon|wesker)\s+(?:to\s+)?|run\s+(?:a\s+)?(?:three[- ]agent\s+)?mission\s+(?:to|for)?\s*)([\s\S]+)$",
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:(?:ask|tell|have|let|assign)\s+(leon|wesker|(?:lady\s+)?dimitrescu|(?:lady\s+)?dimistreu|alcina)\s+(?:to\s+)?|(leon|wesker|(?:lady\s+)?dimitrescu|(?:lady\s+)?dimistreu|alcina)[,:\s]+(?!is\b|was\b|what\b|why\b|how\b)|run\s+(?:a\s+)?(?:(?:three|four)[- ]agent\s+)?mission\s+(?:to|for)?\s*)([\s\S]+)$",
                 raw_clean,
                 flags=_agent_re.IGNORECASE,
+            )
+            from backend.agents.orchestrator.ada import classify_auto_specialist_route
+            auto_specialist = None if (both_spec_m or single_say_m or single_task_m) else classify_auto_specialist_route(raw_clean)
+            is_skydive_intent = (
+                not (both_spec_m or single_say_m or single_task_m)
+                and (
+                    auto_specialist == "dimitrescu"
+                    or (
+                        not norm_term_low.startswith(("how ", "what ", "why ", "when ", "explain ", "tell me "))
+                        and (
+                            bool(_agent_re.search(r"\b(?:skydive|blender|3d\s+car|3d\s+model|bpy)\b", norm_term_low))
+                            or (
+                                bool(_agent_re.search(r"\b(?:open|launch|start)\s+(?:notepad|notpad|calculator|calc)\b", norm_term_low))
+                                and bool(_agent_re.search(r"\b(?:and|then)\b", norm_term_low))
+                            )
+                            or (
+                                bool(_agent_re.search(r"\b(?:practical|lab\s+assignment)\b", norm_term_low))
+                                and bool(_agent_re.search(r"\b(?:run|do|make|create|build|write|automate)\b", norm_term_low))
+                            )
+                        )
+                    )
+                )
             )
             is_direct_terminal_custom = (
                 not (both_spec_m or single_say_m or single_task_m)
                 and not norm_term_low.startswith(("how ", "what ", "why ", "when ", "explain ", "tell me ", "can wesker "))
                 and not any(u in norm_term_low for u in ("undo", "revert", "rollback"))
-                and any(t in norm_term_low for t in ("terminal", "console", "command prompt"))
+                and any(t in norm_term_low for t in ("terminal", "console", "command prompt", "cmd", "powershell"))
                 and any(a in norm_term_low for a in (
                     "theme", "colour", "color", "background", "wallpaper", "image", "img",
                     "photo", "pic", "picture", "opacity", "transparent", "font", "foreground",
@@ -465,23 +818,29 @@ class KernelPipeline:
                 ))
             )
 
-            if both_spec_m or single_say_m or single_task_m or is_direct_terminal_custom:
+            if both_spec_m or single_say_m or single_task_m or is_direct_terminal_custom or is_skydive_intent or auto_specialist:
                 from backend.agents.orchestrator import ADAOrchestrator
                 orch = di_container.resolve(ADAOrchestrator)
                 if orch is None:
                     orch = ADAOrchestrator()
                     di_container.register_singleton(ADAOrchestrator, orch)
 
+                def _canon_ag(raw_name: str) -> str:
+                    low_n = (raw_name or "").strip().lower()
+                    if any(k in low_n for k in ("dimitrescu", "dimistreu", "alcina")):
+                        return "dimitrescu"
+                    return low_n
+
                 spoken_segments = []
                 if single_say_m:
-                    target_ag = single_say_m.group(1).lower()
+                    target_ag = _canon_ag(single_say_m.group(1))
                     phrase = single_say_m.group(2).strip().strip('"\'')
                     if not phrase or phrase.lower() in {"hello", "hi", "something", "anything", "introduce yourself", "intro", "status", "report"}:
-                        spoken_line = (
-                            "Leon S. Kennedy reporting. Research, file inspection, and operational drafting are standing by under ADA coordination."
-                            if target_ag == "leon"
-                            else "Albert Wesker here. All system diagnostics, port audits, and security verification protocols are operational."
-                        )
+                        spoken_line = {
+                            "leon": "Leon S. Kennedy reporting. Research, file inspection, and operational drafting are standing by under ADA coordination.",
+                            "wesker": "Albert Wesker here. All system diagnostics, port audits, and security verification protocols are operational.",
+                            "dimitrescu": "Lady Alcina Dimitrescu here. Visual screen automation, Blender scripting, and software workflows await your command.",
+                        }.get(target_ag, "Specialist standing by.")
                     else:
                         spoken_line = phrase
                     spoken_segments = [{"agent": target_ag, "text": spoken_line}]
@@ -494,11 +853,12 @@ class KernelPipeline:
                             objective_text = "Check system health, listening ports, and summarize project workspace readiness"
                         else:
                             objective_text = tail_low
-                    elif is_direct_terminal_custom:
+                    elif is_direct_terminal_custom or is_skydive_intent or auto_specialist:
                         objective_text = raw_clean
                     else:
-                        explicit_ag = single_task_m.group(1).lower() if single_task_m and single_task_m.group(1) else None
-                        objective_text = (single_task_m.group(2) if single_task_m else raw_clean).strip()
+                        raw_ag = (single_task_m.group(1) or single_task_m.group(2)) if single_task_m else None
+                        explicit_ag = _canon_ag(raw_ag) if raw_ag else None
+                        objective_text = (single_task_m.group(3) if single_task_m else raw_clean).strip()
                         if explicit_ag == "wesker" and not any(
                             k in objective_text.lower()
                             for k in (
@@ -511,15 +871,33 @@ class KernelPipeline:
                             )
                         ):
                             objective_text = f"system diagnostics: {objective_text}"
+                        elif explicit_ag == "dimitrescu" and not any(
+                            k in objective_text.lower()
+                            for k in (
+                                "blender", "3d", "bpy", "practical", "download", "donwload",
+                                "install", "isntall", "skydive", "observe", "screen", "scroll",
+                                "tab", "zoom", "open", "click", "type",
+                            )
+                        ):
+                            objective_text = f"skydive: {objective_text}"
 
                     await self._stream_progress(session, "Delegating task via ADA Orchestrator...")
                     mission = orch.create_mission(objective=objective_text, workspace=os.getcwd())
                     planned = (await orch.plan_mission_async(mission.mission_id)).tasks
-                    if single_task_m and single_task_m.group(1):
-                        wanted_ag = single_task_m.group(1).lower()
+                    if single_task_m and (single_task_m.group(1) or single_task_m.group(2)):
+                        wanted_ag = _canon_ag(single_task_m.group(1) or single_task_m.group(2))
                         if wanted_ag == "leon" and not any(t.target_agent == AgentId.LEON for t in planned):
                             mission = orch.create_mission(objective=f"analyze {objective_text}", workspace=os.getcwd())
                             await orch.plan_mission_async(mission.mission_id)
+                        elif wanted_ag == "dimitrescu" and not any(t.target_agent == AgentId.DIMITRESCU for t in planned):
+                            mission = orch.create_mission(objective=f"skydive: {objective_text}", workspace=os.getcwd())
+                            await orch.plan_mission_async(mission.mission_id)
+                    elif auto_specialist == "leon" and not any(t.target_agent == AgentId.LEON for t in planned):
+                        mission = orch.create_mission(objective=f"analyze {objective_text}", workspace=os.getcwd())
+                        await orch.plan_mission_async(mission.mission_id)
+                    elif auto_specialist == "dimitrescu" and not any(t.target_agent == AgentId.DIMITRESCU for t in planned):
+                        mission = orch.create_mission(objective=f"skydive: {objective_text}", workspace=os.getcwd())
+                        await orch.plan_mission_async(mission.mission_id)
                     res_m = await orch.run_mission(mission.mission_id)
 
                     lines = [f"Mission `{res_m.mission_id}` ({res_m.status.value.upper()} • tier `{res_m.completion_tier.value}`):"]
@@ -1175,7 +1553,7 @@ class KernelPipeline:
                     "You are confident, articulate, technically brilliant, concise, and proactive. "
                     "NEVER apologize or say you cannot open applications, control browsers, or perform actions on the laptop. "
                     "CRITICAL HONESTY RULE: If Execution Context contains no executed tool output from this turn, NEVER invent fake 'Mission NOVA-...' logs, "
-                    "NEVER impersonate '[WESKER]' or '[LEON]', and NEVER claim you edited a file, applied a wallpaper/image, or changed a system setting—"
+                    "NEVER impersonate '[WESKER]', '[LEON]', or '[DIMITRESCU]', and NEVER claim you edited a file, applied a wallpaper/image, or changed a system setting—"
                     "instead tell the user honestly that no system change executed yet. "
                     "Always refer to yourself as ADA. Never call yourself Nova or a generic language model."
                 )
@@ -1236,23 +1614,19 @@ class KernelPipeline:
                     if memory and user_intent and final_response_text:
                         asyncio.create_task(self._extract_and_learn(user_intent, final_response_text, memory, provider_manager))
                 except Exception as e:
-                    final_response_text = f"Provider Error: {e}"
+                    final_response_text = self._build_offline_chat_fallback(
+                        user_intent=user_intent,
+                        execution_context=execution_context,
+                        memory=memory,
+                        err=e,
+                    )
             else:
                 final_response_text = f"Processed intent: {user_intent}"
                 if memory and user_intent:
                     asyncio.create_task(self._extract_and_learn(user_intent, final_response_text, memory, provider_manager))
 
             # Output TTS (sanitize code blocks, URLs, and raw Windows paths before speaking)
-            if is_voice and voice:
-                import re as _re
-                app_logger.info("Routing to VoiceEngine for TTS")
-                tts_text = _re.sub(r"```[\s\S]*?```", "", final_response_text)
-                tts_text = _re.sub(r"https?://\S+", "", tts_text)
-                tts_text = _re.sub(r"[A-Za-z]:\\[^\s`\"']+", "the folder", tts_text)
-                tts_text = _re.sub(r"[`*_#]", "", tts_text)
-                tts_text = " ".join(tts_text.split()).strip() or "Done, Boss."
-                audio_out = await voice.manager.tts.synthesize(tts_text)
-                await voice.manager.player.play(audio_out)
+            await self._speak_if_voice(is_voice, voice, final_response_text)
 
             session.update_state(KernelState.COMPLETED)
             await self._stream_progress(session, "Completed.")

@@ -16,6 +16,7 @@ class AgentId(str, Enum):
     ADA = "ada"
     LEON = "leon"
     WESKER = "wesker"
+    DIMITRESCU = "dimitrescu"
 
 
 class ExternalEngineId(str, Enum):
@@ -48,6 +49,10 @@ class ToolScope(str, Enum):
     WINDOWS_SERVICE_ALLOWLIST = "windows_service_allowlist"
     WINDOWS_ELEVATED = "windows_elevated"
     SECURITY_AUDIT = "security_audit"
+    GUI_OBSERVE = "gui_observe"
+    GUI_CONTROL = "gui_control"
+    SOFTWARE_AUTOMATION = "software_automation"
+    SOFTWARE_INSTALL = "software_install"
 
 
 class MissionStatus(str, Enum):
@@ -104,6 +109,7 @@ class AgentResultSchema(BaseModel):
             "ada": AgentId.ADA.value,
             "leon": AgentId.LEON.value,
             "wesker": AgentId.WESKER.value,
+            "dimitrescu": AgentId.DIMITRESCU.value,
             "antigravity": ExternalEngineId.ANTIGRAVITY.value,
         }
         if val not in aliases:
@@ -250,17 +256,19 @@ class CommunicationMatrix:
                 return True, "User may always instruct ADA."
             return False, f"Policy blocks direct User -> {dst.upper()} dispatch by default; route via ADA."
 
+        specialists = (AgentId.LEON.value, AgentId.WESKER.value, AgentId.DIMITRESCU.value)
+
         if src == AgentId.ADA.value:
-            if dst in ("user", AgentId.LEON.value, AgentId.WESKER.value, ExternalEngineId.ANTIGRAVITY.value):
+            if dst in ("user", *specialists, ExternalEngineId.ANTIGRAVITY.value):
                 return True, f"ADA may communicate with {dst}."
             return False, f"Unknown recipient '{recipient}'."
 
-        if src in (AgentId.LEON.value, AgentId.WESKER.value):
+        if src in specialists:
             if dst == AgentId.ADA.value:
                 if is_structured_report:
                     return True, f"{src.upper()} -> ADA structured report permitted."
                 return False, f"{src.upper()} must report to ADA using a schema-valid structured report."
-            if dst in (AgentId.LEON.value, AgentId.WESKER.value) and dst != src:
+            if dst in specialists and dst != src:
                 if via_ada_coordination:
                     return True, f"{src.upper()} -> {dst.upper()} coordination permitted via ADA."
                 return False, f"Direct {src.upper()} -> {dst.upper()} communication blocked without ADA coordination."

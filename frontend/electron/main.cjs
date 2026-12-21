@@ -39,6 +39,8 @@ function safeLog(...args) {
 
 let mainWindow = null;
 let islandWindow = null;
+let dockWindow = null;
+const ENABLE_MODERN_DOCK = false; // Disabled for now per user request; re-enable next session
 let tray = null;
 let isQuitting = false;
 let backendProcess = null;
@@ -638,6 +640,87 @@ ipcMain.on('island-move', (_event, dx, dy) => {
   }
 });
 
+function createDockWindow() {
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const { width: screenWidth, height: screenHeight } = primaryDisplay.bounds;
+  const dockHeight = 112;
+
+  dockWindow = new BrowserWindow({
+    width: screenWidth,
+    height: dockHeight,
+    x: 0,
+    y: screenHeight - dockHeight,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    thickFrame: false,
+    backgroundColor: '#00000000',
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    focusable: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  });
+
+  dockWindow.setHasShadow(false);
+  dockWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: false });
+  dockWindow.setAlwaysOnTop(true, 'screen-saver');
+  dockWindow.setIgnoreMouseEvents(true, { forward: true });
+
+  loadWindowContent(dockWindow, 'dock=true');
+
+  dockWindow.on('closed', () => {
+    dockWindow = null;
+  });
+}
+
+function restoreNativeTaskbarOnQuit() {
+  try {
+    const req = http.request(`${BACKEND_URL}/api/dock/restore-native`, { method: 'POST', timeout: 800 });
+    req.on('error', () => {});
+    req.end();
+  } catch {}
+}
+
+ipcMain.on('dock-set-visible', (_event, visible) => {
+  if (!ENABLE_MODERN_DOCK) return;
+  if (!dockWindow || dockWindow.isDestroyed()) {
+    if (visible) createDockWindow();
+    else return;
+  }
+  if (visible) {
+    if (!dockWindow.isVisible()) dockWindow.showInactive();
+    try {
+      const { width: sw, height: sh } = screen.getPrimaryDisplay().bounds;
+      dockWindow.setBounds({ x: 0, y: sh - 112, width: sw, height: 112 });
+      dockWindow.setAlwaysOnTop(true, 'screen-saver');
+    } catch {}
+  } else {
+    dockWindow.hide();
+  }
+});
+
+ipcMain.on('dock-set-ignore-mouse', (_event, ignore) => {
+  if (dockWindow && !dockWindow.isDestroyed()) {
+    try {
+      dockWindow.setIgnoreMouseEvents(!!ignore, { forward: true });
+    } catch {}
+  }
+});
+
+ipcMain.on('dock-notify-changed', () => {
+  if (dockWindow && !dockWindow.isDestroyed()) {
+    try {
+      dockWindow.webContents.send('dock-config-changed');
+    } catch {}
+  }
+});
+
 ipcMain.on('island-toggle', () => {
   toggleIsland();
 });
@@ -702,6 +785,7 @@ if (!gotTheLock) {
     ensureBackendRunning();
     createMainWindow();
     createIslandWindow();
+    if (ENABLE_MODERN_DOCK) createDockWindow();
     createTray();
     registerShortcuts();
 
@@ -727,5 +811,6 @@ if (!gotTheLock) {
 
   app.on('will-quit', () => {
     globalShortcut.unregisterAll();
+    restoreNativeTaskbarOnQuit();
   });
 }

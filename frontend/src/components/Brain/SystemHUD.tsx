@@ -5,7 +5,7 @@ import {
   Zap, Activity, Camera, Database, Hand, LayoutDashboard, Layers,
   Bot, FileText, Settings, Play, RotateCcw, Moon, Minus, Square,
   X, RefreshCw, ArrowUp, ArrowDown, Trash2, CheckCircle2, FolderOpen,
-  Radio, HardDrive, Shield, Lock, Bell, Mic, Eye
+  Radio, HardDrive, Shield, Lock, Bell, Mic, Eye, Users
 } from 'lucide-react';
 import { MemoryExplorer } from '../Memory/MemoryExplorer';
 import { SettingsModal } from '../Settings/SettingsModal';
@@ -882,6 +882,59 @@ export const SystemHUD: React.FC = () => {
                 </button>
               </div>
             )}
+
+            {/* 4. Agent Squad Portraits (click to open Mission Control) */}
+            <div className="rounded-2xl bg-[#041022]/85 border border-cyan-500/25 backdrop-blur-xl p-3.5 shadow-[0_8px_28px_rgba(0,0,0,0.45)]">
+              <div className="flex items-center justify-between mb-2.5">
+                <span className="flex items-center gap-1.5 text-sm font-semibold text-white">
+                  <Users className="w-4 h-4 text-cyan-400" />
+                  Agent Squad
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('agents')}
+                  className="text-[11px] font-mono text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                >
+                  Open Matrix →
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { id: 'ada', name: 'ADA', role: 'Orchestrator', src: './agents/ada.jpg', ring: 'ring-rose-500/60', dot: 'bg-rose-400' },
+                  { id: 'leon', name: 'LEON', role: 'Research & Ops', src: './agents/leon.jpg', ring: 'ring-sky-400/60', dot: 'bg-sky-400' },
+                  { id: 'wesker', name: 'WESKER', role: 'Security & Sys', src: './agents/wesker.jpg', ring: 'ring-emerald-400/60', dot: 'bg-emerald-400' },
+                  { id: 'dimitrescu', name: 'DIMITRESCU', role: 'GUI & 3D', src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/60', dot: 'bg-amber-400' },
+                ].map((ag) => (
+                  <button
+                    key={ag.id}
+                    type="button"
+                    onClick={() => setActiveNav('agents')}
+                    className="flex items-center gap-2 p-1.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.07] transition-all cursor-pointer text-left"
+                  >
+                    <img
+                      src={ag.src}
+                      alt={ag.name}
+                      draggable={false}
+                      className={`w-9 h-9 rounded-lg object-cover object-top shrink-0 ring-1 ${ag.ring}`}
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1 text-[10.5px] font-bold text-white truncate">
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${ag.dot}`} />
+                        <span className="truncate">{ag.name}</span>
+                      </div>
+                      <div className="flex items-center gap-1 text-[9.5px] text-slate-300 truncate">
+                        <span className="truncate">{ag.role}</span>
+                        {ag.id === 'dimitrescu' && (
+                          <span className="px-1 py-0 rounded bg-amber-500/20 border border-amber-400/40 text-[8px] font-bold text-amber-200 uppercase shrink-0">
+                            Skydive
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {/* Optional Scratchpad Widget when enabled in Customizer */}
             {enabledWidgets['scratchpad'] && (

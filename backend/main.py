@@ -84,9 +84,11 @@ async def lifespan(app: FastAPI):
             from backend.devices.notification_watcher import notification_watcher
             from backend.core.focus_shield import focus_shield
             from backend.context.window_observer import window_observer
+            from backend.devices.telegram_bot_bridge import telegram_bot_bridge
             notification_watcher.start(events_manager=events_ws_manager, interval_seconds=5.0)
             focus_shield.start(events_manager=events_ws_manager, interval_seconds=3.0)
             window_observer.start(interval_seconds=10.0)
+            telegram_bot_bridge.start()
         except Exception as nw_err:
             app_logger.warning(f"Failed to start Watchers / Focus Shield: {nw_err}")
 
@@ -247,9 +249,11 @@ async def lifespan(app: FastAPI):
         from backend.devices.notification_watcher import notification_watcher
         from backend.core.focus_shield import focus_shield
         from backend.context.window_observer import window_observer
+        from backend.devices.telegram_bot_bridge import telegram_bot_bridge
         await notification_watcher.stop()
         await focus_shield.stop()
         await window_observer.stop()
+        await telegram_bot_bridge.stop()
     except Exception:
         pass
     try:
@@ -364,6 +368,9 @@ app.include_router(communication_router)
 
 from backend.routers.mission_control import router as mission_control_router
 app.include_router(mission_control_router)
+
+from backend.routers.taskbar import router as taskbar_router
+app.include_router(taskbar_router)
 
 from fastapi.responses import HTMLResponse
 from backend.cloud.tunnel import get_mobile_hub
@@ -1049,6 +1056,7 @@ _TTS_CACHE: "OrderedDict[Tuple[str, str], Tuple[bytes, str]]" = OrderedDict()
 _TTS_INFLIGHT: Dict[Tuple[str, str], asyncio.Task] = {}
 _TTS_CACHE_MAX = 128
 _EDGE_TTS_FAMILY: Optional[int] = None
+_EDGE_TTS_IPV6_DEAD: bool = False
 
 
 def _clean_tts_text(raw: str) -> str:
@@ -1098,8 +1106,11 @@ def _cache_tts_payload(cache_key: Tuple[str, str], payload: Tuple[bytes, str]) -
 
 
 async def _probe_edgetts_families(timeout: float = 0.8) -> List[int]:
-    """Selects fast IPv4/IPv6 family for speech.platform.bing.com:443, preferring reliable IPv4."""
+    """Selects fast IPv4/IPv6 family for speech.platform.bing.com:443, skipping dead IPv6."""
     global _EDGE_TTS_FAMILY
+    if _EDGE_TTS_IPV6_DEAD:
+        _EDGE_TTS_FAMILY = socket.AF_INET
+        return [socket.AF_INET]
     if _EDGE_TTS_FAMILY is not None:
         other = socket.AF_INET if _EDGE_TTS_FAMILY == socket.AF_INET6 else socket.AF_INET6
         return [_EDGE_TTS_FAMILY, other]
@@ -1233,8 +1244,11 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
             _EDGE_TTS_FAMILY = fam
             return b"".join(audio_chunks)
     except Exception as e:
+        global _EDGE_TTS_IPV6_DEAD
         if fam == socket.AF_INET6:
             _EDGE_TTS_FAMILY = socket.AF_INET
+            if "DNS" in type(e).__name__ or "Cannot connect" in str(e):
+                _EDGE_TTS_IPV6_DEAD = True
         elif _EDGE_TTS_FAMILY == fam:
             _EDGE_TTS_FAMILY = None
         app_logger.warning(f"[API TTS] EdgeTTS fam={fam} attempt notice: {type(e).__name__}: {e}")
@@ -1262,11 +1276,14 @@ async def _synthesize_edgetts_single(clean_text: str, target_voice: str) -> Opti
         if res:
             return res
 
-    # Primary socket is still waiting (>2.2s): hedge fresh socket + alternate family concurrently
+    # Primary socket is still waiting (>2.2s): hedge fresh socket (+ alternate family if alive)
     hedged = [
         asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[0], timeout_s=dyn_timeout)),
-        asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[1], timeout_s=dyn_timeout)),
     ]
+    if len(families) > 1:
+        hedged.append(
+            asyncio.create_task(_single_edgetts_attempt(clean_text, target_voice, families[1], timeout_s=dyn_timeout))
+        )
     if not primary.done():
         hedged.append(primary)
     try:
@@ -1352,7 +1369,7 @@ async def _synthesize_tts_bytes(
         if kokoro_wav:
             return (kokoro_wav, "audio/wav")
 
-    wav_bytes = await _synthesize_winsdk_wav(clean_text, prefer_male=bool(use_rvc))
+    wav_bytes = await _synthesize_winsdk_wav(clean_text, prefer_male=(norm_agent in ("leon", "wesker")))
     if wav_bytes:
         if use_rvc and norm_agent:
             try:
@@ -1720,7 +1737,7 @@ async def preload_agent_voices(agent: Optional[str] = None):
         loaded["kokoro"] = await asyncio.to_thread(kokoro_tts_engine.preload)
         if sonia_voice_cloner.is_available() or norm == "sonia":
             loaded["ada_sonia_clone"] = await asyncio.to_thread(sonia_voice_cloner.preload)
-    if not norm or norm in ("leon", "wesker", "rvc-leon", "rvc-wesker"):
+    if not norm or norm in ("leon", "wesker", "dimitrescu", "rvc-leon", "rvc-wesker", "rvc-dimitrescu"):
         loaded["rvc"] = await asyncio.to_thread(rvc_voice_engine.preload, None if not norm or norm in ("ada", "kokoro", "sonia") else agent)
     return {
         "ok": True,
@@ -1766,7 +1783,7 @@ async def voice_transcribe(request: Request):
             from google.genai import types
             g_client = genai.Client(api_key=gemini_api_key)
             response = g_client.models.generate_content(
-                model='gemini-2.5-flash',
+                model=os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.5-flash"),
                 contents=[
                     types.Part.from_bytes(data=audio_bytes, mime_type="audio/webm"),
                     "Transcribe the user's spoken words verbatim into English text. Output only the transcription, nothing else."
@@ -2405,6 +2422,13 @@ async def get_current_system_media():
     from backend.island.media_controller import system_media_controller
     media = await system_media_controller.get_current_media()
     return {"success": True, "media": media}
+
+@app.get("/api/system/media/lyrics")
+async def get_current_media_lyrics(title: str = "", artist: str = "", duration: float = 0.0):
+    """Returns cached synced/plain lyrics for any playing song via lrclib.net."""
+    from backend.island.lyrics_service import lyrics_service
+    lyrics = await asyncio.to_thread(lyrics_service.get_lyrics, title, artist, duration)
+    return {"success": True, "lyrics": lyrics}
 
 class MediaControlPayload(BaseModel):
     action: str  # toggle, next, prev

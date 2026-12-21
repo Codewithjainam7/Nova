@@ -25,6 +25,7 @@ from backend.providers.core import AIProviderManager
 
 
 router = APIRouter(tags=["mission-control", "away-mode"])
+_BACKGROUND_MISSION_TASKS: set[asyncio.Task] = set()
 
 
 def _require_auth(request: Request) -> None:
@@ -74,6 +75,8 @@ class AwayEnablePayload(BaseModel):
     note: str = ""
     suppress_routine_interruptions: bool = True
     keep_health_monitored: bool = True
+    eta_minutes: Optional[float] = None
+    armed_guard: bool = True
 
 
 class AwayEvaluatePayload(BaseModel):
@@ -239,7 +242,9 @@ async def create_three_agent_mission(payload: CreateMissionPayload, request: Req
                         note=f"Background mission error: {bg_err}",
                     )
 
-        asyncio.create_task(_run_bg(mission.mission_id))
+        bg_task = asyncio.create_task(_run_bg(mission.mission_id))
+        _BACKGROUND_MISSION_TASKS.add(bg_task)
+        bg_task.add_done_callback(_BACKGROUND_MISSION_TASKS.discard)
 
     return {
         "status": "ok",
@@ -416,9 +421,13 @@ async def get_calls_alias(request: Request, limit: int = 30, status: Optional[st
 @router.get("/api/away-mode")
 async def get_away_mode_status(request: Request):
     _require_auth(request)
+    from backend.security.tamper_notifier import tamper_notifier
+    from backend.devices.telegram_bot_bridge import telegram_bot_bridge
     return {
         "status": "ok",
         "away_mode": away_mode_manager.get_state().model_dump(),
+        "notifier": tamper_notifier.status(),
+        "telegram_bridge": telegram_bot_bridge.status(),
     }
 
 
@@ -430,6 +439,8 @@ async def enable_away_mode(request: Request, payload: Optional[AwayEnablePayload
         note=p.note,
         suppress_routine_interruptions=p.suppress_routine_interruptions,
         keep_health_monitored=p.keep_health_monitored,
+        eta_minutes=getattr(p, "eta_minutes", None),
+        armed_guard=bool(getattr(p, "armed_guard", True)),
     )
     return {"status": "ENABLED", "away_mode": state.model_dump()}
 
@@ -439,6 +450,18 @@ async def disable_away_mode(request: Request):
     _require_auth(request)
     state = away_mode_manager.disable()
     return {"status": "DISABLED", "away_mode": state.model_dump()}
+
+
+@router.post("/api/away-mode/return")
+async def return_from_away_mode(request: Request):
+    _require_auth(request)
+    orch = _get_orchestrator()
+    debrief = await asyncio.to_thread(away_mode_manager.disarm_with_debrief, orchestrator=orch)
+    return {
+        "status": "DISARMED",
+        "away_mode": away_mode_manager.get_state().model_dump(),
+        "debrief": debrief,
+    }
 
 
 @router.post("/api/away-mode/evaluate")
@@ -472,3 +495,29 @@ async def get_structured_briefing(request: Request):
     engine = BriefingEngine(pm)
     data = await engine.generate_structured_briefing()
     return {"status": "ok", "briefing": data}
+
+
+@router.get("/api/skydive/status")
+async def get_skydive_status(request: Request):
+    _require_auth(request)
+    from backend.skydive.practical_runner import skydive_runner
+
+    return {"status": "ok", "skydive": skydive_runner.get_status()}
+
+
+@router.post("/api/skydive/stop")
+async def stop_skydive_execution(request: Request):
+    _require_auth(request)
+    from backend.skydive.practical_runner import skydive_runner
+
+    st = skydive_runner.stop_all("Stopped from HUD / API panic button")
+    return {"status": "STOPPED", "skydive": st}
+
+
+@router.post("/api/skydive/observe")
+async def observe_skydive_screen(request: Request):
+    _require_auth(request)
+    from backend.skydive.practical_runner import skydive_runner
+
+    obs = await asyncio.to_thread(skydive_runner.observe_screen)
+    return {"status": "ok" if obs.get("ok") else "error", "observation": obs}

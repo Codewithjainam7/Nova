@@ -24,9 +24,11 @@ from backend.agents.coordination.schema import (
 )
 from backend.agents.coordination.shared_context import SharedMissionStore
 from backend.agents.personas import ADA_PERSONA
+from backend.agents.specialists.dimitrescu import DIMITRESCUSpecialist
 from backend.agents.specialists.leon import LEONSpecialist
 from backend.agents.specialists.wesker import WESKERSpecialist
 from backend.core.logger import app_logger
+from backend.skydive.instant_and_safety import match_instant_command
 
 if TYPE_CHECKING:
     from backend.autonomous.antigravity_adapter import AntigravityAdapter
@@ -44,6 +46,7 @@ class ADAOrchestrator:
         mission_store: Optional[SharedMissionStore] = None,
         leon: Optional[LEONSpecialist] = None,
         wesker: Optional[WESKERSpecialist] = None,
+        dimitrescu: Optional[DIMITRESCUSpecialist] = None,
         antigravity_adapter: Optional[AntigravityAdapter] = None,
         brain: Optional[AgentCognitiveBrain] = None,
     ):
@@ -56,9 +59,11 @@ class ADAOrchestrator:
         self.brain = brain or agent_cognitive_brain
         self.leon = leon or LEONSpecialist(brain=self.brain)
         self.wesker = wesker or WESKERSpecialist(brain=self.brain)
+        self.dimitrescu = dimitrescu or DIMITRESCUSpecialist(brain=self.brain)
         self._antigravity = antigravity_adapter
         self.coordinator.register_specialist(AgentId.LEON.value, self.leon)
         self.coordinator.register_specialist(AgentId.WESKER.value, self.wesker)
+        self.coordinator.register_specialist(AgentId.DIMITRESCU.value, self.dimitrescu)
 
     def get_antigravity_adapter(self) -> "AntigravityAdapter":
         from backend.autonomous.antigravity_adapter import AntigravityAdapter
@@ -189,6 +194,8 @@ class ADAOrchestrator:
         for pat, rep in (
             (r"\b(?:temrinal|terimnal|termial|terminl)\b", "terminal"),
             (r"\b(?:bakcground|backgorund|backgroung|backgroud)\b", "background"),
+            (r"\bbg\b", "background"),
+            (r"\bti\b", "to"),
             (r"\b(?:opactiy|opcity)\b", "opacity"),
         ):
             norm = re.sub(pat, rep, norm, flags=re.IGNORECASE)
@@ -296,6 +303,10 @@ class ADAOrchestrator:
             "docs_drafting": ToolScope.DOCS_DRAFTING,
             "files_scoped": ToolScope.FILES_SCOPED,
             "browser": ToolScope.BROWSER,
+            "gui_observe": ToolScope.GUI_OBSERVE,
+            "gui_control": ToolScope.GUI_CONTROL,
+            "software_automation": ToolScope.SOFTWARE_AUTOMATION,
+            "software_install": ToolScope.SOFTWARE_INSTALL,
         }
         if scope_name in mapping:
             return mapping[scope_name]
@@ -341,7 +352,11 @@ class ADAOrchestrator:
                 extracted_file = self._extract_file_path(mission.objective)
                 extracted_url = self._extract_url(mission.objective)
                 for step in llm_steps:
-                    ag_enum = AgentId.WESKER if step["agent"] == "wesker" else AgentId.LEON
+                    ag_enum = {
+                        "wesker": AgentId.WESKER,
+                        "leon": AgentId.LEON,
+                        "dimitrescu": AgentId.DIMITRESCU,
+                    }.get(step["agent"], AgentId.LEON)
                     intent = step["intent"]
                     inputs = dict(step.get("inputs") or {})
                     inputs.setdefault("workspace", mission.workspace)
@@ -358,6 +373,9 @@ class ADAOrchestrator:
                             inputs["url"] = extracted_url
                         if intent in ("organize_files", "preview_files") and not inputs.get("folder"):
                             inputs["folder"] = self._extract_folder(mission.objective, mission.workspace)
+                    elif ag_enum == AgentId.DIMITRESCU:
+                        inputs.setdefault("goal", mission.objective)
+                        inputs.setdefault("instruction", mission.objective)
                     else:
                         inputs.setdefault("scope", mission.objective)
                         if intent == "restart_nova_service" and not inputs.get("service"):
@@ -368,8 +386,10 @@ class ADAOrchestrator:
                             inputs["command"] = "git status"
 
                     perm = PermissionLevel.LEVEL_1_READ_ONLY
-                    if intent in ("restart_nova_service", "organize_files"):
+                    if intent in ("restart_nova_service", "organize_files", "blender_script", "run_practical", "skydive_gui_action"):
                         perm = PermissionLevel.LEVEL_2_ROUTINE
+                    elif intent == "install_software":
+                        perm = PermissionLevel.LEVEL_3_ELEVATED
 
                     dep_ids = [built[-1].task_id] if (step.get("depends_on_prev") and built) else []
                     built.append(
@@ -395,20 +415,129 @@ class ADAOrchestrator:
 
         return self.plan_mission(mission_id, tasks=planned_tasks)
 
+    @staticmethod
+    def _extract_software_name(objective: str) -> str:
+        low = (objective or "").lower()
+        catalog_names = (
+            ("blender", "Blender"),
+            ("android studio", "Android Studio"),
+            ("vs code", "Visual Studio Code"),
+            ("vscode", "Visual Studio Code"),
+            ("notepad++", "Notepad++"),
+            ("7zip", "7-Zip"),
+            ("7-zip", "7-Zip"),
+            ("obs", "OBS Studio"),
+            ("vlc", "VLC Media Player"),
+            ("godot", "Godot Engine"),
+            ("python", "Python"),
+            ("docker", "Docker Desktop"),
+            ("flutter", "Flutter"),
+            ("nodejs", "Node.js"),
+            ("git", "Git"),
+            ("chrome", "Google Chrome"),
+            ("brave", "Brave Browser"),
+            ("telegram desktop", "Telegram Desktop"),
+            ("telegram", "Telegram Desktop"),
+            ("discord", "Discord"),
+            ("spotify", "Spotify"),
+            ("whatsapp", "WhatsApp Desktop"),
+            ("steam", "Steam"),
+            ("zoom", "Zoom"),
+            ("winrar", "WinRAR"),
+            ("postman", "Postman"),
+        )
+        for kw, label in catalog_names:
+            if re.search(rf"\b{re.escape(kw)}\b", low):
+                return label
+        m = re.search(r"\b(?:download|donwload|install|isntall)\s+(?:the\s+)?(?:latest\s+)?([a-z0-9 ._+]{2,30}?)(?:\s+(?:and|then|for|on|in)\b|[,.]|$)", low)
+        if m:
+            return m.group(1).strip().title()
+        return "Software"
+
+    def _notify_telegram_mission_event(self, mission: MissionRecord, event_label: str, approval_id: Optional[str] = None) -> None:
+        """Best-effort proactive Telegram alert for background mission state changes."""
+        if os.getenv("ADA_MISSION_TELEGRAM_ALERTS", "1").strip().lower() in ("0", "false", "no"):
+            return
+        if os.getenv("ADA_DISABLE_PROACTIVE_TELEGRAM"):
+            return
+        try:
+            from backend.devices.telegram_bot_bridge import telegram_bot_bridge
+
+            if not telegram_bot_bridge.is_configured or not telegram_bot_bridge._running:
+                return
+            summary = ""
+            if isinstance(mission.final_report, dict):
+                summary = str(mission.final_report.get("summary_text") or "").strip()
+            if not summary:
+                summary = (mission.error or mission.objective or "")[:280]
+            msg = (
+                f"ADA Mission {event_label}\n"
+                f"ID: {mission.mission_id}\n"
+                f"Task: {mission.objective[:140]}\n"
+                f"Details: {summary[:420]}"
+            )
+            buttons = telegram_bot_bridge.build_approval_buttons(approval_id or "latest") if approval_id else None
+            import threading
+
+            threading.Thread(
+                target=telegram_bot_bridge.send_proactive_alert,
+                args=(msg, buttons),
+                daemon=True,
+                name="ada-tg-mission-alert",
+            ).start()
+        except Exception:
+            pass
+
     def _decompose_objective(self, mission: MissionRecord) -> List[DelegationTask]:
-        """Deterministically routes an objective across WESKER / LEON and extracts structured inputs."""
+        """Deterministically routes an objective across WESKER / LEON / DIMITRESCU and extracts structured inputs."""
         low = mission.objective.lower()
         tasks: List[DelegationTask] = []
         extracted_file = self._extract_file_path(mission.objective)
         extracted_options = self._extract_options(mission.objective)
         extracted_url = self._extract_url(mission.objective)
 
+        explicit_blender = self._has_kw(low, "blender", "3d model", "3d car", "bpy")
+        explicit_browser_download = bool(
+            re.search(r"\b(?:download|donwload|downlaod|dwnload|get|fetch)\b", low)
+            and re.search(r"\b(?:brave|chrome|edge|browser|broswer|browsr|brwoser)\b", low)
+            and not re.search(r"\b(?:install|isntall)\b", low)
+        )
+        explicit_sw_install = (
+            bool(re.search(r"\b(?:download|donwload|downlaod|install|isntall)\b", low))
+            and not explicit_browser_download
+            and (
+                explicit_blender
+                or self._has_kw(
+                    low, "vlc", "obs", "notepad++", "7zip", "7-zip", "godot", "android studio",
+                    "vs code", "vscode", "telegram", "discord", "spotify", "whatsapp", "steam",
+                    "zoom", "winrar", "postman", "dimitrescu", "dimistreu", "software", "app",
+                )
+            )
+        )
+        explicit_practical = self._has_kw(low, "practical", "lab practical", "lab assignment", "run practical") and not low.startswith(("how ", "what ", "why ", "explain "))
+        explicit_skydive_obs = self._has_kw(low, "skydive observe", "observe screen", "uia elements", "inspect screen elements", "screen elements")
+        instant_cmd = match_instant_command(mission.objective)
+        explicit_gui_app_action = bool(
+            re.search(
+                r"\b(?:open|launch|start)\s+(?:the\s+)?(?:notepad|notpad|calculator|calc|paint|chrome|brave|edge|explorer|settings|spotify|vscode)\b",
+                low,
+            )
+            or re.search(r"\b(?:wirte|write|type|calculate|compute)\b.+\b(?:notepad|calculator|calc)\b", low)
+        ) and not extracted_url
+        explicit_skydive_gui = (
+            bool(instant_cmd)
+            or explicit_gui_app_action
+            or explicit_browser_download
+            or self._has_kw(low, "skydive", "dimitrescu", "dimistreu", "click ", "type into", "fill form", "automate ui")
+        ) and not (explicit_blender or explicit_sw_install or explicit_practical or explicit_skydive_obs)
+        explicit_skydive = explicit_blender or explicit_sw_install or explicit_practical or explicit_skydive_obs or explicit_skydive_gui
+
         explicit_code_inspection = bool(extracted_file) or self._has_kw(
             low, "code review", "inspect", "endpoint", "traceback", "refactor", "debug log"
         )
         norm_low = self._normalize_terminal_text(low)
         explicit_terminal_theme = (
-            self._has_kw(norm_low, "terminal", "console", "command prompt")
+            self._has_kw(norm_low, "terminal", "console", "command prompt", "cmd", "powershell")
             and self._has_kw(
                 norm_low, "theme", "colour", "color", "color scheme", "background",
                 "wallpaper", "image", "img", "photo", "pic", "picture", "opacity",
@@ -419,7 +548,9 @@ class ADAOrchestrator:
         explicit_security_advisory = self._has_kw(
             low, "security posture", "security audit", "hardening", "vulnerability", "firewall", "is my pc safe"
         )
-        explicit_os_health = explicit_terminal_theme or explicit_security_advisory or self._has_kw(
+        from backend.security.activity_audit import is_laptop_activity_query
+        explicit_activity_audit = is_laptop_activity_query(low)
+        explicit_os_health = explicit_terminal_theme or explicit_security_advisory or explicit_activity_audit or self._has_kw(
             low,
             "system health", "system diagnostics", "pc health", "hardware health",
             "cpu", "ram", "gpu", "disk", "storage", "port audit", "listening port",
@@ -430,22 +561,33 @@ class ADAOrchestrator:
         )
         needs_sys = explicit_os_health or (
             not explicit_code_inspection
+            and not explicit_skydive
             and self._has_kw(low, "health", "port", "process", "service")
         )
-        needs_ops = explicit_code_inspection or self._has_kw(
-            low,
-            "research", "compare", "document", "report", "project", "organize",
-            "plan", "summarize", "summary", "browser", "analyze", "investigate",
-            "traceback", "error", "milestone", "audit", "review",
-        ) or (
-            not explicit_os_health
-            and self._has_kw(low, "explain", "why", "how", "what", "recommend", "architecture", "advise")
-        ) or bool(extracted_options) or bool(extracted_url)
+        needs_ops = (not explicit_activity_audit) and (not explicit_browser_download) and (
+            explicit_code_inspection
+            or self._has_kw(
+                low,
+                "research", "compare", "document", "report", "project", "organize",
+                "plan", "summarize", "summary", "browser", "analyze", "investigate",
+                "traceback", "error", "milestone", "audit", "review",
+            )
+            or (
+                not explicit_os_health
+                and not explicit_skydive
+                and self._has_kw(low, "explain", "why", "how", "what", "recommend", "architecture", "advise")
+            )
+            or bool(extracted_options)
+            or bool(extracted_url)
+        )
 
         if needs_sys:
             if explicit_terminal_theme:
                 sys_intent = "configure_terminal_theme"
                 sys_tools = [ToolScope.WINDOWS_ELEVATED]
+            elif explicit_activity_audit:
+                sys_intent = "laptop_activity_audit"
+                sys_tools = [ToolScope.SECURITY_AUDIT]
             elif explicit_security_advisory and not self._has_kw(low, "secret", "port", "process", "startup"):
                 sys_intent = "security_advisory"
                 sys_tools = [ToolScope.SECURITY_AUDIT]
@@ -518,6 +660,100 @@ class ADAOrchestrator:
                     requested_permission_level=sys_perm,
                     inputs=sys_inputs,
                     acceptance_criteria=["Diagnostics output and verification captured."],
+                )
+            )
+
+        if explicit_sw_install:
+            sw_name = self._extract_software_name(mission.objective)
+            install_task = DelegationTask(
+                mission_id=mission.mission_id,
+                title=f"DIMITRESCU install {sw_name}",
+                description=mission.objective,
+                target_agent=AgentId.DIMITRESCU,
+                intent="install_software",
+                required_tools=[ToolScope.SOFTWARE_INSTALL],
+                requested_permission_level=PermissionLevel.LEVEL_3_ELEVATED,
+                inputs={
+                    "software": sw_name,
+                    "target": sw_name,
+                    "workspace": mission.workspace,
+                },
+                acceptance_criteria=[f"{sw_name} installation approved and verified on host."],
+            )
+            tasks.append(install_task)
+
+        if explicit_blender:
+            blender_deps = [t.task_id for t in tasks if t.intent == "install_software"]
+            tasks.append(
+                DelegationTask(
+                    mission_id=mission.mission_id,
+                    title="DIMITRESCU Blender 3D build",
+                    description=mission.objective,
+                    target_agent=AgentId.DIMITRESCU,
+                    intent="blender_script",
+                    required_tools=[ToolScope.SOFTWARE_AUTOMATION, ToolScope.FILES_SCOPED],
+                    requested_permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+                    dependencies=blender_deps,
+                    inputs={
+                        "goal": mission.objective,
+                        "workspace": mission.workspace,
+                    },
+                    acceptance_criteria=["AST-validated bpy script generated and Blender artifact verified."],
+                )
+            )
+        elif explicit_practical:
+            tasks.append(
+                DelegationTask(
+                    mission_id=mission.mission_id,
+                    title="DIMITRESCU execute practical",
+                    description=mission.objective,
+                    target_agent=AgentId.DIMITRESCU,
+                    intent="run_practical",
+                    required_tools=[ToolScope.SOFTWARE_AUTOMATION, ToolScope.FILES_SCOPED],
+                    requested_permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+                    inputs={
+                        "title": mission.objective[:60],
+                        "workspace": mission.workspace,
+                    },
+                    acceptance_criteria=["Practical script validated and executed with exit verification."],
+                )
+            )
+        elif explicit_skydive_obs:
+            tasks.append(
+                DelegationTask(
+                    mission_id=mission.mission_id,
+                    title="DIMITRESCU Skydive screen observe",
+                    description=mission.objective,
+                    target_agent=AgentId.DIMITRESCU,
+                    intent="skydive_observe",
+                    required_tools=[ToolScope.GUI_OBSERVE],
+                    requested_permission_level=PermissionLevel.LEVEL_1_READ_ONLY,
+                    inputs={"workspace": mission.workspace},
+                    acceptance_criteria=["Foreground UIA tree and screen frame captured."],
+                )
+            )
+        elif explicit_skydive_gui:
+            cleaned_cmd = re.sub(
+                r"^(?:hey\s+ada[,:\s]+|ada[,:\s]+)?(?:skydive\s*:?\s*|(?:ask|tell|have|let|assign)\s+(?:lady\s+)?(?:dimitrescu|dimistreu|alcina)\s*(?:to\s+)?|(?:lady\s+)?(?:dimitrescu|dimistreu|alcina)[,:\s]+)+",
+                "",
+                mission.objective.strip(),
+                flags=re.IGNORECASE,
+            ).strip() or mission.objective
+            tasks.append(
+                DelegationTask(
+                    mission_id=mission.mission_id,
+                    title="DIMITRESCU Skydive GUI action",
+                    description=mission.objective,
+                    target_agent=AgentId.DIMITRESCU,
+                    intent="skydive_gui_action",
+                    required_tools=[ToolScope.GUI_CONTROL, ToolScope.GUI_OBSERVE],
+                    requested_permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+                    inputs={
+                        "command": cleaned_cmd,
+                        "instruction": cleaned_cmd,
+                        "workspace": mission.workspace,
+                    },
+                    acceptance_criteria=["GUI action safety-checked, executed, or screen context observed."],
                 )
             )
 
@@ -683,6 +919,12 @@ class ADAOrchestrator:
                 self.mission_store.save(mission)
                 mission.final_report = MissionReportBuilder.build_final_report(mission)
                 self.mission_store.save(mission)
+                apr_id = "latest"
+                for f in (getattr(result, "findings", None) or []):
+                    if isinstance(f, dict) and f.get("confirmation_id"):
+                        apr_id = str(f["confirmation_id"])
+                        break
+                self._notify_telegram_mission_event(mission, "AWAITING APPROVAL", approval_id=apr_id)
                 return mission
 
             if result.status in (MissionStatus.FAILED.value, MissionStatus.BLOCKED.value):
@@ -695,6 +937,7 @@ class ADAOrchestrator:
                 )
                 mission.final_report = MissionReportBuilder.build_final_report(mission)
                 self.mission_store.save(mission)
+                self._notify_telegram_mission_event(mission, result.status.upper())
                 return mission
 
             if result.status == MissionStatus.COMPLETED.value and result.verification.passed:
@@ -740,6 +983,7 @@ class ADAOrchestrator:
             )
             mission.final_report["summary_text"] = synth_brief or base_summary
         self.mission_store.save(mission)
+        self._notify_telegram_mission_event(mission, mission.status.value.upper())
         return mission
 
     async def run_coding_mission(
@@ -1007,3 +1251,100 @@ class ADAOrchestrator:
             for r in risks[:5]:
                 lines.append(f"- {r}")
         return "\n".join(lines)
+
+
+def classify_auto_specialist_route(text: str) -> Optional[str]:
+    """Automatically classifies natural requests to WESKER, LEON, or DIMITRESCU without manual agent naming.
+
+    Returns None for general chat, greetings, memory/briefing, phone/ADB messaging, or simple
+    single-app launches so existing ADA / PlannerCore fast-paths stay intact.
+    """
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    low = re.sub(r"\s+", " ", raw.lower())
+    low = re.sub(r"\b(?:temrinal|terimnal|termial|terminl)\b", "terminal", low)
+    low = re.sub(r"\b(?:bakcground|backgorund|backgroung|backgroud)\b", "background", low)
+    low = re.sub(r"\bbg\b", "background", low)
+    low = re.sub(r"\bti\b", "to", low)
+
+    # Keep simple conversational, phone, media, briefing, and memory queries on ADA's fast paths
+    if low in {"hi", "hello", "hey", "thanks", "thank you", "ok", "okay", "yes", "no", "stop", "cancel", "help"}:
+        return None
+    if any(p in low for p in (
+        "morning briefing", "evening briefing", "daily briefing", "give me my briefing",
+        "who is ", "what do you remember", "what do you know about me", "my contacts",
+        "show memory", "show my memory", "phone battery", "check my phone", "find my phone",
+        "ring my phone", "send message", "send msg", "send whatsapp", "send instagram",
+        "send telegram", "reply to ", "organize my downloads", "organize downloads",
+        "organize my desktop", "organize desktop", "delete screenshots", "collage",
+        "why is this failing", "fix this error", "what is this error",
+        "grab my last photo", "sync clipboard", "pause recall", "resume recall",
+        "search recall", "what error did i see", "undo ", "revert ", "rollback ",
+    )):
+        return None
+    if re.match(r"^(?:play|pause|resume|skip|next|previous|mute|unmute|set volume|volume)\b", low):
+        return None
+    if low.startswith(("how ", "what is ", "when is ", "who was ", "define ", "tell me a joke")):
+        return None
+
+    # 1. DIMITRESCU: Skydive GUI automation, Blender, practicals, compound desktop app control, installs
+    if (
+        re.search(r"\b(?:skydive|blender|3d\s+car|3d\s+model|bpy|uia\s+elements|observe\s+screen)\b", low)
+        or (
+            re.search(r"\b(?:open|launch|start)\s+(?:the\s+)?(?:notepad|notpad|calculator|calc)\b", low)
+            and re.search(r"\b(?:and|then|write|wirte|type|calculate|compute)\b", low)
+        )
+        or (
+            re.search(r"\b(?:practical|lab\s+assignment)\b", low)
+            and re.search(r"\b(?:run|do|make|create|build|write|automate)\b", low)
+        )
+        or (
+            re.search(r"\b(?:download|donwload|downlaod|dwnload|install|isntall)\b", low)
+            and any(sw in low for sw in ("blender", "vlc", "obs", "notepad++", "7zip", "7-zip", "godot", "android studio", "vs code", "vscode", "docker", "postman", "flutter", "telegram", "discord", "steam", "zoom", "winrar", "brave", "chrome", "browser", "broswer", "browsr"))
+        )
+        or re.search(r"\b(?:write|wirte|type)\b.+\b(?:notepad|notpad)\b", low)
+    ):
+        return "dimitrescu"
+
+    # 2. WESKER: Diagnostics, hardware telemetry, ports, processes, security audits, terminal theming
+    if (
+        (
+            any(t in low for t in ("terminal", "console", "command prompt", "cmd", "powershell"))
+            and any(a in low for a in (
+                "theme", "colour", "color", "background", "wallpaper", "image", "img",
+                "photo", "pic", "picture", "opacity", "transparent", "font", "foreground",
+                "great looking", "look better", "look great",
+            ))
+        )
+        or any(k in low for k in (
+            "system health", "system diagnostics", "pc health", "hardware health",
+            "cpu usage", "ram usage", "gpu usage", "disk usage", "check my cpu",
+            "check cpu", "check my ram", "check ram", "check my disk", "check storage",
+            "listening port", "open port", "port audit", "check ports", "check my ports",
+            "process audit", "running process", "check processes", "windows service",
+            "startup audit", "secret scan", "scan for secrets", "security posture",
+            "security audit", "firewall", "hardening", "vulnerability", "is my pc safe",
+            "dev env audit", "git status", "restart nova",
+        ))
+    ):
+        return "wesker"
+
+    # 3. LEON: Research, comparisons, report drafting, code review, traceback analysis, project tracking
+    if (
+        any(k in low for k in (
+            "research ", "compare ", "draft report", "draft a report", "write a report",
+            "prepare report", "prepare a report", "prepare document", "prepare a document",
+            "code review", "review this file", "review the code", "analyze traceback",
+            "investigate error", "debug log", "project status", "project tracking",
+            "qa analysis", "audit backend", "audit codebase", "backend readiness",
+            "readiness report",
+        ))
+        or (
+            bool(re.search(r"\b[\w./\\-]+\.(?:py|ts|tsx|js|jsx|json|md)\b", raw))
+            and any(v in low for v in ("review", "inspect", "audit", "analyze", "analyse", "check", "debug", "explain"))
+        )
+    ):
+        return "leon"
+
+    return None

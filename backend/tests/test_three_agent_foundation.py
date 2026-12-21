@@ -49,12 +49,14 @@ class TestThreeAgentFoundation(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(DEFAULT_AGENTS), 10)
         reg = ThreeAgentRegistry()
         listed = {a["agent_id"]: a for a in reg.list_agents()}
-        self.assertEqual(set(listed.keys()), {"ada", "leon", "wesker"})
+        self.assertEqual(set(listed.keys()), {"ada", "leon", "wesker", "dimitrescu"})
         self.assertTrue(listed["ada"]["can_contact_user_by_default"])
         self.assertFalse(listed["leon"]["can_contact_user_by_default"])
         self.assertFalse(listed["wesker"]["can_contact_user_by_default"])
-        self.assertEqual(set(PERSONAS.keys()), {"ada", "leon", "wesker"})
+        self.assertFalse(listed["dimitrescu"]["can_contact_user_by_default"])
+        self.assertEqual(set(PERSONAS.keys()), {"ada", "leon", "wesker", "dimitrescu"})
         self.assertIn("never weakens security policy", PERSONAS["wesker"].system_prompt.lower())
+        self.assertIn("never weakens security policy", PERSONAS["dimitrescu"].system_prompt.lower())
 
     def test_communication_authority_matrix(self):
         self.assertTrue(CommunicationMatrix.check_channel("user", "ada")[0])
