@@ -23,15 +23,18 @@ from typing import Dict, Optional, Tuple
 from backend.core.logger import app_logger
 
 # Pure noun vocabulary only (no imperative verbs!) so Whisper never hallucinates fake commands on quiet audio
-_WHISPER_PROMPT = "Brave, Chrome, Google Forms, Google Docs, YouTube, WhatsApp Web, Notepad, Calculator, BBS, GTA 6, Skydive, Dimitrescu."
+_WHISPER_PROMPT = "Hey ADA, ADA, Brave, Brave tab, Chrome, Google Forms, Google Docs, YouTube, WhatsApp Web, Notepad, Calculator, Skydive, Dimitrescu, JARVIS, Arya."
 
 _GEMINI_STT_PROMPT = (
     "Transcribe the user's spoken voice command verbatim into text (English, Hindi, or Hinglish). "
-    "Context: an Indian user is controlling a Windows laptop browser and apps. "
-    "Watch carefully for common homophones: 'this tab' (not 'this type'), "
-    "'Google Forms' (not 'farms'), 'open' at the start, 'BBS', 'GTA 6' (not 'GT6'), "
-    "'Brave', 'YouTube', 'WhatsApp Web', 'Notepad'. "
-    "If the audio is just silence, music lyrics, clicks, or noise with no spoken command, output EMPTY. "
+    "Context: an Indian user is talking to their AI assistant named 'ADA' (pronounced 'Ay-duh' / 'Uh-daa') "
+    "on a Windows laptop. "
+    "Watch carefully for these exact words and common mis-hearings: "
+    "'Hey ADA' or 'ADA' (NOT 'GTA', 'Heera', 'data', or 'Ida'), "
+    "'Brave tab' (NOT 'Brave type', 'BraveTel', or 'brave dare'), "
+    "'this tab' (NOT 'this type'), 'Google Forms' (NOT 'farms'), "
+    "'Brave', 'YouTube', 'WhatsApp Web', 'Notepad', 'JARVIS', 'Arya'. "
+    "If the audio is just silence, music lyrics, clicks, or noise with no spoken speech, output EMPTY. "
     "Output ONLY the transcribed text, nothing else."
 )
 
