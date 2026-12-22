@@ -277,6 +277,31 @@ class DIMITRESCUSpecialist(BaseSpecialistAgent):
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,
             )
 
+        # 4b. Autonomous Document Practical Runner (.docx/.txt/.md -> Excel / Android Studio / Python)
+        if intent == "doc_practical":
+            from backend.skydive.doc_practical import execute_document_practical
+
+            goal = str(inputs.get("command") or inputs.get("document") or task.description or "").strip()
+            explicit_doc = inputs.get("doc_path")
+            res = await execute_document_practical(
+                goal,
+                provider_manager=getattr(self.brain, "provider_manager", None),
+                open_output=bool(inputs.get("open_output", True)),
+                explicit_doc_path=str(explicit_doc) if explicit_doc else None,
+            )
+            self._audit(task, intent, goal, "AUTO", "completed" if res.ok else "failed", res.ok, res.summary)
+            return self.build_result(
+                mission_id=task.mission_id,
+                task_id=task.task_id,
+                status=MissionStatus.COMPLETED if res.ok else MissionStatus.FAILED,
+                summary=res.summary,
+                findings=[{"artifacts": res.artifacts, "notes": res.verification_notes}],
+                actions_performed=[f"execute_document_practical('{goal[:50]}')"],
+                passed=res.ok,
+                evidence=res.verification_notes or [res.summary],
+                permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+            )
+
         # 5. Live Skydive GUI Action (instant 0ms commands + offline Risk Gate + KillSwitch)
         if intent == "skydive_gui_action":
             instruction = str(inputs.get("command") or inputs.get("instruction") or task.description or "").strip()

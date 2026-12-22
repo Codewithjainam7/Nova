@@ -1076,6 +1076,40 @@ class SkydiveLiveSession:
                     **self.get_state(),
                 }
 
+            # 0a-doc. Autonomous Document Practical Engine (reads .docx/.txt/.md from Downloads/Documents & executes!)
+            if allow_fast_path and re.search(
+                r"\b(?:practical|assignment|pivot[_\s]+table|amp|docx)\b",
+                clean_goal.lower(),
+            ) and re.search(
+                r"\b(?:run|do|perform|execute|complete|make|build|solve|start)\b",
+                clean_goal.lower(),
+            ):
+                from backend.skydive.doc_practical import execute_document_practical, find_practical_document
+
+                matched_doc = await asyncio.to_thread(find_practical_document, clean_goal)
+                if matched_doc is not None:
+                    self.mode = "acting"
+                    self._push_step("acting", f"Running practical '{matched_doc.name}'...")
+                    p_res = await execute_document_practical(
+                        clean_goal,
+                        provider_manager=self._get_pm(),
+                        open_output=True,
+                        explicit_doc_path=str(matched_doc),
+                    )
+                    self.mode = "listening" if self.active else "idle"
+                    self._push_step("done" if p_res.ok else "error", p_res.summary)
+                    return {
+                        "ok": p_res.ok,
+                        "status": "completed" if p_res.ok else "failed",
+                        "summary": p_res.summary,
+                        "spoken_summary": _to_spoken(p_res.summary, "Practical complete." if p_res.ok else "Practical failed."),
+                        "artifacts": p_res.artifacts,
+                        "verification_notes": p_res.verification_notes,
+                        "actions": [f"doc_practical:{matched_doc.name}"],
+                        "fast_path": True,
+                        **self.get_state(),
+                    }
+
             # 0a-2. Instant YouTube / Google / Brave search fast-path ("search bbs gta 6 in youtube")
             search_hit = _resolve_search_from_text(clean_goal, self.target_window)
             if search_hit is not None:
