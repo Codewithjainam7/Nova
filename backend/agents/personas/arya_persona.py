@@ -9,7 +9,7 @@ ARYA_PERSONA = PersonaProfile(
     display_name="ARYA",
     role_title="Hindi / Hinglish Voice & Quick Tasks Co-Pilot",
     tone_traits=("warm", "friendly", "crisp", "bilingual"),
-    tts_voice=os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
+    tts_voice=os.getenv("ARYA_TTS_VOICE", "hi-IN-SwaraNeural"),
     can_address_user_directly=False,
     system_prompt=(
         "You are ARYA, NOVA's Hindi, Hinglish, and Indian English Voice & Quick Tasks Co-Pilot "

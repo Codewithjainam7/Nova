@@ -1212,7 +1212,7 @@ def _resolve_tts_target_spec(
     # Non-RVC studio neural personas (zero-download, crystal-clear balanced stereo WAV)
     studio_voices = {
         "jarvis": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),
-        "arya": os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
+        "arya": os.getenv("ARYA_TTS_VOICE", "hi-IN-SwaraNeural"),
     }
     if raw_low in studio_voices:
         sv = studio_voices[raw_low]
@@ -1798,10 +1798,10 @@ async def get_agent_voices():
         "loaded": True,
         "model_file": None,
         "index_file": None,
-        "base_tts_voice": os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
-        "effective_tts_voice": os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
+        "base_tts_voice": os.getenv("ARYA_TTS_VOICE", "hi-IN-SwaraNeural"),
+        "effective_tts_voice": os.getenv("ARYA_TTS_VOICE", "hi-IN-SwaraNeural"),
         "pitch_shift": 0,
-        "engine": f"EdgeTTS Neural ({os.getenv('ARYA_TTS_VOICE', 'en-IN-NeerjaExpressiveNeural')}, balanced 2ch stereo WAV)",
+        "engine": f"EdgeTTS Native Hindi/Hinglish Neural ({os.getenv('ARYA_TTS_VOICE', 'hi-IN-SwaraNeural')}, balanced 2ch stereo WAV)",
     }
     status["sonia_cloner"] = sonia_status
     status["kokoro_tts"] = kokoro_status
