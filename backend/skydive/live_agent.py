@@ -461,17 +461,30 @@ def _normalize_confirm_text(text: str) -> str:
 
 
 _APPROVE_RE = re.compile(
-    r"^(?:(?:yes|yeah|yep|yup|ok|okay|sure|fine|haan|ha)\s+)?"
+    r"^(?:(?:yes|yeah|yep|yup|ok|okay|sure|fine|haan|ha|you)\s+)?"
     r"(?:please\s+|do\s+)?(?:it|that|this|proceed|approve(?:d)?|confirm(?:ed)?|go\s+ahead|"
-    r"publish(?:\s+it|\s+the\s+form)?|send(?:\s+it)?|close(?:\s+it|\s+tab|\s+this\s+tab|\s+the\s+tab)?|"
-    r"ctrl\+w|ctrl\s+w|control\s+w|ctrl\+q|alt\+f4|kar\s+do|karo|band\s+karo|kar\s+de|publicity)$"
+    r"publish(?:\s+it|\s+the\s+form)?|send(?:\s+it|\s+directly|\s+it\s+directly)?|"
+    r"close(?:\s+it|\s+tab|\s+this\s+tab|\s+the\s+tab)?|"
+    r"ctrl\+w|ctrl\s+w|control\s+w|ctrl\+q|alt\+f4|kar\s+do|karo|bhej\s+do|band\s+karo|kar\s+de|publicity)$"
     r"|^(?:yes|yeah|yep|yup|ok|okay|sure|fine|haan|ha)(?:\s+please)?$",
     re.IGNORECASE,
 )
 _CANCEL_RE = re.compile(
-    r"^(?:no|nope|cancel|abort|don\s*t(?:\s+do\s+it)?|stop|never\s*mind|nahi|mat\s+karo|ruko|leave\s+it)$",
+    r"^(?:no|nope|cancel|abort|don\s*t(?:\s+do\s+it|\s+send)?|stop|never\s*mind|nahi|mat\s+karo|mat\s+bhejo|ruko|"
+    r"leave\s+it|i(?:\s+will|\s*ll)\s+send(?:\s+it)?|let\s+me\s+send(?:\s+it)?|give\s+me\s+control|my\s+control|keep\s+(?:it\s+)?draft(?:ed)?)$",
     re.IGNORECASE,
 )
+
+
+def _format_confirm_spoken(risk_words: List[str]) -> str:
+    """Ask a natural choice question for send/submit actions so user chooses direct send vs manual control."""
+    rw_low = [str(w).lower() for w in (risk_words or [])]
+    if any(w.startswith(("send", "repl", "forward")) for w in rw_low):
+        return "Should I send it directly, or leave it for you to send?"
+    if any(w.startswith("submit") for w in rw_low):
+        return "Should I submit it directly, or leave it for you to review?"
+    short_act = rw_low[0] if rw_low else "continue"
+    return f"Say yes to {short_act}."
 
 
 def _is_stop_phrase(text: str) -> bool:
@@ -997,15 +1010,20 @@ class SkydiveLiveSession:
                 return {"ok": False, "status": "blocked", "summary": gate.reason, "spoken_summary": "That action is blocked.", **self.get_state()}
             if gate.verdict == "confirm" and not approved:
                 rw = list(gate.matched_risk_words)
-                self.pending_confirm = {"goal": goal, "reason": gate.reason, "risk_words": rw}
+                spoken_cf = _format_confirm_spoken(rw)
+                reason_cf = (
+                    f"{gate.reason} Say 'send it' to let me send directly, or 'I will send' / 'leave it' to keep control."
+                    if any(str(w).lower().startswith(("send", "repl", "forward")) for w in rw)
+                    else gate.reason
+                )
+                self.pending_confirm = {"goal": goal, "reason": reason_cf, "risk_words": rw}
                 self.mode = "awaiting_approval"
-                self._push_step("confirm", gate.reason)
-                short_act = rw[0] if rw else "continue"
+                self._push_step("confirm", reason_cf)
                 return {
                     "ok": False,
                     "status": "awaiting_approval",
-                    "summary": gate.reason,
-                    "spoken_summary": f"Say yes to {short_act}.",
+                    "summary": reason_cf,
+                    "spoken_summary": spoken_cf,
                     "needs_confirm": self.pending_confirm,
                     **self.get_state(),
                 }
@@ -1281,6 +1299,63 @@ class SkydiveLiveSession:
                         "fast_path": True,
                         **self.get_state(),
                     }
+
+            # 0b-4. Direct Google Forms 2-step "Copy responder link" popup helper (verifies clipboard!)
+            if allow_fast_path and re.search(r"\bcopy\s+(?:the\s+)?(?:responder\s+|form\s+|share\s+)?link\b", clean_goal.lower()):
+                ok_fg, _ = await asyncio.to_thread(focus_window_by_title, "Google Forms")
+                if ok_fg:
+                    icon_btn = await asyncio.to_thread(
+                        find_control_by_name,
+                        "Google Forms",
+                        ("Copy responder link", "Share"),
+                        ("Button",),
+                        2500,
+                        26,
+                        True,
+                    )
+                    if icon_btn:
+                        ix, iy = icon_btn["center"]
+                        self.mode = "acting"
+                        self._push_step("acting", f"Clicking '{icon_btn['name']}' @({ix},{iy})")
+                        await asyncio.to_thread(skydive_runner.input_driver.click_xy, int(ix), int(iy))
+                        await asyncio.sleep(0.75)
+                        actions_cp = [f"click:{icon_btn['name']}@({ix},{iy})"]
+                        inner_copy = await asyncio.to_thread(
+                            find_control_by_name,
+                            "Google Forms",
+                            ("Copy", "Copy link"),
+                            ("Button",),
+                            2500,
+                            26,
+                            True,
+                        )
+                        if inner_copy and inner_copy["center"] != icon_btn["center"]:
+                            cx2, cy2 = inner_copy["center"]
+                            self._push_step("acting", f"Clicking popup '{inner_copy['name']}' @({cx2},{cy2})")
+                            await asyncio.to_thread(skydive_runner.input_driver.click_xy, int(cx2), int(cy2))
+                            actions_cp.append(f"click:CopyPopup@({cx2},{cy2})")
+                            await asyncio.sleep(0.35)
+                        copied_ok = False
+                        try:
+                            import pyperclip
+
+                            clip_val = str(pyperclip.paste() or "")
+                            copied_ok = ("forms.gle" in clip_val or "docs.google.com/forms" in clip_val)
+                        except Exception:
+                            copied_ok = False
+                        self.mode = "listening" if self.active else "idle"
+                        sp_cp = "Link copied." if copied_ok else "Opened link popup."
+                        self._push_step("done", sp_cp)
+                        return {
+                            "ok": True,
+                            "status": "completed",
+                            "summary": "Copied Google Forms responder link to clipboard." if copied_ok else "Clicked Copy responder link icon.",
+                            "spoken_summary": sp_cp,
+                            "clipboard_verified": copied_ok,
+                            "actions": actions_cp,
+                            "fast_path": True,
+                            **self.get_state(),
+                        }
 
             # 0b-3. Direct Google Forms Publish workflow (ONLY after human approval: approved=True!)
             if allow_fast_path and approved and re.search(r"\bpublish\b", clean_goal.lower()):
@@ -1625,13 +1700,16 @@ class SkydiveLiveSession:
 
                 if act_name == "ask_confirm" and not approved:
                     reason = str(action.get("reason") or "Confirmation required before continuing.").strip()
-                    self.pending_confirm = {"goal": goal, "reason": reason, "risk_words": []}
+                    is_send = any(k in reason.lower() for k in ("send", "message", "reply", "forward", "whatsapp"))
+                    spoken_ac = "Should I send it directly, or leave it for you to send?" if is_send else "Say yes to proceed."
+                    self.pending_confirm = {"goal": goal, "reason": reason, "risk_words": ["send"] if is_send else []}
                     self.mode = "awaiting_approval"
                     self._push_step("confirm", reason)
                     return {
                         "ok": False,
                         "status": "awaiting_approval",
                         "summary": reason,
+                        "spoken_summary": spoken_ac,
                         "needs_confirm": self.pending_confirm,
                         "actions": executed,
                         **self.get_state(),
@@ -1660,13 +1738,16 @@ class SkydiveLiveSession:
                 executed.append(f"{act_name}: {msg}")
 
                 if outcome == "confirm":
-                    self.pending_confirm = {"goal": goal, "reason": msg, "risk_words": []}
+                    is_send = any(k in msg.lower() for k in ("send", "message", "reply", "forward", "whatsapp"))
+                    spoken_oc = "Should I send it directly, or leave it for you to send?" if is_send else "Say yes to proceed."
+                    self.pending_confirm = {"goal": goal, "reason": msg, "risk_words": ["send"] if is_send else []}
                     self.mode = "awaiting_approval"
                     self._push_step("confirm", msg)
                     return {
                         "ok": False,
                         "status": "awaiting_approval",
                         "summary": msg,
+                        "spoken_summary": spoken_oc,
                         "needs_confirm": self.pending_confirm,
                         "actions": executed,
                         **self.get_state(),

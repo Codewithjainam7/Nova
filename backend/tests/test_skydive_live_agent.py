@@ -455,6 +455,38 @@ class TestSkydiveLiveAgent(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tab_mock.called)
         win_mock.assert_not_called()
 
+    async def test_send_confirmation_asks_direct_or_manual_control(self):
+        session = SkydiveLiveSession(provider_manager=MagicMock())
+        r = await session.run_instruction("send the form link to vedya on whatsapp")
+        self.assertEqual(r["status"], "awaiting_approval")
+        self.assertEqual(r["spoken_summary"], "Should I send it directly, or leave it for you to send?")
+        self.assertIn("leave it", r["summary"])
+
+        # User choosing manual control clears pending approval cleanly
+        r_ctrl = await session.run_instruction("I will send it")
+        self.assertEqual(r_ctrl["status"], "cancelled")
+        self.assertIsNone(session.pending_confirm)
+
+    async def test_copy_responder_link_clicks_inner_popup_copy(self):
+        session = SkydiveLiveSession(provider_manager=MagicMock())
+        with (
+            patch("backend.skydive.live_agent.focus_window_by_title", return_value=(True, "Focused [Brave].")),
+            patch(
+                "backend.skydive.live_agent.find_control_by_name",
+                side_effect=[
+                    {"role": "Button", "name": "Copy responder link", "center": [1660, 139]},
+                    {"role": "Button", "name": "Copy", "center": [1120, 410]},
+                ],
+            ),
+            patch("backend.skydive.live_agent.skydive_runner.input_driver.click_xy") as click_mock,
+            patch("pyperclip.paste", return_value="https://forms.gle/abc123"),
+        ):
+            r = await session.run_instruction("copy responder link")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r["clipboard_verified"])
+        self.assertEqual(r["spoken_summary"], "Link copied.")
+        self.assertEqual([c.args for c in click_mock.call_args_list], [(1660, 139), (1120, 410)])
+
 
 if __name__ == "__main__":
     unittest.main()
