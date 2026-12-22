@@ -484,10 +484,21 @@ export const speakSequence = (segments: SpokenSegment[]) => {
 export const speakResponse = (text: string, agent?: string) => {
   if (!text || !text.trim()) return;
 
-  const cleanText = text.replace(/[*#_`]/g, '').trim();
+  let cleanText = text.replace(/[*#_`]/g, '').trim();
   if (!cleanText) return;
 
-  const normAgent = agent ? agent.trim().toLowerCase() : '';
+  // Auto-detect leading [AGENT] speaker tag (e.g. "[LEON] ...", "[WESKER] ...", "[J.A.R.V.I.S.] ...")
+  // so every squad member speaks in their own voice AND the bracket tag is never read aloud.
+  let detectedAgent = '';
+  const tagMatch = cleanText.match(/^\[(ada|leon|wesker|dimitrescu|jarvis|j\.?a\.?r\.?v\.?i\.?s\.?|arya)\]\s*/i);
+  if (tagMatch) {
+    const rawTag = tagMatch[1].toLowerCase().replace(/\./g, '');
+    detectedAgent = rawTag === 'jarvis' ? 'jarvis' : rawTag;
+    cleanText = cleanText.slice(tagMatch[0].length).trim();
+  }
+  if (!cleanText) return;
+
+  const normAgent = (agent ? agent.trim().toLowerCase() : '') || detectedAgent;
   const resolvedAgent = normAgent === 'ada' ? '' : normAgent;
   const dedupeKey = resolvedAgent ? `${resolvedAgent}:${cleanText}` : cleanText;
 
