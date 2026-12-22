@@ -38,7 +38,8 @@ class TestDocPracticalEngine(unittest.TestCase):
         sample = (
             'Intro text\n<?xml version="1.0" encoding="utf-8"?>\n'
             '<ScrollView xmlns:android="http://schemas.android.com/apk/res/android">\n'
-            '<TextView android:text="Hi"/></ScrollView>\n'
+            '<LinearLayout><TextView android:text="Inner"/></LinearLayout>\n'
+            '<Button android:id="@+id/btnShare"/></ScrollView>\n'
             'File 2: MainActivity.java\n'
             'package com.example.demo;\n'
             'import android.app.Activity;\n'
@@ -49,6 +50,7 @@ class TestDocPracticalEngine(unittest.TestCase):
         self.assertEqual(pkg, "com.example.demo")
         self.assertTrue(xml_src.startswith("<?xml"))
         self.assertTrue(xml_src.endswith("</ScrollView>"))
+        self.assertIn("btnShare", xml_src)
         self.assertIn("public class MainActivity", java_src)
         self.assertNotIn("Trailing notes", java_src)
 

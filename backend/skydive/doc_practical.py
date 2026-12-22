@@ -326,16 +326,21 @@ async def _run_excel_practical(
 
 
 def _extract_android_sources(doc_text: str) -> Tuple[str, str, str]:
-    """Extract (package_name, activity_main_xml, main_activity_java) from a .docx practical text."""
-    # XML block
-    m_xml = re.search(r"(<\?xml\s+version=[\s\S]*?</(?:ScrollView|LinearLayout|RelativeLayout|ConstraintLayout|FrameLayout)>)", doc_text)
-    xml_code = m_xml.group(1).strip() if m_xml else ""
+    """Extract (package_name, activity_main_xml, main_activity_java) matching the exact XML root tag."""
+    xml_code = ""
+    m_head = re.search(r"<\?xml\s+version=[^>]*\?>\s*<([A-Za-z0-9_.:]+)\b", doc_text)
+    if m_head:
+        root_tag = m_head.group(1)
+        start_idx = m_head.start()
+        close_tag = f"</{root_tag}>"
+        end_idx = doc_text.find(close_tag, m_head.end())
+        if end_idx != -1:
+            xml_code = doc_text[start_idx : end_idx + len(close_tag)].strip()
 
     # Java block
     m_java = re.search(r"(package\s+([a-zA-Z0-9_.]+)\s*;[\s\S]*?public\s+class\s+\w+[\s\S]*)", doc_text)
     pkg = m_java.group(2).strip() if m_java else "com.example.practicalapp"
     java_code = m_java.group(1).strip() if m_java else ""
-    # Trim trailing text after the last closing brace if any prose follows
     if java_code and "}" in java_code:
         last_b = java_code.rfind("}")
         java_code = java_code[: last_b + 1].strip()
