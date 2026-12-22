@@ -92,9 +92,9 @@ class WakeWordService:
         # Disable dynamic decay: it collapsed energy_threshold down to ~1e-7 in quiet rooms,
         # trapping the listener on ambient noise and starving real "Hey ADA" triggers.
         self.recognizer.dynamic_energy_threshold = False
-        self.recognizer.energy_threshold = 350.0
+        self.recognizer.energy_threshold = 140.0
         self.recognizer.pause_threshold = 0.7
-        self.recognizer.phrase_threshold = 0.25
+        self.recognizer.phrase_threshold = 0.2
         self.recognizer.non_speaking_duration = 0.45
 
         self.microphone: Optional[sr.Microphone] = None
@@ -164,7 +164,7 @@ class WakeWordService:
         raw_pcm = audio_data.get_raw_data()
         rms = calculate_rms(raw_pcm)
         app_logger.debug(f"[WakeWord] Captured audio chunk RMS: {rms:.1f}")
-        if rms < 220:
+        if rms < 90:
             # Ambient room murmur, distant speech, fan noise - ignore completely
             return ""
 
@@ -205,8 +205,9 @@ class WakeWordService:
             with self.microphone as source:
                 app_logger.info("[WakeWord] Calibrating microphone for ambient room acoustics...")
                 self.recognizer.adjust_for_ambient_noise(source, duration=0.8)
-                # Clamp threshold to a sane floor/ceiling so quiet rooms never drop to ~1e-7
-                self.recognizer.energy_threshold = max(300.0, min(1200.0, float(self.recognizer.energy_threshold)))
+                # Clamp threshold to a sane floor/ceiling so quiet rooms never collapse to ~1e-7
+                # and softer laptop mics (often 90-250 RMS) are still heard reliably.
+                self.recognizer.energy_threshold = max(120.0, min(800.0, float(self.recognizer.energy_threshold)))
                 app_logger.info(f"[WakeWord] Calibrated. Baseline energy threshold: {self.recognizer.energy_threshold:.1f}")
         except Exception as e:
             app_logger.error(f"[WakeWord] Failed to initialize microphone: {e}")
