@@ -518,7 +518,11 @@ def switch_browser_tab(query: str, browser_query: str = "Brave") -> Tuple[bool, 
     if not ok_f:
         return False, "No open browser window found."
 
-    stop_words = {"switch", "to", "the", "my", "tab", "window", "browser", "page", "open", "go", "show", "on", "in", "a", "an", "now", "please"}
+    stop_words = {
+        "switch", "to", "the", "my", "tab", "window", "browser", "page", "open", "opened",
+        "go", "show", "on", "in", "a", "an", "now", "please", "can", "you", "could",
+        "which", "is", "that", "are", "currently", "existing", "already", "brave", "chrome", "edge",
+    }
     q_tokens = [tok for tok in re.split(r"[^a-z0-9]+", q_raw) if len(tok) >= 2 and tok not in stop_words]
     if not q_tokens:
         return False, f"No tab keywords in '{query}'."
@@ -557,11 +561,16 @@ def switch_browser_tab(query: str, browser_query: str = "Brave") -> Tuple[bool, 
     if not best:
         return False, f"No open {browser_query} tab matched '{query}'."
     _, tab_name, cx, cy = best
-    short_name = re.sub(r"\s*-\s*Memory usage.*$", "", tab_name, flags=re.I).strip()[:45]
+    short_name = re.sub(
+        r"\s*-\s*(?:Audio playing|Muted|Camera and microphone recording|Sharing this tab|Memory usage).*$",
+        "",
+        tab_name,
+        flags=re.I,
+    ).strip()[:50]
     # Click the tab directly via our tagged SendInput driver
     driver = WindowsInputDriver()
     driver.click_xy(cx, cy)
-    time.sleep(0.2)
+    time.sleep(0.22)
     return True, f"Switched to '{short_name}' tab."
 
 

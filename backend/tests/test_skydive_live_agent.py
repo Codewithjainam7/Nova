@@ -415,6 +415,46 @@ class TestSkydiveLiveAgent(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(res["status"], "needs_clarification")
         open_mock.assert_not_called()
 
+    async def test_extract_and_switch_browser_tab_phrases(self):
+        from backend.skydive.live_agent import _extract_tab_switch
+
+        self.assertEqual(_extract_tab_switch("Now can you switch to YouTube tab open in Brave."), ("youtube", "brave"))
+        self.assertEqual(_extract_tab_switch("Now can you go to the YouTube tab?"), ("youtube", ""))
+        self.assertEqual(_extract_tab_switch("switch to Google Forms survey form tab"), ("google forms survey form", ""))
+        self.assertEqual(_extract_tab_switch("in Brave switch to WhatsApp tab"), ("whatsapp", "brave"))
+        self.assertIsNone(_extract_tab_switch("Switch to Brave tab."))
+        self.assertIsNone(_extract_tab_switch("Switch to Brave window."))
+        self.assertIsNone(_extract_tab_switch("open google forms in this tab"))
+
+        session = SkydiveLiveSession(provider_manager=MagicMock())
+        with (
+            patch("backend.skydive.live_agent.switch_browser_tab", return_value=(True, "Switched to 'YouTube' tab.")) as tab_mock,
+            patch("backend.skydive.live_agent.focus_window_by_title") as win_mock,
+        ):
+            r = await session.run_instruction("Now can you switch to YouTube tab open in Brave.")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["actions"], ["switch_tab:youtube"])
+        self.assertEqual(r["spoken_summary"], "Switched to YouTube tab.")
+        tab_mock.assert_called_once_with("youtube", "Brave")
+        win_mock.assert_not_called()
+
+    async def test_intent_normalizer_switch_window_tries_tab_when_tab_requested(self):
+        fake_pm = MagicMock()
+        fake_pm.generate = AsyncMock(
+            return_value=MagicMock(content='{"intent":"switch_window","title":"Brave"}')
+        )
+        session = SkydiveLiveSession(provider_manager=fake_pm)
+        with (
+            patch("backend.skydive.live_agent._extract_tab_switch", return_value=None),
+            patch("backend.skydive.live_agent.list_visible_windows", return_value=[{"title": "(1) WhatsApp - Brave", "app": "Brave"}]),
+            patch("backend.skydive.live_agent.switch_browser_tab", return_value=(True, "Switched to 'YouTube' tab.")) as tab_mock,
+            patch("backend.skydive.live_agent.focus_window_by_title") as win_mock,
+        ):
+            r = await session.run_instruction("that youtube tab please")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(tab_mock.called)
+        win_mock.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

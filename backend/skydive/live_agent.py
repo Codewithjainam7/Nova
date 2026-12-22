@@ -224,6 +224,7 @@ Output JSON ONLY (no markdown):
   CRITICAL: NEVER invent a .com/.org/.net URL from spoken words unless the user explicitly said that domain!
 - Search web/YouTube: {"intent":"search","platform":"youtube|google|brave","query":"...","browser":"brave","in_current_tab":true|false}
 - Switch window: {"intent":"switch_window","title":"Brave|Notepad|..."}
+- Switch browser tab: {"intent":"switch_tab","query":"YouTube|WhatsApp|Google Forms|...","browser":"brave|chrome|edge"}
 - Create a Google Form survey via Gemini: {"intent":"forms_create","prompt":"..."}
 - GUI click/type/scroll/shortcut/download on screen: {"intent":"gui","command":"<cleaned English command>"}
 - Unclear/single word/too ambiguous: {"intent":"clarify","question":"<short 1-sentence question>"}
@@ -232,10 +233,11 @@ Examples:
 - "Google Forms in this type." -> {"intent":"open_url","url":"https://forms.new","label":"Google Forms","browser":"brave","in_current_tab":true}
 - "forms in this tab" -> {"intent":"open_url","url":"https://forms.new","label":"Google Forms","browser":"brave","in_current_tab":true}
 - "switch to brave window" -> {"intent":"switch_window","title":"Brave"}
+- "now can you switch to youtube tab open in brave" -> {"intent":"switch_tab","query":"YouTube","browser":"brave"}
 - "put youtube here" -> {"intent":"open_url","url":"https://www.youtube.com/","label":"YouTube","browser":"brave","in_current_tab":true}
 - "bbs gta 6 youtube" -> {"intent":"search","platform":"youtube","query":"bbs gta 6","browser":"brave","in_current_tab":false}
 - "make 7 question tech news survey using gemini" -> {"intent":"forms_create","prompt":"Create a 7-question multiple choice survey about the latest tech news"}
-Note: If an app/browser appears in Open windows (even tagged as [Brave] on a YouTube/Docs tab), emit "switch_window" — NEVER "gui" open_app or invented open_url!"""
+Note: If the user asks for a SPECIFIC tab inside a browser (e.g. YouTube tab, WhatsApp tab, Forms tab), emit "switch_tab" — NEVER "switch_window"! If they only name an app/browser window, emit "switch_window"."""
 
 
 def _to_spoken(msg: str, fallback: str = "Done.") -> str:
@@ -286,6 +288,63 @@ def _to_spoken(msg: str, fallback: str = "Done.") -> str:
     m = re.sub(r"\s*\([^)]*\)", "", m)
     m = re.sub(r"\b\d+\s+live\s+controls\.?", "", m, flags=re.I).strip()
     return (m.split(".")[0].strip() + ".") if len(m) > 60 else (m if m.endswith(".") else m + ".")
+
+
+def _extract_tab_switch(text: str) -> Optional[Tuple[str, str]]:
+    """Parse natural browser tab switch requests like 'Now can you switch to YouTube tab open in Brave.' -> ('youtube', 'brave')."""
+    low = re.sub(r"\s+", " ", (text or "").lower().strip(" .!?"))
+    if "tab" not in low or re.search(r"\b(?:new|next|prev|previous|close|reopen|restore|reload|refresh)\s+tab\b", low):
+        return None
+    if re.search(r"\b(?:in\s+(?:this|the\s+current|current|same|active)|on\s+(?:this|current|same)|this|isi)\s+tab\b", low):
+        return None
+    if re.search(r"\b(?:and|then)\b", low):
+        return None
+
+    browser = ""
+    # Strip leading conversational fillers + optional "in Brave"
+    cleaned = re.sub(
+        r"^(?:(?:now|ok|okay|alright|so|and|then|hey|well|please)[,\s]+)*",
+        "",
+        low,
+    ).strip()
+    m_lead_br = re.match(r"^(?:in|on)\s+(brave|chrome|edge)(?:\s+browser)?[,\s]+(.+)$", cleaned)
+    if m_lead_br:
+        browser = m_lead_br.group(1)
+        cleaned = m_lead_br.group(2).strip()
+
+    cleaned = re.sub(
+        r"^(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+)+",
+        "",
+        cleaned,
+    ).strip()
+    m_act = re.match(
+        r"^(?:switch\s+(?:to|over\s+to)|focus(?:\s+on)?|go\s+to|show(?:\s+me)?|bring\s+up|open(?:\s+the)?|jump\s+to|click(?:\s+on)?)\s+(?:the\s+|my\s+)?(.+)$",
+        cleaned,
+    )
+    if not m_act:
+        return None
+    body = m_act.group(1).strip()
+
+    # Extract trailing "... tab [which is / that is / currently] [open/opened] [in/on Brave]"
+    m_trail = re.match(
+        r"^(.+?)\s+tabs?(?:\s+(?:which\s+is|that\s+is|currently|already))?(?:\s+(?:open|opened))?(?:\s+(?:in|on|of)\s+(brave|chrome|edge)(?:\s+browser)?)?$",
+        body,
+    )
+    if not m_trail:
+        m_br_first = re.match(r"^(brave|chrome|edge)(?:'s|\s+browser)?\s+(.+?)\s+tabs?$", body)
+        if not m_br_first:
+            return None
+        browser = browser or m_br_first.group(1)
+        tab_query = m_br_first.group(2).strip()
+    else:
+        tab_query = m_trail.group(1).strip()
+        if m_trail.group(2):
+            browser = browser or m_trail.group(2)
+
+    tab_query = re.sub(r"^(?:the|my|that|a|an)\s+", "", tab_query).strip()
+    if not tab_query or tab_query in ("brave", "chrome", "edge", "browser", "this", "that", "it"):
+        return None
+    return (tab_query, browser)
 
 
 def _resolve_site_from_text(text: str) -> Optional[Tuple[str, str, str]]:
@@ -1104,9 +1163,32 @@ class SkydiveLiveSession:
                         **self.get_state(),
                     }
 
-            # 0b. Instant direct window switch ("switch to brave", "switch to brave window", "bring brave to front")
+            # 0b. Instant direct browser tab switch ("Now can you switch to YouTube tab open in Brave.", "go to WhatsApp tab")
+            tab_req = _extract_tab_switch(clean_goal)
+            if tab_req is not None:
+                tab_query, tab_br = tab_req
+                target_br = tab_br.title() if tab_br else (self.last_target_window if (self.last_target_window or "").lower() in ("brave", "chrome", "edge") else "Brave")
+                ok_tb, tb_msg = await asyncio.to_thread(switch_browser_tab, tab_query, target_br)
+                if ok_tb:
+                    self.last_target_window = target_br
+                    tab_lbl = _KNOWN_SITES[tab_query][0] if tab_query in _KNOWN_SITES else tab_query.title()
+                    self.target_window = f"{tab_lbl} - {target_br}"
+                    self.mode = "listening" if self.active else "idle"
+                    spoken_tb = f"Switched to {tab_lbl} tab." if len(tab_lbl) <= 22 else _to_spoken(tb_msg, "Switched tab.")
+                    self._push_step("done", tb_msg)
+                    return {
+                        "ok": True,
+                        "status": "completed",
+                        "summary": tb_msg,
+                        "spoken_summary": spoken_tb,
+                        "actions": [f"switch_tab:{tab_query}"],
+                        "fast_path": True,
+                        **self.get_state(),
+                    }
+
+            # 0b-1. Instant direct window switch ("switch to brave", "now can you switch to brave window", "bring brave to front")
             m_switch = re.match(
-                r"^(?:can\s+you\s+|could\s+you\s+|please\s+)?(?:switch\s+(?:to|over\s+to)|focus(?:\s+on)?|go\s+to|show|bring(?:\s+up)?|alt\s*tab\s+to)\s+(?:the\s+|my\s+)?([a-z0-9 ._-]{2,32}?)(?:\s+(?:tab|window|app|browser))?(?:\s+to\s+(?:the\s+)?front)?$",
+                r"^(?:(?:now|ok|okay|alright|so|and|then|hey|well|please)[,\s]+)*(?:can\s+you\s+|could\s+you\s+|would\s+you\s+|please\s+)?(?:switch\s+(?:to|over\s+to)|focus(?:\s+on)?|go\s+to|show|bring(?:\s+up)?|alt\s*tab\s+to)\s+(?:the\s+|my\s+)?([a-z0-9 ._-]{2,32}?)(?:\s+(?:tab|window|app|browser))?(?:\s+to\s+(?:the\s+)?front)?$",
                 clean_goal.lower().strip(" .!?"),
             )
             if not m_switch:
@@ -1379,18 +1461,58 @@ class SkydiveLiveSession:
                             "fast_path": False,
                             **self.get_state(),
                         }
+                    if ni == "switch_tab" and norm_intent.get("query"):
+                        tq = str(norm_intent["query"]).strip()
+                        tbr = str(norm_intent.get("browser") or self.last_target_window or "Brave").strip().title()
+                        if tbr.lower() not in ("brave", "chrome", "edge"):
+                            tbr = "Brave"
+                        ok_tb3, tb3_msg = await asyncio.to_thread(switch_browser_tab, tq, tbr)
+                        if ok_tb3:
+                            self.last_target_window = tbr
+                            self.target_window = f"{tq.title()} - {tbr}"
+                            self.mode = "listening" if self.active else "idle"
+                            self._push_step("done", tb3_msg)
+                            return {
+                                "ok": True,
+                                "status": "completed",
+                                "summary": tb3_msg,
+                                "spoken_summary": f"Switched to {tq.title()} tab." if len(tq) <= 20 else _to_spoken(tb3_msg, "Switched tab."),
+                                "actions": [f"switch_tab:{tq}"],
+                                "fast_path": False,
+                                **self.get_state(),
+                            }
                     if ni == "switch_window" and norm_intent.get("title"):
-                        ok_sw2, sw2_msg = await asyncio.to_thread(focus_window_by_title, str(norm_intent["title"]))
+                        sw_title = str(norm_intent["title"]).strip()
+                        # Guard: if user asked for a specific tab, never report done just by re-focusing the browser window!
+                        if "tab" in clean_goal.lower() and sw_title.lower() in ("brave", "chrome", "edge", "browser"):
+                            ok_tbg, tbg_msg = await asyncio.to_thread(switch_browser_tab, clean_goal, sw_title.title())
+                            if ok_tbg:
+                                self.last_target_window = sw_title.title()
+                                self.mode = "listening" if self.active else "idle"
+                                self._push_step("done", tbg_msg)
+                                return {
+                                    "ok": True,
+                                    "status": "completed",
+                                    "summary": tbg_msg,
+                                    "spoken_summary": _to_spoken(tbg_msg, "Switched tab."),
+                                    "actions": [f"switch_tab:{clean_goal}"],
+                                    "fast_path": False,
+                                    **self.get_state(),
+                                }
+                        ok_sw2, sw2_msg = await asyncio.to_thread(focus_window_by_title, sw_title)
                         if ok_sw2:
+                            if not any(k in sw_title.lower() for k in ("ada", "nova", "electron")):
+                                _app_m2 = re.search(r"'\s*\[([^\]]+)\]", sw2_msg)
+                                self.last_target_window = _app_m2.group(1).strip() if _app_m2 else sw_title.title()
                             sp_sw2 = _to_spoken(sw2_msg, "Switched.")
                             self.mode = "listening" if self.active else "idle"
-                            self._push_step("done", sw2_msg)
+                            self._push_step("done", sp_sw2)
                             return {
                                 "ok": True,
                                 "status": "completed",
                                 "summary": sw2_msg,
                                 "spoken_summary": sp_sw2,
-                                "actions": [f"focus_window:{norm_intent['title']}"],
+                                "actions": [f"focus_window:{sw_title}"],
                                 "fast_path": False,
                                 **self.get_state(),
                             }
