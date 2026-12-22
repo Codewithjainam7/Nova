@@ -390,7 +390,14 @@ def _help_text() -> str:
         "/files — Recent Downloads (or say 'files on desktop')\n"
         "/lock — Lock laptop screen immediately\n"
         "/sleep — Put laptop to sleep\n"
+        "/menu — Open tap-button quick panel\n"
+        "/skydive <cmd> — Control desktop/browser live via Dimitrescu\n"
+        "/away [mins] — Arm Away Guard (e.g. /away 30)\n"
+        "/back — Disarm Away Guard & get summary\n"
+        "/audit — Check if anyone touched your laptop\n"
+        "/voices — List NOVA squad agents & voice engines\n"
         "/help — Show this menu\n\n"
+        "You can also send a Telegram VOICE NOTE and I'll transcribe & execute it!\n\n"
         "Natural commands also work offline:\n"
         "- Mute / unmute / set volume to 40% / volume up / down\n"
         "- Set brightness to 70% / dim screen / full brightness\n"
@@ -407,7 +414,13 @@ def _help_text() -> str:
 
 
 _BOT_COMMANDS = [
+    {"command": "menu", "description": "Open tap-button quick control panel"},
     {"command": "status", "description": "Battery, CPU, RAM, drives & Away Guard"},
+    {"command": "skydive", "description": "Run live desktop/browser command"},
+    {"command": "away", "description": "Arm Away Guard (e.g. /away 30)"},
+    {"command": "back", "description": "Disarm Away Guard & summary"},
+    {"command": "audit", "description": "Check laptop tamper/activity audit"},
+    {"command": "voices", "description": "List NOVA agents & voices"},
     {"command": "updates", "description": "Check real Software + Driver updates"},
     {"command": "drivers", "description": "Check driver & optional updates"},
     {"command": "updateall", "description": "Start installing Software + Driver updates"},
@@ -563,6 +576,42 @@ class TelegramBotBridge:
         return self.send_reply(chat_id, text, buttons=buttons)
 
     @staticmethod
+    def build_quick_menu_buttons() -> List[List[Dict[str, str]]]:
+        return [
+            [
+                {"text": "Status", "callback_data": "quick:status"},
+                {"text": "Screenshot", "callback_data": "quick:screenshot"},
+                {"text": "Photo", "callback_data": "quick:photo"},
+            ],
+            [
+                {"text": "Updates", "callback_data": "quick:updates"},
+                {"text": "Audit", "callback_data": "quick:audit"},
+                {"text": "Voices", "callback_data": "quick:voices"},
+            ],
+            [
+                {"text": "Away 30m", "callback_data": "quick:away30"},
+                {"text": "I'm Back", "callback_data": "quick:back"},
+                {"text": "Lock", "callback_data": "quick:lock"},
+            ],
+        ]
+
+    def _download_telegram_file(self, file_id: str) -> Optional[bytes]:
+        token = self._token()
+        if not token or not file_id:
+            return None
+        try:
+            meta = self._api_call("getFile", {"file_id": file_id}, timeout=8.0)
+            file_path = ((meta.get("result") or {}).get("file_path") or "").strip()
+            if not file_path:
+                return None
+            url = f"https://api.telegram.org/file/bot{token}/{file_path}"
+            with urllib.request.urlopen(url, timeout=15.0) as resp:
+                return resp.read()
+        except Exception as e:
+            app_logger.warning(f"[TelegramBridge] File download failed: {type(e).__name__}: {str(e).replace(token, '<REDACTED>')}")
+            return None
+
+    @staticmethod
     def build_approval_buttons(approval_id: str = "latest") -> List[List[Dict[str, str]]]:
         aid = re.sub(r"[^a-zA-Z0-9_-]", "", approval_id or "latest")[:48] or "latest"
         return [
@@ -640,6 +689,51 @@ class TelegramBotBridge:
 
         if low in {"/start", "/help", "help"}:
             return _help_text(), None
+
+        if low in {"/menu", "menu", "/panel"}:
+            return "MENU_PANEL", None
+
+        if low in {"/voices", "voices", "/squad", "agents"}:
+            from backend.agents.personas import PERSONAS
+
+            lines = ["NOVA Agent Squad & Voices:"]
+            for aid, p in PERSONAS.items():
+                lines.append(f"- {p.display_name} ({aid}): {p.role_title} | voice={p.tts_voice}")
+            return "\n".join(lines), None
+
+        if low in {"/audit", "audit", "/tamper", "tamper"}:
+            from backend.security.activity_audit import activity_auditor
+
+            report = await asyncio.to_thread(activity_auditor.run_audit, None)
+            return str(report.get("summary") or report), None
+
+        if low.startswith("/away") or low in {"away"}:
+            from backend.core.away_mode import away_mode_manager
+
+            m_min = re.search(r"(\d+(?:\.\d+)?)", raw)
+            mins = float(m_min.group(1)) if m_min else 30.0
+            away_mode_manager.arm(eta_minutes=mins, source="telegram")
+            return f"Away Guard ARMED for {mins:g} min. I'll alert you here with any tamper event.", None
+
+        if low in {"/back", "back"}:
+            from backend.core.away_mode import away_mode_manager
+
+            res = away_mode_manager.disarm(source="telegram")
+            alerts = res.get("tamper_alerts") or []
+            return f"Welcome back! Away Guard disarmed. Tamper alerts while away: {len(alerts)}.", None
+
+        if low.startswith("/skydive") or low.startswith("skydive:"):
+            sd_cmd = re.sub(r"^(?:/skydive|skydive:)\s*", "", raw, flags=re.IGNORECASE).strip()
+            if not sd_cmd:
+                return "Usage: /skydive <command> (e.g. /skydive observe screen, /skydive switch to brave)", None
+            from backend.skydive.live_agent import skydive_live_session
+
+            sd_res = await skydive_live_session.run_instruction(sd_cmd)
+            st = sd_res.get("status") or ("completed" if sd_res.get("ok") else "failed")
+            summary = str(sd_res.get("summary") or sd_res.get("spoken_summary") or "Done.")
+            if st == "awaiting_approval":
+                return f"[Skydive • awaiting_approval] {summary}\nReply 'yes proceed' or tap Approve/Cancel.", None
+            return f"[Skydive • {st}] {summary}", None
 
         if _is_confusion_followup(raw):
             prev = self._last_exchange.get(chat_id)
@@ -813,6 +907,32 @@ class TelegramBotBridge:
         action = action.lower().strip()
         aid = aid.strip() or "latest"
 
+        if action == "quick":
+            quick_map = {
+                "status": "/status",
+                "screenshot": "/screenshot",
+                "photo": "/photo",
+                "updates": "/updates",
+                "audit": "/audit",
+                "voices": "/voices",
+                "away30": "/away 30",
+                "back": "/back",
+                "lock": "/lock",
+            }
+            mapped = quick_map.get(aid.lower())
+            if not mapped:
+                await asyncio.to_thread(self.answer_callback_query, cb_id, "Unknown quick action.")
+                return False
+            await asyncio.to_thread(self.answer_callback_query, cb_id, f"Running {mapped}...")
+            await asyncio.to_thread(self.send_typing, chat_id)
+            reply, photo_payload = await self._execute_command(chat_id, mapped)
+            if photo_payload is not None:
+                img_bytes, caption, fname = photo_payload
+                await asyncio.to_thread(self.send_photo, chat_id, img_bytes, caption, fname)
+            elif reply:
+                await asyncio.to_thread(self.send_reply, chat_id, reply)
+            return True
+
         if action not in {"approve", "cancel"}:
             await asyncio.to_thread(self.answer_callback_query, cb_id, "Unsupported button action.")
             return False
@@ -860,13 +980,37 @@ class TelegramBotBridge:
         msg = update.get("message") or update.get("edited_message") or {}
         text = (msg.get("text") or "").strip()
         chat_id = str((msg.get("chat") or {}).get("id") or "").strip()
-        if not chat_id or not text:
+        voice_obj = msg.get("voice") or msg.get("audio")
+        if not chat_id:
             return False
 
         allowed = self._allowed_chat_id()
         if not allowed or chat_id != allowed:
             self.rejected_count += 1
             app_logger.warning(f"[TelegramBridge] Ignored unauthorized message from chat_id={chat_id}")
+            return False
+
+        # Support Telegram voice notes by transcribing via the shared STTRouter!
+        if not text and isinstance(voice_obj, dict) and voice_obj.get("file_id"):
+            await asyncio.to_thread(self.send_typing, chat_id)
+            audio_bytes = await asyncio.to_thread(self._download_telegram_file, str(voice_obj["file_id"]))
+            if audio_bytes:
+                from backend.voice.stt_router import stt_router
+
+                stt_res = await asyncio.to_thread(
+                    stt_router.transcribe,
+                    audio_bytes,
+                    hint_mime=str(voice_obj.get("mime_type") or "audio/ogg"),
+                    prefer_accuracy=True,
+                )
+                text = (stt_res.get("transcript") or "").strip()
+                if text:
+                    await asyncio.to_thread(self.send_reply, chat_id, f"Heard: \"{text}\"")
+            if not text:
+                await asyncio.to_thread(self.send_reply, chat_id, "Could not transcribe that voice note. Please try again.")
+                return True
+
+        if not text:
             return False
 
         self.handled_count += 1
@@ -887,6 +1031,14 @@ class TelegramBotBridge:
                 await asyncio.to_thread(self.send_reply, chat_id, reply)
             else:
                 reply = caption
+
+        elif reply == "MENU_PANEL":
+            await asyncio.to_thread(
+                self.send_reply_with_buttons,
+                chat_id,
+                "ADA Quick Command Panel — tap any button:",
+                self.build_quick_menu_buttons(),
+            )
 
         elif reply:
             approval_id = self._extract_approval_id(reply)

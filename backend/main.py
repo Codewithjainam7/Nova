@@ -1198,6 +1198,15 @@ def _resolve_tts_target_spec(
     from backend.voice.sonia_cloner import sonia_voice_cloner
 
     norm_agent = rvc_voice_engine.normalize_agent_id(raw_agent or raw_voice)
+    raw_low = (raw_agent or raw_voice or "").strip().lower()
+    # Non-RVC studio neural personas (zero-download, crystal-clear balanced stereo WAV)
+    studio_voices = {
+        "jarvis": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),
+    }
+    if raw_low in studio_voices:
+        sv = studio_voices[raw_low]
+        return raw_low, False, sv, f"studio:{raw_low}:{sv}", sv
+
     use_rvc = bool(norm_agent and rvc_voice_engine.is_available(norm_agent))
     base_voice = (
         rvc_voice_engine.get_base_tts_voice(norm_agent)
@@ -1401,6 +1410,10 @@ async def _synthesize_tts_bytes(
 
     if not norm_agent and kokoro_tts_engine.is_available():
         kokoro_wav = await asyncio.to_thread(kokoro_tts_engine.synthesize_wav, clean_text)
+        if kokoro_wav:
+            return (kokoro_wav, "audio/wav")
+    if norm_agent == "jarvis" and kokoro_tts_engine.is_available():
+        kokoro_wav = await asyncio.to_thread(kokoro_tts_engine.synthesize_wav, clean_text, "bm_george", 1.04)
         if kokoro_wav:
             return (kokoro_wav, "audio/wav")
 
@@ -1753,6 +1766,19 @@ async def get_agent_voices():
         "kokoro_offline_available": bool(kokoro_status["available"]),
         "kokoro_offline_loaded": bool(kokoro_status["loaded"]),
         "engine": engine_desc,
+    }
+    status["voices"]["jarvis"] = {
+        "agent_id": "jarvis",
+        "display_name": "J.A.R.V.I.S. (Diagnostics & Briefing Officer)",
+        "available": True,
+        "loaded": True,
+        "model_file": kokoro_status.get("model_file") if kokoro_status["available"] else None,
+        "index_file": None,
+        "base_tts_voice": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),
+        "effective_tts_voice": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),
+        "pitch_shift": 0,
+        "engine": f"EdgeTTS Neural ({os.getenv('JARVIS_TTS_VOICE', 'en-GB-RyanNeural')}, balanced 2ch stereo WAV)"
+        + (" + Kokoro bm_george offline" if kokoro_status["available"] else ""),
     }
     status["sonia_cloner"] = sonia_status
     status["kokoro_tts"] = kokoro_status
