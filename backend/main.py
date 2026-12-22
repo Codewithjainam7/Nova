@@ -1291,7 +1291,8 @@ async def _single_edgetts_attempt(clean_text: str, target_voice: str, fam: int, 
         global _EDGE_TTS_IPV6_DEAD
         if fam == socket.AF_INET6:
             _EDGE_TTS_FAMILY = socket.AF_INET
-            if "DNS" in type(e).__name__ or "Cannot connect" in str(e):
+            err_s = str(e).lower()
+            if "dns" in type(e).__name__.lower() or "cannot connect" in err_s or "getaddrinfo" in err_s:
                 _EDGE_TTS_IPV6_DEAD = True
         elif _EDGE_TTS_FAMILY == fam:
             _EDGE_TTS_FAMILY = None

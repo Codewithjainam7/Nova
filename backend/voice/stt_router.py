@@ -26,15 +26,11 @@ from backend.core.logger import app_logger
 _WHISPER_PROMPT = "Hey ADA, Hey Leon, Hey Wesker, Hey Dimitrescu, Hey JARVIS, Hey Arya, ADA, Leon, Wesker, Dimitrescu, JARVIS, Arya, Brave, Brave tab, Chrome, Google Forms, Google Docs, YouTube, WhatsApp Web, Notepad, Calculator, Skydive."
 
 _GEMINI_STT_PROMPT = (
-    "Transcribe the user's spoken voice command verbatim into text (English, Hindi, or Hinglish). "
-    "Context: an Indian user is talking to their AI squad on a Windows laptop: "
-    "'ADA' (lead), 'Leon', 'Wesker', 'Dimitrescu', 'JARVIS', and 'Arya'. "
-    "Watch carefully for these exact words and common mis-hearings: "
-    "'Hey ADA' or 'ADA' (NOT 'GTA', 'Heera', 'data', or 'Ida'), "
-    "'Hey Leon', 'Hey Wesker', 'Hey Dimitrescu', 'Hey JARVIS', 'Hey Arya', "
-    "'Brave tab' (NOT 'Brave type', 'BraveTel', or 'brave dare'), "
-    "'this tab' (NOT 'this type'), 'Google Forms' (NOT 'farms'), "
-    "'Brave', 'YouTube', 'WhatsApp Web', 'Notepad'. "
+    "Transcribe the user's spoken audio strictly verbatim into text (English, Hindi, or Hinglish). "
+    "The user has AI agents named ADA, Leon, Wesker, Dimitrescu, JARVIS, and Arya. "
+    "Only write an agent's name if the speaker actually says it; do NOT substitute agent names "
+    "or phrases like 'Brave tab' into unrelated Hindi or English sentences. "
+    "When the speaker clearly says 'Hey ADA', write 'Hey ADA' (not 'GTA' or 'Heera'). "
     "If the audio is just silence, music lyrics, clicks, or noise with no spoken speech, output EMPTY. "
     "Output ONLY the transcribed text, nothing else."
 )
