@@ -164,8 +164,9 @@ class AIProviderManager:
                 err_low = err_msg.lower()
                 # Immediate failover on rate limits, auth issues, or bad model IDs
                 if "429" in err_msg or "resource_exhausted" in err_low or "quota" in err_low:
-                    app_logger.warning(f"Rate limit exceeded for {provider.provider_type.value}. Applying 10m cooldown.")
-                    self._cooldowns[provider.provider_type] = time.time() + 600
+                    cd_sec = 30 if provider.provider_type == ProviderType.GROQ else 180
+                    app_logger.warning(f"Rate limit exceeded for {provider.provider_type.value}. Applying {cd_sec}s cooldown.")
+                    self._cooldowns[provider.provider_type] = time.time() + cd_sec
                     retries_left = -1
                 elif any(k in err_low for k in ["404", "401", "403", "not_found", "not found", "does not exist", "invalid_api_key"]):
                     app_logger.warning(f"Unrecoverable provider/model error on {provider.provider_type.value}. Failing over immediately.")

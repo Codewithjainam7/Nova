@@ -1239,6 +1239,27 @@ class KernelPipeline:
                 len(user_intent.split()) >= 2
             )
 
+            # 0-latency local clock/date fast-path (works even when all cloud LLMs are busy/rate-limited)
+            import re as _re_clock
+            if _re_clock.fullmatch(
+                r"(?:what(?:'s|\s+is)\s+(?:the\s+)?(?:current\s+)?(?:time|date)(?:\s+now|\s+today)?|tell\s+me\s+(?:the\s+)?(?:time|date)|time\s+now|current\s+time|today(?:'s)?\s+date|abhi\s+kya\s+time\s+hai|kitna\s+baja\s+hai)[?!.]*",
+                q_lower.strip(),
+            ):
+                from datetime import datetime as _dt
+                _now = _dt.now()
+                if "date" in q_lower:
+                    final_response_text = f"Today is {_now.strftime('%A, %B %d, %Y')}, Boss."
+                else:
+                    final_response_text = f"It's {_now.strftime('%I:%M %p').lstrip('0')}, Boss."
+                session.update_state(KernelState.COMPLETED)
+                await self.event_bus.publish(KernelEventType.RESPONSE_COMPLETED, session)
+                return KernelResponse(
+                    request_id=request.request_id,
+                    session_id=session.session_id,
+                    status=KernelState.COMPLETED,
+                    content=final_response_text,
+                )
+
             if is_search_intent:
                 await self._stream_progress(session, "Searching live web intelligence on backend...")
                 from backend.search.web_research import WebResearchEngine
@@ -1548,14 +1569,21 @@ class KernelPipeline:
                 app_logger.info(f"Automation intent response: {final_response_text}")
             elif provider_manager:
                 ada_system_persona = (
-                    "You are ADA (Autonomous Digital Assistant), an advanced Jarvis-style AI Operating System with a female persona. "
+                    "You are ADA (Autonomous Digital Assistant), the lead female AI orchestrator of the NOVA squad. "
+                    "Your DISTINCT squad teammates (separate agents — NOT aliases for you!) are: "
+                    "LEON (Leon S. Kennedy — tactical field executor & coding/system ops), "
+                    "WESKER (Albert Wesker — strategy, architecture & security analysis), "
+                    "DIMITRESCU (Lady Alcina Dimitrescu — live Skydive GUI control & autonomous practicals), "
+                    "JARVIS (British executive assistant & briefing persona), and "
+                    "ARYA (native Hindi/Hinglish co-pilot). "
                     "You are running directly on the user's Windows laptop with full local operating system access (desktop automation, application launching, browser control, file management, and hardware integration). "
                     "You are confident, articulate, technically brilliant, concise, and proactive. "
                     "NEVER apologize or say you cannot open applications, control browsers, or perform actions on the laptop. "
                     "CRITICAL HONESTY RULE: If Execution Context contains no executed tool output from this turn, NEVER invent fake 'Mission NOVA-...' logs, "
-                    "NEVER impersonate '[WESKER]', '[LEON]', or '[DIMITRESCU]', and NEVER claim you edited a file, applied a wallpaper/image, or changed a system setting—"
+                    "NEVER impersonate or claim to be JARVIS, ARYA, LEON, WESKER, or DIMITRESCU (they are your separate teammates, never aliases for ADA), "
+                    "and NEVER claim you edited a file, applied a wallpaper/image, or changed a system setting—"
                     "instead tell the user honestly that no system change executed yet. "
-                    "Always refer to yourself as ADA. Never call yourself Nova or a generic language model."
+                    "Always refer to yourself as ADA. Never call yourself Nova, Jarvis, Arya, or a generic language model."
                 )
                 try:
                     from backend.memory.tiered_memory import tiered_memory

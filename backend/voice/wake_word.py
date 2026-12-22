@@ -20,15 +20,31 @@ from typing import Optional, Callable
 import speech_recognition as sr
 from backend.core.logger import app_logger
 
-# Wake word regex: matches explicit "Hey/Hi/Hello/OK/Oye ADA" (with optional comma/punctuation,
-# phonetic STT variants like aida/ayda/eda/adda/aada, and Devanagari Hindi variants),
-# or "ADA" spoken by itself. Never triggers on unrelated ambient words like "dada" or "khada".
+# Multi-agent wake word regex: matches explicit "Hey/Hi/Hello/OK/Oye <AGENT>" for ALL squad agents
+# (ADA, LEON, WESKER, DIMITRESCU, JARVIS, ARYA), with optional punctuation and phonetic/Hindi variants.
 _WAKE_GREET = r"(?:hey|hi|hello|ok|okay|oye|hei|हे|है|हाय|हेलो|ओके|ओये)"
-_WAKE_NAME = r"(?:ada|ayda|aida|eda|eida|aada|adda|adaa|अदा|एडा|आदा|ऐडा)"
+_AGENT_PATTERNS = {
+    "ada": r"(?:ada|ayda|aida|eda|eida|aada|adda|adaa|अदा|एडा|आदा|ऐडा)",
+    "leon": r"(?:leon|लीयन|लियोन)",
+    "wesker": r"(?:wesker|वेस्कर)",
+    "dimitrescu": r"(?:(?:lady\s+)?dimitrescu|डिमीट्रेस्कू|दिमित्रेस्कु)",
+    "jarvis": r"(?:jarvis|j\.a\.r\.v\.i\.s\.?|जार्विस)",
+    "arya": r"(?:arya|आर्या)",
+}
+_WAKE_NAME = "(?:" + "|".join(_AGENT_PATTERNS.values()) + ")"
 WAKE_REGEX = re.compile(
-    rf'(?:(?<![\w\u0900-\u097F]){_WAKE_GREET}[\s,.:;!?-]+{_WAKE_NAME}(?![\w\u0900-\u097F])|^\s*{_WAKE_NAME}[\s,.:;!?]*$)',
+    rf'(?:(?<![\w\u0900-\u097F]){_WAKE_GREET}[\s,.:;!?-]+(?P<agent_greet>{_WAKE_NAME})(?![\w\u0900-\u097F])|^\s*(?P<agent_solo>{_WAKE_NAME})[\s,.:;!?]*$)',
     re.IGNORECASE
 )
+
+
+def detect_wake_agent(phrase: str) -> str:
+    """Returns canonical squad agent id ('ada', 'leon', 'wesker', 'dimitrescu', 'jarvis', 'arya')."""
+    txt = (phrase or "").strip()
+    for agent_id, pat in _AGENT_PATTERNS.items():
+        if re.search(rf'(?<![\w\u0900-\u097F]){pat}(?![\w\u0900-\u097F])', txt, re.IGNORECASE):
+            return agent_id
+    return "ada"
 
 # Known Whisper phantom hallucinations on silence / low-volume noise
 HALLUCINATION_BLACK_LIST = {
@@ -240,6 +256,7 @@ class WakeWordService:
             if match or oww_hit:
                 self.wake_trigger_count += 1
                 wake_phrase = match.group(0).strip() if match else "Hey ADA"
+                self.last_wake_agent = detect_wake_agent(wake_phrase) if match else "ada"
                 directive = transcript[match.end():].strip().lstrip(",.-: ") if match else ""
                 if self.is_speaking:
                     app_logger.info("[WakeWord] Barge-in wake word detected while ADA speaking!")
@@ -253,7 +270,7 @@ class WakeWordService:
                             self.on_barge_in()
                         except Exception:
                             pass
-                app_logger.info(f"[WakeWord] *** WAKE WORD DETECTED: '{wake_phrase}' | Tail Directive: '{directive}' ***")
+                app_logger.info(f"[WakeWord] *** WAKE WORD DETECTED: '{wake_phrase}' (agent={self.last_wake_agent}) | Tail Directive: '{directive}' ***")
 
                 if directive.lower().rstrip(".!?,") in HALLUCINATION_BLACK_LIST:
                     directive = ""
@@ -376,4 +393,5 @@ class WakeWordService:
             "energy_threshold": getattr(self.recognizer, "energy_threshold", 0),
             "wake_triggers": self.wake_trigger_count,
             "non_wake_speech_filtered": self.false_trigger_count,
+            "last_agent": getattr(self, "last_wake_agent", "ada"),
         }
