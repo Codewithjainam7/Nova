@@ -576,6 +576,71 @@ def _run_android_practical(doc_path: Path, doc_text: str, goal: str = "", open_o
     )
 
 
+async def generate_and_run_android_practical(
+    goal: str,
+    *,
+    provider_manager: Any,
+    open_output: bool = True,
+) -> PracticalResult:
+    """Dynamically generate a real standalone Android Studio (Java + XML) project from a spoken/typed request,
+    compile :app:assembleDebug, install & launch on a running emulator, and open Android Studio."""
+    if provider_manager is None:
+        return PracticalResult(ok=False, summary="AI provider unavailable to generate Android project.")
+
+    from backend.providers.schema import CognitiveDomain, GenerationRequest, Message, Role
+
+    sys_prompt = (
+        "You are an expert Android Studio (Java + XML) developer. "
+        "Generate a COMPLETE, COMPILABLE, minimal standalone Android app using ONLY standard Android SDK classes "
+        "(android.app.Activity, android.os.Bundle, android.view.View, android.widget.*, android.media.* — NO AndroidX, NO AppCompat, NO Kotlin, NO external dependencies). "
+        "The app must have a clean modern dark/light UI, work immediately when launched on an API 35/37 emulator without crashing or requiring missing res/raw files "
+        "(for audio/media players, generate a clean synthesized WAV tone file or ToneGenerator / MediaPlayer fallback so Play/Pause/Stop actually works cleanly!). "
+        "Output EXACTLY ONE JSON object (no markdown fences) with keys:\n"
+        '{"app_name": "SimpleCamelName", "package": "com.example.simplelower", "activity_main_xml": "<?xml version=\\"1.0\\" encoding=\\"utf-8\\"?>...", "main_activity_java": "package com.example.simplelower; ..."}'
+    )
+    req = GenerationRequest(
+        messages=[
+            Message(role=Role.SYSTEM, content=sys_prompt),
+            Message(role=Role.USER, content=f"Build this Android Studio practical app: {goal}"),
+        ],
+        temperature=0.1,
+        max_tokens=3200,
+        cognitive_domain=CognitiveDomain.DEEP_PLANNING,
+        json_mode=True,
+        timeout=45.0,
+        retry_count=1,
+    )
+    resp = await provider_manager.generate(req)
+    raw = (resp.content or "").strip()
+    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()
+    try:
+        spec = json.loads(raw)
+    except Exception:
+        m_json = re.search(r"\{.*\}", raw, flags=re.DOTALL)
+        if not m_json:
+            return PracticalResult(ok=False, summary=f"Android code generator did not return valid JSON for '{goal}'.")
+        spec = json.loads(m_json.group(0))
+
+    raw_name = str(spec.get("app_name") or "AndroidPractical").strip()
+    custom_nm = _extract_custom_output_name(goal, "", "")
+    if custom_nm and not custom_nm.lower().endswith(".xlsx"):
+        raw_name = custom_nm
+    app_name = re.sub(r"[^a-zA-Z0-9_]+", "", raw_name.replace(" ", "_")).strip("_") or "AndroidPractical"
+    pkg = re.sub(r"[^a-zA-Z0-9_.]+", "", str(spec.get("package") or f"com.example.{app_name.lower()}")).strip(".") or f"com.example.{app_name.lower()}"
+    xml_code = str(spec.get("activity_main_xml") or "").strip()
+    java_code = str(spec.get("main_activity_java") or "").strip()
+    if not xml_code or not java_code:
+        return PracticalResult(ok=False, summary="Generated Android spec was missing activity_main.xml or MainActivity.java.")
+
+    try:
+        ET.fromstring(xml_code)
+    except Exception as exc:
+        return PracticalResult(ok=False, summary=f"Generated activity_main.xml was malformed: {exc}")
+
+    synth_doc = f"{xml_code}\n\n{java_code}"
+    return await asyncio.to_thread(_run_android_practical, Path(f"{app_name}.docx"), synth_doc, f"name the project {app_name}", open_output)
+
+
 async def execute_document_practical(
     goal: str,
     *,

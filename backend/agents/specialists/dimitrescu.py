@@ -241,26 +241,57 @@ class DIMITRESCUSpecialist(BaseSpecialistAgent):
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,
             )
 
-        # 4. Scripted Practical Runner (Python/lab/code automation inside workspace)
+        # 4. Scripted Practical Runner (real Android / Doc / Python — NEVER fake stubs!)
         if intent == "run_practical":
+            from backend.skydive.doc_practical import (
+                execute_document_practical,
+                find_practical_document,
+                generate_and_run_android_practical,
+            )
+
             title = str(inputs.get("title") or task.title or "practical").strip()
+            goal_text = str(inputs.get("goal") or inputs.get("instruction") or task.description or title).strip()
             code = str(inputs.get("code") or "").strip()
+            target_plat = str(inputs.get("target_platform") or "").lower()
+            is_android = ("android" in target_plat) or any(
+                k in goal_text.lower() for k in ("android studio", "andriod studio", "android app", "apk", "andriod")
+            )
+            pm = getattr(self.brain, "provider_manager", None)
+
             if not code:
-                safe_title = title.replace('"', "")
-                code = (
-                    f'"""Automated Practical Deliverable: {safe_title}"""\n'
-                    f"def main():\n"
-                    f'    print("Practical verified:", {safe_title!r})\n'
-                    f'if __name__ == "__main__":\n'
-                    f"    main()\n"
-                )
-            res = self.runner.execute_python_practical(title=title, code=code, workspace=workspace)
+                matched_doc = find_practical_document(goal_text)
+                if matched_doc is not None:
+                    res = await execute_document_practical(
+                        goal_text,
+                        provider_manager=pm,
+                        open_output=True,
+                        explicit_doc_path=str(matched_doc),
+                    )
+                elif is_android:
+                    res = await generate_and_run_android_practical(
+                        goal_text,
+                        provider_manager=pm,
+                        open_output=True,
+                    )
+                else:
+                    return self.build_result(
+                        mission_id=task.mission_id,
+                        task_id=task.task_id,
+                        status=MissionStatus.FAILED,
+                        summary=f"No executable code or matching practical document found for '{goal_text}'.",
+                        passed=False,
+                        evidence=["Refused fake stub execution (honest failure)"],
+                        permission_level=PermissionLevel.LEVEL_2_ROUTINE,
+                    )
+            else:
+                res = self.runner.execute_python_practical(title=title, code=code, workspace=workspace)
+
             summary, detail = await self.brain.reason_and_synthesize(
                 agent_id="dimitrescu",
                 task_title=task.title,
                 intent=intent,
                 objective=task.description or res.summary,
-                grounded_data={"verified": res.ok, "artifacts": res.artifacts, "stdout": res.stdout, "returncode": res.returncode},
+                grounded_data={"verified": res.ok, "artifacts": res.artifacts, "stdout": res.stdout, "returncode": res.returncode, "notes": res.verification_notes},
                 fallback_summary=res.summary,
                 prior_reports=(context or {}).get("prior_reports"),
             )
@@ -270,8 +301,8 @@ class DIMITRESCUSpecialist(BaseSpecialistAgent):
                 task_id=task.task_id,
                 status=MissionStatus.COMPLETED if res.ok else MissionStatus.FAILED,
                 summary=summary,
-                findings=[{"artifacts": res.artifacts, "stdout": res.stdout, "returncode": res.returncode, "analysis": detail}],
-                actions_performed=[f"execute_python_practical('{title[:50]}')"],
+                findings=[{"artifacts": res.artifacts, "stdout": res.stdout, "returncode": res.returncode, "notes": res.verification_notes, "analysis": detail}],
+                actions_performed=[f"run_practical('{title[:50]}')"],
                 passed=res.ok,
                 evidence=res.verification_notes or [res.summary],
                 permission_level=PermissionLevel.LEVEL_2_ROUTINE,
