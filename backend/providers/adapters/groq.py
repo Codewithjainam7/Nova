@@ -8,9 +8,8 @@ from backend.providers.interface import ProviderInterface
 from backend.providers.schema import GenerationRequest, GenerationResponse, StreamingToken, ProviderType, UsageMetrics
 
 _DEFAULT_GROQ_FALLBACKS = [
+    "openai/gpt-oss-120b",
     "qwen/qwen3.8-27b",
-    "openai/gpt-oss-20b",
-    "allam-2-7b",
 ]
 
 
@@ -33,7 +32,7 @@ class GroqProvider(ProviderInterface):
         return [{"role": msg.role.value, "content": msg.content} for msg in messages]
 
     def _candidate_models(self, requested_model: str | None) -> List[str]:
-        primary = (requested_model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-120b")).strip()
+        primary = (requested_model or os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-20b")).strip()
         env_fb = os.getenv("GROQ_MODEL_FALLBACKS", "").strip()
         fallbacks = [m.strip() for m in env_fb.split(",") if m.strip()] if env_fb else list(_DEFAULT_GROQ_FALLBACKS)
         ordered: List[str] = []
@@ -65,11 +64,12 @@ class GroqProvider(ProviderInterface):
         if not candidates:
             raise RuntimeError("All Groq models are currently on cooldown.")
         for model_name in candidates:
+            eff_max_tokens = max(max_tokens, 600) if "gpt-oss" in model_name else max_tokens
             kwargs = {
                 "messages": messages,
                 "model": model_name,
                 "temperature": request.temperature,
-                "max_tokens": max_tokens,
+                "max_tokens": eff_max_tokens,
                 "stream": False,
             }
             if getattr(request, "json_mode", False):

@@ -75,7 +75,7 @@ class AIProviderManager:
     def _default_model_for_provider(self, provider_type: ProviderType) -> str:
         import os
         if provider_type == ProviderType.GROQ:
-            return os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-120b")
+            return os.getenv("GROQ_DEFAULT_MODEL", "openai/gpt-oss-20b")
         elif provider_type == ProviderType.GEMINI:
             return os.getenv("GEMINI_DEFAULT_MODEL", "gemini-3.5-flash")
         elif provider_type == ProviderType.OPENROUTER:

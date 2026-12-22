@@ -1209,6 +1209,11 @@ def _resolve_tts_target_spec(
 
     norm_agent = rvc_voice_engine.normalize_agent_id(raw_agent or raw_voice)
     raw_low = (raw_agent or raw_voice or "").strip().lower()
+    if raw_low == "ada":
+        # Map persona alias 'ada' directly to ADA's studio EdgeTTS voice so EdgeTTS never fails with Invalid voice 'ada'
+        raw_voice = os.getenv("ADA_VOICE") or os.getenv("ADA_TTS_VOICE") or "en-GB-SoniaNeural"
+        raw_agent = None
+        norm_agent = None
     # Non-RVC studio neural personas (zero-download, crystal-clear balanced stereo WAV)
     studio_voices = {
         "jarvis": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),

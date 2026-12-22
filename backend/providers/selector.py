@@ -15,9 +15,9 @@ class ProviderSelector:
                 return provider
 
         # Domain-specialized priority hierarchy
-        # Gemini 3.5-flash-lite responds in ~840ms with strict JSON (avoiding Groq 429/empty reasoning replies)
+        # Groq qwen/qwen3.8-27b responds in ~320ms; Gemini currently stalls 6s+ under load
         if domain == CognitiveDomain.REFLEX:
-            priority = [ProviderType.GEMINI, ProviderType.GROQ, ProviderType.OPENROUTER]
+            priority = [ProviderType.GROQ, ProviderType.GEMINI, ProviderType.OPENROUTER]
         elif domain == CognitiveDomain.SOCIAL_SYNTHESIS:
             priority = [ProviderType.GROQ, ProviderType.GEMINI, ProviderType.OPENROUTER]
         elif domain == CognitiveDomain.DEEP_PLANNING:
