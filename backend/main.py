@@ -1061,8 +1061,16 @@ _EDGE_TTS_IPV6_DEAD: bool = False
 
 
 def _clean_tts_text(raw: str) -> str:
+    import re as _re
+
     txt = (raw or "").replace("\u202f", " ").replace("\u00a0", " ").replace("\u2014", ", ").replace("\u2013", ", ")
     txt = txt.replace("*", "").replace("#", "").replace("`", "")
+    # Pronounce dotted/ALL-CAPS agent acronyms naturally as words instead of spelling letter-by-letter
+    txt = _re.sub(r"\bJ\.?\s*A\.?\s*R\.?\s*V\.?\s*I\.?\s*S\.?\b", "Jarvis", txt, flags=_re.IGNORECASE)
+    txt = _re.sub(r"\bA\.?\s*D\.?\s*A\.?(?=\b|$)", "Ada", txt)
+    txt = _re.sub(r"\bN\.?\s*O\.?\s*V\.?\s*A\.?(?=\b|$)", "Nova", txt)
+    # Also fix standalone lowercase dotted forms like a.d.a. / j.a.r.v.i.s.
+    txt = _re.sub(r"\ba\.d\.a\.?\b", "Ada", txt, flags=_re.IGNORECASE)
     return " ".join(txt.split()).strip()
 
 
