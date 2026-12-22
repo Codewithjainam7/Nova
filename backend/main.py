@@ -1065,12 +1065,14 @@ def _clean_tts_text(raw: str) -> str:
 
     txt = (raw or "").replace("\u202f", " ").replace("\u00a0", " ").replace("\u2014", ", ").replace("\u2013", ", ")
     txt = txt.replace("*", "").replace("#", "").replace("`", "")
-    # Pronounce dotted/ALL-CAPS agent acronyms naturally as words instead of spelling letter-by-letter
-    txt = _re.sub(r"\bJ\.?\s*A\.?\s*R\.?\s*V\.?\s*I\.?\s*S\.?\b", "Jarvis", txt, flags=_re.IGNORECASE)
-    txt = _re.sub(r"\bA\.?\s*D\.?\s*A\.?(?=\b|$)", "Ada", txt)
-    txt = _re.sub(r"\bN\.?\s*O\.?\s*V\.?\s*A\.?(?=\b|$)", "Nova", txt)
-    # Also fix standalone lowercase dotted forms like a.d.a. / j.a.r.v.i.s.
-    txt = _re.sub(r"\ba\.d\.a\.?\b", "Ada", txt, flags=_re.IGNORECASE)
+    # Pronounce dotted/ALL-CAPS agent acronyms naturally as words without leaving stray dots
+    txt = _re.sub(r"\bJ\.A\.R\.V\.I\.S\.?(?=\s|$|[,;!?])", "Jarvis", txt, flags=_re.IGNORECASE)
+    txt = _re.sub(r"\bJARVIS\b", "Jarvis", txt, flags=_re.IGNORECASE)
+    txt = _re.sub(r"\bA\.D\.A\.?(?=\s|$|[,;!?])", "Ada", txt, flags=_re.IGNORECASE)
+    txt = _re.sub(r"\bADA\b", "Ada", txt)
+    txt = _re.sub(r"\bN\.O\.V\.A\.?(?=\s|$|[,;!?])", "Nova", txt, flags=_re.IGNORECASE)
+    txt = _re.sub(r"\bNOVA\b", "Nova", txt)
+    txt = _re.sub(r"\bARYA\b", "Arya", txt)
     return " ".join(txt.split()).strip()
 
 
@@ -1210,6 +1212,7 @@ def _resolve_tts_target_spec(
     # Non-RVC studio neural personas (zero-download, crystal-clear balanced stereo WAV)
     studio_voices = {
         "jarvis": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),
+        "arya": os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
     }
     if raw_low in studio_voices:
         sv = studio_voices[raw_low]
@@ -1787,6 +1790,18 @@ async def get_agent_voices():
         "pitch_shift": 0,
         "engine": f"EdgeTTS Neural ({os.getenv('JARVIS_TTS_VOICE', 'en-GB-RyanNeural')}, balanced 2ch stereo WAV)"
         + (" + Kokoro bm_george offline" if kokoro_status["available"] else ""),
+    }
+    status["voices"]["arya"] = {
+        "agent_id": "arya",
+        "display_name": "ARYA (Hindi / Hinglish Co-Pilot)",
+        "available": True,
+        "loaded": True,
+        "model_file": None,
+        "index_file": None,
+        "base_tts_voice": os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
+        "effective_tts_voice": os.getenv("ARYA_TTS_VOICE", "en-IN-NeerjaExpressiveNeural"),
+        "pitch_shift": 0,
+        "engine": f"EdgeTTS Neural ({os.getenv('ARYA_TTS_VOICE', 'en-IN-NeerjaExpressiveNeural')}, balanced 2ch stereo WAV)",
     }
     status["sonia_cloner"] = sonia_status
     status["kokoro_tts"] = kokoro_status
