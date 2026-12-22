@@ -904,6 +904,8 @@ export const SystemHUD: React.FC = () => {
                   { id: 'leon', name: 'LEON', role: 'Research & Ops', src: './agents/leon.jpg', ring: 'ring-sky-400/60', dot: 'bg-sky-400' },
                   { id: 'wesker', name: 'WESKER', role: 'Security & Sys', src: './agents/wesker.jpg', ring: 'ring-emerald-400/60', dot: 'bg-emerald-400' },
                   { id: 'dimitrescu', name: 'DIMITRESCU', role: 'GUI & 3D', src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/60', dot: 'bg-amber-400' },
+                  { id: 'jarvis', name: 'J.A.R.V.I.S.', role: 'Diagnostics', src: './agents/jarvis.jpg', ring: 'ring-cyan-400/60', dot: 'bg-cyan-400' },
+                  { id: 'arya', name: 'ARYA', role: 'Hindi / Hinglish', src: './agents/arya.jpg', ring: 'ring-violet-400/60', dot: 'bg-violet-400' },
                 ].map((ag) => (
                   <button
                     key={ag.id}

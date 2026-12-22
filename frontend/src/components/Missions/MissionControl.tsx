@@ -126,6 +126,8 @@ const VOICE_PREVIEW_SAMPLES: Record<string, string> = {
   leon: 'Leon S. Kennedy reporting. Research findings are compiled and verified.',
   wesker: 'Albert Wesker here. All system diagnostics and security audits are within parameters.',
   dimitrescu: 'Lady Alcina Dimitrescu here. Visual screen automation, Blender scripting, and software workflows await your command.',
+  jarvis: 'Good evening, sir. Jarvis is online. All diagnostic systems and telemetry are nominal.',
+  arya: 'नमस्ते जैनम! मैं आर्या हूँ, नोवा की हिंदी और हिंग्लिश को-पायलट। जब भी ज़रूरत हो, बस बोल देना।',
 };
 
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || 'http://127.0.0.1:8000';
@@ -470,6 +472,8 @@ export const MissionControl: React.FC<{ onToast?: (msg: string) => void }> = ({ 
             leon: { src: './agents/leon.jpg', ring: 'ring-sky-400/60' },
             wesker: { src: './agents/wesker.jpg', ring: 'ring-emerald-400/60' },
             dimitrescu: { src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/60' },
+            jarvis: { src: './agents/jarvis.jpg', ring: 'ring-cyan-400/60' },
+            arya: { src: './agents/arya.jpg', ring: 'ring-violet-400/60' },
           };
           const avatar = avatarMap[agKey];
           const isSpeakingThis = voiceStatus.active && (voiceStatus.agent || 'ada') === agKey;

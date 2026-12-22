@@ -15,6 +15,8 @@ const RESPONSE_AVATARS: Record<string, { label: string; src: string; ring: strin
   leon: { label: 'LEON DIRECTIVE RESPONSE', src: './agents/leon.jpg', ring: 'ring-sky-400/60', titleColor: 'text-sky-300' },
   wesker: { label: 'WESKER DIRECTIVE RESPONSE', src: './agents/wesker.jpg', ring: 'ring-emerald-400/60', titleColor: 'text-emerald-300' },
   dimitrescu: { label: 'DIMITRESCU DIRECTIVE RESPONSE', src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/60', titleColor: 'text-amber-300' },
+  jarvis: { label: 'J.A.R.V.I.S. TELEMETRY BRIEF', src: './agents/jarvis.jpg', ring: 'ring-cyan-400/60', titleColor: 'text-cyan-300' },
+  arya: { label: 'ARYA DIRECTIVE RESPONSE', src: './agents/arya.jpg', ring: 'ring-violet-400/60', titleColor: 'text-violet-300' },
 };
 
 function detectResponseSpeaker(text: string) {
@@ -22,6 +24,8 @@ function detectResponseSpeaker(text: string) {
   if (/\[WESKER\]/i.test(t)) return RESPONSE_AVATARS.wesker;
   if (/\[LEON\]/i.test(t)) return RESPONSE_AVATARS.leon;
   if (/\[DIMITRESCU\]/i.test(t)) return RESPONSE_AVATARS.dimitrescu;
+  if (/\[J\.?A\.?R\.?V\.?I\.?S\.?\]/i.test(t)) return RESPONSE_AVATARS.jarvis;
+  if (/\[ARYA\]/i.test(t)) return RESPONSE_AVATARS.arya;
   return RESPONSE_AVATARS.ada;
 }
 
