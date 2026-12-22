@@ -263,6 +263,8 @@ def _to_spoken(msg: str, fallback: str = "Done.") -> str:
             return "Opened Telegram download."
         return "Opened."
     if "opened and verified" in low:
+        if "verified text written into notepad" in low:
+            return "Wrote it in Notepad."
         name = re.sub(r"^opened and verified\s+", "", m, flags=re.I).rstrip(".")
         return f"Opened {name}."
     if low.startswith("scrolled "):
@@ -1659,9 +1661,9 @@ class SkydiveLiveSession:
                     if ni == "gui" and norm_intent.get("command"):
                         clean_goal = str(norm_intent["command"]).strip()
 
-            # 1. Instant <1ms deterministic fast-path (scroll, press, open, download in browser, notepad, calc)
+            # 1. Instant <1ms deterministic fast-path (pass clean_goal so Hinglish normalizations like 'neeche scroll karo' -> 'scroll down 5' hit 0ms!)
             if allow_fast_path:
-                fast = await asyncio.to_thread(skydive_runner.execute_gui_command, goal)
+                fast = await asyncio.to_thread(skydive_runner.execute_gui_command, clean_goal)
                 if fast.get("ok") or fast.get("status") in ("blocked", "awaiting_approval"):
                     self.mode = "listening" if self.active else "idle"
                     msg = str(fast.get("summary") or fast.get("reason") or "Done.")

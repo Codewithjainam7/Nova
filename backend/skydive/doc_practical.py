@@ -298,6 +298,46 @@ async def _run_excel_practical(
         text=True,
         timeout=90,
     )
+    # 1-shot automatic fix retry if generated Excel COM script throws a runtime error
+    if proc.returncode != 0 or not out_path.exists():
+        first_err = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[:1200]
+        app_logger.warning(f"[DocPractical] Excel script attempt 1 failed, retrying once with traceback: {first_err[:200]}")
+        retry_req = GenerationRequest(
+            messages=[
+                Message(role=Role.SYSTEM, content="You are an expert Windows Excel COM automation engineer. Fix the Python script and output raw Python code ONLY."),
+                Message(
+                    role=Role.USER,
+                    content=(
+                        f"Your previous Excel COM script failed with:\n{first_err}\n\n"
+                        f"Previous script:\n{script_src[:4000]}\n\n"
+                        f"Return a corrected complete Python script that saves {str(out_path)!r} cleanly."
+                    ),
+                ),
+            ],
+            temperature=0.0,
+            max_tokens=2800,
+            cognitive_domain=CognitiveDomain.DEEP_PLANNING,
+            timeout=35.0,
+            retry_count=0,
+        )
+        try:
+            retry_resp = await pm.generate(retry_req)
+            fixed_src = _extract_python_code(retry_resp.content or "")
+            ok_ast2, ast_msg2 = validate_script_ast(fixed_src)
+            if ok_ast2 and fixed_src:
+                script_src = fixed_src
+                ast_msg = ast_msg2
+                script_path.write_text(script_src, encoding="utf-8")
+                proc = await asyncio.to_thread(
+                    subprocess.run,
+                    [sys.executable, str(script_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=90,
+                )
+        except Exception as retry_exc:
+            app_logger.debug(f"[DocPractical] Excel retry skipped: {retry_exc}")
+
     if proc.returncode != 0 or not out_path.exists():
         err_snip = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[:500]
         return PracticalResult(
