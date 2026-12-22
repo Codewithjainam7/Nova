@@ -352,7 +352,7 @@ def _detect_android_sdk() -> Optional[Path]:
     return sdk if sdk.is_dir() else None
 
 
-def _run_android_practical(doc_path: Path, doc_text: str, open_output: bool = True) -> PracticalResult:
+def _run_android_practical(doc_path: Path, doc_text: str, goal: str = "", open_output: bool = True) -> PracticalResult:
     """Scaffold a real Android Studio project from extracted XML + Java code and open it in Android Studio."""
     pkg, xml_code, java_code = _extract_android_sources(doc_text)
     if not xml_code or not java_code:
@@ -362,7 +362,11 @@ def _run_android_practical(doc_path: Path, doc_text: str, open_output: bool = Tr
             verification_notes=[f"xml_found={bool(xml_code)}", f"java_found={bool(java_code)}"],
         )
 
-    app_name = pkg.split(".")[-1].replace("_", " ").title().replace(" ", "") or "PracticalApp"
+    custom_nm = _extract_custom_output_name(goal, doc_text, "")
+    if custom_nm and not custom_nm.lower().endswith(".xlsx"):
+        app_name = re.sub(r"[^a-zA-Z0-9_-]+", "", custom_nm.replace(" ", "_")).strip("_-") or "PracticalApp"
+    else:
+        app_name = pkg.split(".")[-1].replace("_", " ").title().replace(" ", "") or "PracticalApp"
     proj_dir = Path.home() / "AndroidStudioProjects" / app_name
     pkg_dir = proj_dir / "app" / "src" / "main" / "java" / Path(*pkg.split("."))
     layout_dir = proj_dir / "app" / "src" / "main" / "res" / "layout"
@@ -485,7 +489,7 @@ async def execute_document_practical(
     app_logger.info(f"[DocPractical] Matched '{doc_path}' -> kind={kind}")
 
     if kind == "android":
-        return await asyncio.to_thread(_run_android_practical, doc_path, doc_text, open_output)
+        return await asyncio.to_thread(_run_android_practical, doc_path, doc_text, goal, open_output)
 
     if kind == "excel":
         if provider_manager is None:
