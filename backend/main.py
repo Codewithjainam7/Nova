@@ -1304,13 +1304,47 @@ async def _synthesize_edgetts_single(clean_text: str, target_voice: str) -> Opti
     return None
 
 
+def _join_mp3_chunks_gapless(parts: List[bytes], target_rate: int = 24000) -> Optional[bytes]:
+    """Decode EdgeTTS MP3 chunks to PCM, trim dead leading/trailing silence, and re-encode gaplessly."""
+    try:
+        import numpy as np
+        from backend.voice.rvc_engine import decode_audio_bytes, encode_mp3_bytes
+
+        pcm_list = []
+        gap = np.zeros(int(target_rate * 0.08), dtype=np.float32)  # crisp 80ms natural sentence breath
+        for raw in parts:
+            if not raw:
+                continue
+            arr = decode_audio_bytes(raw, target_rate=target_rate)
+            if arr.size == 0:
+                continue
+            # Trim dead leading/trailing silence so chunks never pause awkwardly
+            active = np.where(np.abs(arr) > 0.008)[0]
+            if active.size > 0:
+                s0 = max(0, int(active[0]) - int(target_rate * 0.02))
+                s1 = min(arr.size, int(active[-1]) + int(target_rate * 0.04))
+                arr = arr[s0:s1]
+            if pcm_list:
+                pcm_list.append(gap)
+            pcm_list.append(arr)
+        if not pcm_list:
+            return None
+        merged = np.concatenate(pcm_list)
+        return encode_mp3_bytes(merged, sample_rate=target_rate, bit_rate=192000, channels=2) or None
+    except Exception:
+        return None
+
+
 async def _synthesize_edgetts_hedged(clean_text: str, target_voice: str) -> Optional[bytes]:
-    """Synthesizes long briefings cleanly by chunking sentences concurrently with EdgeTTS Sonia voice."""
-    chunks = _split_tts_chunks(clean_text, max_chars=240)
+    """Synthesizes long briefings cleanly by chunking sentences concurrently with gapless PCM stitching."""
+    chunks = _split_tts_chunks(clean_text, max_chars=280)
     if len(chunks) <= 1:
         return await _synthesize_edgetts_single(clean_text, target_voice)
     parts = await asyncio.gather(*(_synthesize_edgetts_single(ch, target_voice) for ch in chunks))
     if all(parts):
+        joined = await asyncio.to_thread(_join_mp3_chunks_gapless, [p for p in parts if p], 24000)
+        if joined:
+            return joined
         return b"".join(p for p in parts if p)
     # Retry failed whole text once before any offline fallback
     return await _synthesize_edgetts_single(clean_text, target_voice)

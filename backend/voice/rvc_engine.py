@@ -57,9 +57,9 @@ VOICE_SPECS: Dict[str, RVCVoiceSpec] = {
         index_path=BASE_RVC_DIR / "leon" / "Leon S Kennedy (Resident Evil Requiem).index",
         base_tts_voice=os.getenv("LEON_TTS_VOICE", "en-US-GuyNeural"),
         default_pitch=int(os.getenv("LEON_RVC_PITCH", "0")),
-        index_rate=0.62,
+        index_rate=0.46,
         rms_mix_rate=0.25,
-        protect=0.33,
+        protect=0.42,
     ),
     "wesker": RVCVoiceSpec(
         agent_id="wesker",
@@ -68,9 +68,9 @@ VOICE_SPECS: Dict[str, RVCVoiceSpec] = {
         index_path=BASE_RVC_DIR / "wesker" / "AlbertWesker.index",
         base_tts_voice=os.getenv("WESKER_TTS_VOICE", "en-GB-RyanNeural"),
         default_pitch=int(os.getenv("WESKER_RVC_PITCH", "0")),
-        index_rate=0.65,
+        index_rate=0.48,
         rms_mix_rate=0.25,
-        protect=0.33,
+        protect=0.42,
     ),
     "dimitrescu": RVCVoiceSpec(
         agent_id="dimitrescu",
@@ -79,9 +79,9 @@ VOICE_SPECS: Dict[str, RVCVoiceSpec] = {
         index_path=BASE_RVC_DIR / "dimitrescu" / "added_IVF761_Flat_nprobe_1_AlcinaDimitrescu_v2.index",
         base_tts_voice=os.getenv("DIMITRESCU_TTS_VOICE", "en-GB-LibbyNeural"),
         default_pitch=int(os.getenv("DIMITRESCU_RVC_PITCH", "-2")),
-        index_rate=0.65,
+        index_rate=0.48,
         rms_mix_rate=0.25,
-        protect=0.33,
+        protect=0.42,
     ),
 }
 
@@ -140,7 +140,7 @@ def decode_audio_bytes_16k(audio_bytes: bytes) -> np.ndarray:
 def encode_mp3_bytes(
     audio_float32: np.ndarray,
     sample_rate: int,
-    bit_rate: int = 128000,
+    bit_rate: int = 192000,
     channels: int = 2,
 ) -> bytes:
     """Encode 1D float32 PCM into in-memory MP3 bytes via PyAV (`stereo` duplicates mono symmetrically to prevent APO panning skew)."""

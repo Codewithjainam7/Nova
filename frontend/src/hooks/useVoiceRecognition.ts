@@ -311,7 +311,8 @@ function buildTtsUrl(cleanText: string, normAgent: string): string {
 function splitSpeechChunks(text: string, normAgent: string): string[] {
   const clean = (text || '').replace(/\s+/g, ' ').trim();
   const isRvc = normAgent === 'leon' || normAgent === 'wesker' || normAgent === 'dimitrescu';
-  const maxChars = isRvc ? 88 : 165;
+  // Larger natural chunks eliminate choppy mid-sentence pauses while keeping first-byte latency snappy
+  const maxChars = isRvc ? 170 : 260;
   if (clean.length <= maxChars) return [clean];
 
   const sentences = clean.match(/[^.!?;\n]+[.!?;]?/g) || [clean];
@@ -349,32 +350,66 @@ function splitSpeechChunks(text: string, normAgent: string): string[] {
   return chunks.length ? chunks : [clean];
 }
 
-function prefetchTtsChunk(cleanText: string, normAgent: string) {
-  if (!cleanText) return;
-  try {
-    fetch(buildTtsUrl(cleanText, normAgent), { cache: 'force-cache' }).catch(() => {});
-  } catch {}
+// Real in-memory blob URL cache so prefetched chunks play instantaneously (<5ms) with zero double-synthesis
+const ttsBlobCache = new Map<string, Promise<string | null>>();
+
+function fetchTtsBlobUrl(cleanText: string, normAgent: string): Promise<string | null> {
+  const url = buildTtsUrl(cleanText, normAgent);
+  const cached = ttsBlobCache.get(url);
+  if (cached) return cached;
+  const p = fetch(url)
+    .then((res) => (res.ok ? res.blob() : null))
+    .then((blob) => (blob && blob.size > 64 ? URL.createObjectURL(blob) : null))
+    .catch(() => null);
+  ttsBlobCache.set(url, p);
+  // Keep cache bounded
+  if (ttsBlobCache.size > 24) {
+    const oldestKey = ttsBlobCache.keys().next().value;
+    if (oldestKey) {
+      const oldP = ttsBlobCache.get(oldestKey);
+      ttsBlobCache.delete(oldestKey);
+      oldP?.then((objUrl) => {
+        if (objUrl) URL.revokeObjectURL(objUrl);
+      }).catch(() => {});
+    }
+  }
+  return p;
 }
 
-function playSingleUtterance(
+function prefetchTtsChunk(cleanText: string, normAgent: string) {
+  if (!cleanText) return;
+  fetchTtsBlobUrl(cleanText, normAgent).catch(() => {});
+}
+
+async function playSingleUtterance(
   cleanText: string,
   normAgent: string,
   seqId: number,
   onFinished?: () => void,
-  nextPrefetch?: { text: string; agent: string }
+  nextPrefetches?: { text: string; agent: string }[]
 ) {
   try {
-    const ttsUrl = buildTtsUrl(cleanText, normAgent);
-    const audio = new Audio(ttsUrl);
-    audio.preload = 'auto';
-    audio.playbackRate = 1.0;
-    activeAudio = audio;
-    activeAudioStartedAt = Date.now();
     const speakerLabel = normAgent || 'ada';
     setVoicePlaybackStatus({ active: true, phase: 'synthesizing', agent: speakerLabel });
     console.info('[ADA Voice] Speaking:', speakerLabel, cleanText);
 
-    let prefetched = false;
+    // Kick off prefetch for upcoming chunks RIGHT AWAY (don't wait until onplaying!)
+    if (nextPrefetches && nextPrefetches.length > 0) {
+      for (const np of nextPrefetches.slice(0, 2)) {
+        if (np.text) prefetchTtsChunk(np.text, np.agent);
+      }
+    }
+
+    const blobUrl = await fetchTtsBlobUrl(cleanText, normAgent);
+    if (seqId !== activePlaybackSeqId) return;
+
+    const src = blobUrl || buildTtsUrl(cleanText, normAgent);
+    const audio = new Audio(src);
+    audio.preload = 'auto';
+    audio.playbackRate = 1.0;
+    activeAudio = audio;
+    activeAudioStartedAt = Date.now();
+
     let finished = false;
     const finishOnce = (continueNext: boolean) => {
       if (finished) return;
@@ -393,10 +428,6 @@ function playSingleUtterance(
     audio.onplaying = () => {
       if (seqId === activePlaybackSeqId && activeAudio === audio) {
         setVoicePlaybackStatus({ active: true, phase: 'playing', agent: speakerLabel });
-        if (!prefetched && nextPrefetch && nextPrefetch.text) {
-          prefetched = true;
-          prefetchTtsChunk(nextPrefetch.text, nextPrefetch.agent);
-        }
       }
     };
     audio.onended = () => finishOnce(true);
@@ -444,8 +475,8 @@ export const speakSequence = (segments: SpokenSegment[]) => {
       return;
     }
     const item = expanded[idx];
-    const next = idx + 1 < expanded.length ? expanded[idx + 1] : undefined;
-    playSingleUtterance(item.text, item.agent, seqId, () => playAt(idx + 1), next);
+    const upcoming = expanded.slice(idx + 1, idx + 3);
+    playSingleUtterance(item.text, item.agent, seqId, () => playAt(idx + 1), upcoming);
   };
   playAt(0);
 };
@@ -478,8 +509,8 @@ export const speakResponse = (text: string, agent?: string) => {
       }
       return;
     }
-    const next = idx + 1 < chunks.length ? { text: chunks[idx + 1], agent: resolvedAgent } : undefined;
-    playSingleUtterance(chunks[idx], resolvedAgent, seqId, () => playAt(idx + 1), next);
+    const upcoming = chunks.slice(idx + 1, idx + 3).map((t) => ({ text: t, agent: resolvedAgent }));
+    playSingleUtterance(chunks[idx], resolvedAgent, seqId, () => playAt(idx + 1), upcoming);
   };
   playAt(0);
 };
