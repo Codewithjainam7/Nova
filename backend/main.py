@@ -99,12 +99,26 @@ async def lifespan(app: FastAPI):
             loop = asyncio.get_running_loop()
 
             async def _async_wake_detected(wake_phrase: str, directive: str, oral_text: str):
+                active_agent = getattr(app.state.wake_service, "last_wake_agent", "ada") if getattr(app.state, "wake_service", None) else "ada"
                 await events_ws_manager.broadcast(json.dumps({
                     "type": "WAKE_WORD_DETECTED",
                     "wake_phrase": wake_phrase,
                     "directive": directive,
-                    "oral_response": oral_text
+                    "oral_response": oral_text,
+                    "agent": active_agent,
                 }))
+                # Show & speak the called specialist's own portrait/voice immediately (when no tail command yet)
+                if active_agent != "ada" and not (directive or "").strip():
+                    tagged = f"[{active_agent.upper()}] {oral_text}"
+                    await chat_ws_manager.broadcast(json.dumps({
+                        "type": "message_complete",
+                        "message": {
+                            "id": f"wake-{active_agent}-{int(time.time() * 1000)}",
+                            "role": "assistant",
+                            "content": tagged,
+                            "agent": active_agent,
+                        }
+                    }))
 
             async def _async_listening_state(msg: str):
                 if msg == "idle":
@@ -155,13 +169,17 @@ async def lifespan(app: FastAPI):
                     app_logger.error(f"[WakeWord Dispatch] Kernel error: {ke}")
                     ast_content = f"Encountered an issue executing that command: {str(ke)}"
 
+                active_agent = getattr(app.state.wake_service, "last_wake_agent", "ada") if getattr(app.state, "wake_service", None) else "ada"
+                if active_agent != "ada" and not ast_content.lstrip().startswith("["):
+                    ast_content = f"[{active_agent.upper()}] {ast_content}"
                 ast_msg.content = ast_content
                 await chat_ws_manager.broadcast(json.dumps({
                     "type": "message_complete",
                     "message": {
                         "id": ast_msg.message_id,
                         "role": "assistant",
-                        "content": ast_content
+                        "content": ast_content,
+                        "agent": active_agent,
                     }
                 }))
 

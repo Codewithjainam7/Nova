@@ -53,7 +53,16 @@ HALLUCINATION_BLACK_LIST = {
     "please subscribe.", "bye.", "you", "mbc", "amara.org", "...", "here you go", "here you go."
 }
 
-# Pre-rendered natural studio responses in Sonia HD persona
+# Per-agent spoken wake greetings (each squad member responds as themselves, never as ADA)
+AGENT_WAKE_RESPONSES = {
+    "leon": "Leon here. What's the mission?",
+    "wesker": "Wesker speaking. Make it quick.",
+    "dimitrescu": "Lady Dimitrescu at your service, darling.",
+    "jarvis": "At your service, sir.",
+    "arya": "Haan Boss, bolo!",
+}
+
+# Pre-rendered natural studio responses in Sonia HD persona (for ADA)
 WAKE_RESPONSES = [
     ("yes_boss_1.wav", "Yes, Boss?"),
     ("yes_boss_2.wav", "Yeah, Boss?"),
@@ -285,27 +294,33 @@ class WakeWordService:
     def _respond_and_listen_for_directive(self, wake_phrase: str, direct_command: str = ""):
         """Verbally acknowledges in Sonia HD, expands UI, then executes or listens for command."""
         self.set_speaking(True)
+        active_agent = getattr(self, "last_wake_agent", "ada")
 
-        # Pick response text
-        choice_file, oral_text = random.choice(WAKE_RESPONSES)
-        wav_path = os.path.join(self.wake_sound_dir, choice_file)
+        # Pick agent-specific response text (only ADA uses her pre-rendered Sonia WAV)
+        if active_agent in AGENT_WAKE_RESPONSES:
+            choice_file = None
+            oral_text = AGENT_WAKE_RESPONSES[active_agent]
+        else:
+            choice_file, oral_text = random.choice(WAKE_RESPONSES)
+        wav_path = os.path.join(self.wake_sound_dir, choice_file) if choice_file else ""
 
-        # 1. Notify frontend UI to expand into active listening mode
+        # 1. Notify frontend UI to expand into active listening mode (and show the called agent)
         if self.on_wake_detected:
             try:
                 self.on_wake_detected(wake_phrase, direct_command, oral_text)
             except Exception as ex:
                 app_logger.error(f"[WakeWord] Callback error: {ex}")
 
-        # 2. Speak "Yes, Boss?" synchronously
-        try:
-            if os.path.exists(wav_path):
-                winsound.PlaySound(wav_path, winsound.SND_FILENAME)
-        except Exception as e:
-            app_logger.error(f"[WakeWord] Audio playback error: {e}")
+        # 2. Speak ADA's pre-rendered "Yes, Boss?" WAV synchronously (non-ADA agents speak via frontend TTS in their own voice)
+        if wav_path:
+            try:
+                if os.path.exists(wav_path):
+                    winsound.PlaySound(wav_path, winsound.SND_FILENAME)
+            except Exception as e:
+                app_logger.error(f"[WakeWord] Audio playback error: {e}")
 
         # Brief delay to let audio buffer finish playing before mic opens
-        time.sleep(0.18)
+        time.sleep(0.25 if wav_path else 0.9)
         self.set_speaking(False)
 
         # If user spoke a REAL directive directly in one breath (e.g. "Hey Ada lock my laptop")
@@ -343,6 +358,19 @@ class WakeWordService:
 
             followup_text = self._transcribe_audio(followup_audio)
             if followup_text:
+                # If the user switched to another agent (e.g. "Hey Wesker" -> "Hey Leon"), hand off cleanly!
+                follow_match = WAKE_REGEX.search(followup_text)
+                if follow_match:
+                    new_phrase = follow_match.group(0).strip()
+                    new_agent = detect_wake_agent(new_phrase)
+                    new_tail = followup_text[follow_match.end():].strip().lstrip(",.-: ")
+                    if new_agent != getattr(self, "last_wake_agent", "ada") or new_tail:
+                        self.last_wake_agent = new_agent
+                        self.wake_trigger_count += 1
+                        app_logger.info(f"[WakeWord] Switched wake agent during follow-up: '{new_phrase}' (agent={new_agent}) | Tail: '{new_tail}'")
+                        self._respond_and_listen_for_directive(new_phrase, direct_command=new_tail)
+                        return
+
                 # Clean any accidental repetition of wake phrase
                 clean_directive = WAKE_REGEX.sub('', followup_text).strip().strip(",.-: ")
                 if not clean_directive or clean_directive.lower() in ["hey ada", "ada", "hey", "hello", "hi"]:
