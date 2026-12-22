@@ -1073,6 +1073,7 @@ def _clean_tts_text(raw: str) -> str:
     txt = _re.sub(r"\bN\.O\.V\.A\.?(?=\s|$|[,;!?])", "Nova", txt, flags=_re.IGNORECASE)
     txt = _re.sub(r"\bNOVA\b", "Nova", txt)
     txt = _re.sub(r"\bARYA\b", "Arya", txt)
+    txt = _re.sub(r"\bFRIDAY\b", "Friday", txt)
     return " ".join(txt.split()).strip()
 
 
@@ -1213,6 +1214,7 @@ def _resolve_tts_target_spec(
     studio_voices = {
         "jarvis": os.getenv("JARVIS_TTS_VOICE", "en-GB-RyanNeural"),
         "arya": os.getenv("ARYA_TTS_VOICE", "hi-IN-SwaraNeural"),
+        "friday": os.getenv("FRIDAY_TTS_VOICE", "en-IE-EmilyNeural"),
     }
     if raw_low in studio_voices:
         sv = studio_voices[raw_low]
@@ -1802,6 +1804,18 @@ async def get_agent_voices():
         "effective_tts_voice": os.getenv("ARYA_TTS_VOICE", "hi-IN-SwaraNeural"),
         "pitch_shift": 0,
         "engine": f"EdgeTTS Native Hindi/Hinglish Neural ({os.getenv('ARYA_TTS_VOICE', 'hi-IN-SwaraNeural')}, balanced 2ch stereo WAV)",
+    }
+    status["voices"]["friday"] = {
+        "agent_id": "friday",
+        "display_name": "FRIDAY (Web Search & Media Copilot)",
+        "available": True,
+        "loaded": True,
+        "model_file": None,
+        "index_file": None,
+        "base_tts_voice": os.getenv("FRIDAY_TTS_VOICE", "en-IE-EmilyNeural"),
+        "effective_tts_voice": os.getenv("FRIDAY_TTS_VOICE", "en-IE-EmilyNeural"),
+        "pitch_shift": 0,
+        "engine": f"EdgeTTS Irish Neural ({os.getenv('FRIDAY_TTS_VOICE', 'en-IE-EmilyNeural')}, balanced 2ch stereo WAV)",
     }
     status["sonia_cloner"] = sonia_status
     status["kokoro_tts"] = kokoro_status
