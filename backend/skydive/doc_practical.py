@@ -352,6 +352,94 @@ def _detect_android_sdk() -> Optional[Path]:
     return sdk if sdk.is_dir() else None
 
 
+def _find_android_studio_jbr() -> Optional[Path]:
+    jbr = Path(r"C:\Program Files\Android\Android Studio\jbr")
+    return jbr if (jbr / "bin" / "java.exe").is_file() else None
+
+
+def _find_gradle_bin(proj_dir: Path) -> Optional[Path]:
+    """Use project gradlew.bat if present, otherwise reuse Android Studio's cached Gradle dist."""
+    gw = proj_dir / "gradlew.bat"
+    if gw.is_file():
+        return gw
+    dists = Path.home() / ".gradle" / "wrapper" / "dists"
+    if dists.is_dir():
+        hits = sorted(dists.glob("gradle-*-bin/*/*/bin/gradle.bat"), reverse=True)
+        if hits:
+            return hits[0]
+    return None
+
+
+def _build_and_launch_android(proj_dir: Path, pkg: str, sdk: Optional[Path]) -> Dict[str, Any]:
+    """Build :app:assembleDebug and auto-install/launch on a running Android emulator (emulator-*)."""
+    info: Dict[str, Any] = {"apk_built": False, "apk_path": "", "emulator": "", "installed": False, "launched": False, "error": ""}
+    gradle_bin = _find_gradle_bin(proj_dir)
+    if not gradle_bin:
+        info["error"] = "No gradlew.bat or cached Gradle binary found."
+        return info
+
+    env = dict(os.environ)
+    jbr = _find_android_studio_jbr()
+    if jbr and not env.get("JAVA_HOME"):
+        env["JAVA_HOME"] = str(jbr)
+    cflags = 0x08000000 if os.name == "nt" else 0
+
+    try:
+        rg = subprocess.run(
+            [str(gradle_bin), ":app:assembleDebug"],
+            cwd=str(proj_dir),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=180,
+            creationflags=cflags,
+        )
+        apk = proj_dir / "app" / "build" / "outputs" / "apk" / "debug" / "app-debug.apk"
+        if rg.returncode != 0 or not apk.is_file():
+            info["error"] = ((rg.stderr or "") + (rg.stdout or "")).strip()[-300:]
+            return info
+        info["apk_built"] = True
+        info["apk_path"] = str(apk)
+    except Exception as exc:
+        info["error"] = str(exc)
+        return info
+
+    if not sdk:
+        return info
+    adb = sdk / "platform-tools" / "adb.exe"
+    if not adb.is_file():
+        return info
+
+    try:
+        rd = subprocess.run([str(adb), "devices"], capture_output=True, text=True, timeout=10, creationflags=cflags)
+        emulators = [
+            line.split("\t")[0].strip()
+            for line in (rd.stdout or "").splitlines()[1:]
+            if "\tdevice" in line and line.strip().startswith("emulator-")
+        ]
+        if not emulators:
+            return info
+        emu = emulators[0]
+        info["emulator"] = emu
+
+        ri = subprocess.run([str(adb), "-s", emu, "install", "-r", str(apk)], capture_output=True, text=True, timeout=45, creationflags=cflags)
+        if ri.returncode == 0 and "success" in (ri.stdout or "").lower():
+            info["installed"] = True
+            rl = subprocess.run(
+                [str(adb), "-s", emu, "shell", "am", "start", "-n", f"{pkg}/.MainActivity"],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                creationflags=cflags,
+            )
+            info["launched"] = (rl.returncode == 0 and "error" not in (rl.stderr or "").lower())
+        else:
+            info["error"] = (ri.stderr or ri.stdout or "").strip()[:200]
+    except Exception as exc:
+        info["error"] = str(exc)
+    return info
+
+
 def _run_android_practical(doc_path: Path, doc_text: str, goal: str = "", open_output: bool = True) -> PracticalResult:
     """Scaffold a real Android Studio project from extracted XML + Java code and open it in Android Studio."""
     pkg, xml_code, java_code = _extract_android_sources(doc_text)
@@ -437,6 +525,11 @@ def _run_android_practical(doc_path: Path, doc_text: str, goal: str = "", open_o
         sdk_esc = str(sdk).replace("\\", "\\\\")
         (proj_dir / "local.properties").write_text(f"sdk.dir={sdk_esc}\n", encoding="utf-8")
 
+    # Auto-build APK and deploy to running emulator (never touches physical phone unprompted!)
+    build_info = _build_and_launch_android(proj_dir, pkg, sdk) if open_output else {
+        "apk_built": False, "apk_path": "", "emulator": "", "installed": False, "launched": False, "error": ""
+    }
+
     studio = Path(r"C:\Program Files\Android\Android Studio\bin\studio64.exe")
     opened = False
     if open_output and studio.is_file():
@@ -447,20 +540,39 @@ def _run_android_practical(doc_path: Path, doc_text: str, goal: str = "", open_o
         except Exception as exc:
             app_logger.warning(f"[DocPractical] Could not launch Android Studio: {exc}")
 
+    artifacts = [
+        str(proj_dir),
+        str(layout_dir / "activity_main.xml"),
+        str(pkg_dir / "MainActivity.java"),
+    ]
+    if build_info.get("apk_path"):
+        artifacts.append(str(build_info["apk_path"]))
+
+    parts = [f"Scaffolded Android project '{app_name}' ({pkg})"]
+    if build_info.get("launched"):
+        parts.append(f"built APK, and launched it on {build_info['emulator']}")
+    elif build_info.get("apk_built"):
+        parts.append("and built debug APK")
+    if opened:
+        parts.append("opened Android Studio")
+
+    notes = [
+        f"Package: {pkg}",
+        f"SDK configured: {bool(sdk)}",
+        f"APK built: {build_info.get('apk_built', False)}",
+        f"Installed on emulator: {build_info.get('installed', False)} ({build_info.get('emulator') or 'none'})",
+        f"Launched: {build_info.get('launched', False)}",
+        f"Android Studio launched: {opened}",
+    ]
+    if build_info.get("error"):
+        notes.append(f"Build note: {build_info['error'][:160]}")
+
     return PracticalResult(
         ok=True,
-        summary=f"Scaffolded Android project '{app_name}' ({pkg}) in '{proj_dir}'" + (" and opened Android Studio." if opened else "."),
-        artifacts=[
-            str(proj_dir),
-            str(layout_dir / "activity_main.xml"),
-            str(pkg_dir / "MainActivity.java"),
-        ],
+        summary=", ".join(parts) + ".",
+        artifacts=artifacts,
         returncode=0,
-        verification_notes=[
-            f"Package: {pkg}",
-            f"SDK configured: {bool(sdk)}",
-            f"Android Studio launched: {opened}",
-        ],
+        verification_notes=notes,
     )
 
 
