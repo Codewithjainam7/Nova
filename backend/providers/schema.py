@@ -33,7 +33,7 @@ class GenerationRequest(BaseModel):
     stream: bool = False
     provider_type: Optional[ProviderType] = None # Force specific provider
     cognitive_domain: Optional[CognitiveDomain] = None # Target cognitive domain
-    timeout: float = 10.0
+    timeout: float = 15.0
     retry_count: int = 1
     json_mode: bool = False
 

@@ -107,7 +107,14 @@ class GroqProvider(ProviderInterface):
                 last_err = e
                 if self._is_rotatable_error(e):
                     low_e = str(e).lower()
-                    cd_s = 25 if ("503" in low_e or "overloaded" in low_e) else (600 if "404" in low_e or "does not exist" in low_e else 180)
+                    if "404" in low_e or "does not exist" in low_e:
+                        cd_s = 600
+                    elif "requests per day" in low_e or "(rpd)" in low_e:
+                        cd_s = 600
+                    elif "503" in low_e or "overloaded" in low_e:
+                        cd_s = 20
+                    else:
+                        cd_s = 30
                     self._model_cooldowns[model_name] = time.time() + cd_s
                     app_logger.warning(f"[GroqProvider] Model '{model_name}' unavailable/limited (cd={cd_s}s); rotating to next model.")
                     continue
