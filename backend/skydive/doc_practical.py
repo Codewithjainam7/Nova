@@ -629,9 +629,17 @@ async def generate_and_run_android_practical(
     pkg = re.sub(r"[^a-zA-Z0-9_.]+", "", str(spec.get("package") or f"com.example.{app_name.lower()}")).strip(".") or f"com.example.{app_name.lower()}"
     xml_code = str(spec.get("activity_main_xml") or "").strip()
     java_code = str(spec.get("main_activity_java") or "").strip()
+    if '\\"' in xml_code and 'version=\\"' in xml_code:
+        xml_code = xml_code.replace('\\"', '"').replace("\\n", "\n")
+    if '\\"' in java_code:
+        java_code = java_code.replace('\\"', '"').replace("\\n", "\n")
     if not xml_code or not java_code:
         return PracticalResult(ok=False, summary="Generated Android spec was missing activity_main.xml or MainActivity.java.")
 
+    # Normalize malformed XML declarations from LLMs (e.g. single quotes or extra escapes)
+    xml_code = re.sub(r"<\?xml\s+[^?]*\?>", '<?xml version="1.0" encoding="utf-8"?>', xml_code, count=1).strip()
+    if not xml_code.startswith("<?xml"):
+        xml_code = '<?xml version="1.0" encoding="utf-8"?>\n' + xml_code
     try:
         ET.fromstring(xml_code)
     except Exception as exc:
