@@ -20,10 +20,13 @@ from typing import Optional, Callable
 import speech_recognition as sr
 from backend.core.logger import app_logger
 
-# Strict wake word regex: requires explicit "Hey Ada" / "Hi Ada" / "Hello Ada" / "OK Ada"
-# or the word "Ada" spoken entirely by itself. Never triggers on ambient conversation words.
+# Wake word regex: matches explicit "Hey/Hi/Hello/OK/Oye ADA" (with optional comma/punctuation,
+# phonetic STT variants like aida/ayda/eda/adda/aada, and Devanagari Hindi variants),
+# or "ADA" spoken by itself. Never triggers on unrelated ambient words like "dada" or "khada".
+_WAKE_GREET = r"(?:hey|hi|hello|ok|okay|oye|hei|हे|है|हाय|हेलो|ओके|ओये)"
+_WAKE_NAME = r"(?:ada|ayda|aida|eda|eida|aada|adda|adaa|अदा|एडा|आदा|ऐडा)"
 WAKE_REGEX = re.compile(
-    r'(?:\b(?:hey|hi|hello|ok|okay)\s+(?:ada|ayda|aida)\b|^\s*(?:ada|ayda|aida)[\s,.:;!?]*$)',
+    rf'(?:(?<![\w\u0900-\u097F]){_WAKE_GREET}[\s,.:;!?-]+{_WAKE_NAME}(?![\w\u0900-\u097F])|^\s*{_WAKE_NAME}[\s,.:;!?]*$)',
     re.IGNORECASE
 )
 
@@ -70,10 +73,13 @@ class WakeWordService:
         self.on_barge_in = on_barge_in
 
         self.recognizer = sr.Recognizer()
-        self.recognizer.dynamic_energy_threshold = True
-        self.recognizer.pause_threshold = 0.8
-        self.recognizer.phrase_threshold = 0.3
-        self.recognizer.non_speaking_duration = 0.5
+        # Disable dynamic decay: it collapsed energy_threshold down to ~1e-7 in quiet rooms,
+        # trapping the listener on ambient noise and starving real "Hey ADA" triggers.
+        self.recognizer.dynamic_energy_threshold = False
+        self.recognizer.energy_threshold = 350.0
+        self.recognizer.pause_threshold = 0.7
+        self.recognizer.phrase_threshold = 0.25
+        self.recognizer.non_speaking_duration = 0.45
 
         self.microphone: Optional[sr.Microphone] = None
         self._thread: Optional[threading.Thread] = None
@@ -183,8 +189,8 @@ class WakeWordService:
             with self.microphone as source:
                 app_logger.info("[WakeWord] Calibrating microphone for ambient room acoustics...")
                 self.recognizer.adjust_for_ambient_noise(source, duration=0.8)
-                if self.recognizer.energy_threshold < 350:
-                    self.recognizer.energy_threshold = 350
+                # Clamp threshold to a sane floor/ceiling so quiet rooms never drop to ~1e-7
+                self.recognizer.energy_threshold = max(300.0, min(1200.0, float(self.recognizer.energy_threshold)))
                 app_logger.info(f"[WakeWord] Calibrated. Baseline energy threshold: {self.recognizer.energy_threshold:.1f}")
         except Exception as e:
             app_logger.error(f"[WakeWord] Failed to initialize microphone: {e}")
@@ -206,7 +212,7 @@ class WakeWordService:
                     audio = self.recognizer.listen(
                         source,
                         timeout=0.8 if self.is_speaking else 1.0,
-                        phrase_time_limit=2.5 if self.is_speaking else 8.0,
+                        phrase_time_limit=2.5 if self.is_speaking else 5.0,
                     )
             except sr.WaitTimeoutError:
                 continue
