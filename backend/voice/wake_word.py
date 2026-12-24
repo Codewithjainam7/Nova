@@ -320,7 +320,8 @@ class WakeWordService:
                 app_logger.error(f"[WakeWord] Audio playback error: {e}")
 
         # Brief delay to let audio buffer finish playing before mic opens
-        time.sleep(0.25 if wav_path else 0.9)
+        # (non-ADA agents speak via Electron TTS asynchronously, so hold mute longer to prevent self-triggering)
+        time.sleep(0.35 if wav_path else 3.0)
         self.set_speaking(False)
 
         # If user spoke a REAL directive directly in one breath (e.g. "Hey Ada lock my laptop")

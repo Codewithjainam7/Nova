@@ -712,13 +712,13 @@ class TelegramBotBridge:
 
             m_min = re.search(r"(\d+(?:\.\d+)?)", raw)
             mins = float(m_min.group(1)) if m_min else 30.0
-            away_mode_manager.arm(eta_minutes=mins, source="telegram")
+            away_mode_manager.enable(note="Armed from Telegram", eta_minutes=mins, armed_guard=True)
             return f"Away Guard ARMED for {mins:g} min. I'll alert you here with any tamper event.", None
 
         if low in {"/back", "back"}:
             from backend.core.away_mode import away_mode_manager
 
-            res = away_mode_manager.disarm(source="telegram")
+            res = away_mode_manager.disarm_with_debrief()
             alerts = res.get("tamper_alerts") or []
             return f"Welcome back! Away Guard disarmed. Tamper alerts while away: {len(alerts)}.", None
 
