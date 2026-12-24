@@ -33,7 +33,7 @@ _AGENT_PATTERNS = {
 }
 _WAKE_NAME = "(?:" + "|".join(_AGENT_PATTERNS.values()) + ")"
 WAKE_REGEX = re.compile(
-    rf'(?:(?<![\w\u0900-\u097F]){_WAKE_GREET}[\s,.:;!?-]+(?P<agent_greet>{_WAKE_NAME})(?![\w\u0900-\u097F])|^\s*(?P<agent_solo>{_WAKE_NAME})[\s,.:;!?]*$)',
+    rf'(?<![\w\u0900-\u097F]){_WAKE_GREET}[\s,.:;!?-]+(?P<agent_greet>{_WAKE_NAME})(?![\w\u0900-\u097F])',
     re.IGNORECASE
 )
 
