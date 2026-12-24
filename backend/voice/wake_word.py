@@ -33,9 +33,16 @@ _AGENT_PATTERNS = {
 }
 _WAKE_NAME = "(?:" + "|".join(_AGENT_PATTERNS.values()) + ")"
 WAKE_REGEX = re.compile(
-    rf'(?<![\w\u0900-\u097F]){_WAKE_GREET}[\s,.:;!?-]+(?P<agent_greet>{_WAKE_NAME})(?![\w\u0900-\u097F])',
+    rf'^\s*(?:(?:uh|um|ah|er|well)[\s,]+)?{_WAKE_GREET}[\s,.:;!?-]+(?P<agent_greet>{_WAKE_NAME})(?![\w\u0900-\u097F])',
     re.IGNORECASE
 )
+
+# Short filler phrases that should never be dispatched as standalone LLM directives
+_FILLER_TAILS = {
+    "i think", "i mean", "you know", "yeah", "yes", "no", "ok", "okay", "hmm", "uh", "um",
+    "like", "well", "so", "actually", "wait", "hold on", "one sec", "ada", "hey ada",
+    "ai assistant", "ada is an ai assistant",
+}
 
 
 def detect_wake_agent(phrase: str) -> str:
@@ -326,7 +333,8 @@ class WakeWordService:
 
         # If user spoke a REAL directive directly in one breath (e.g. "Hey Ada lock my laptop")
         direct_clean = WAKE_REGEX.sub('', direct_command).strip().strip(",.-: ")
-        if direct_clean and len(direct_clean.split()) >= 2 and direct_clean.lower() not in ["ada", "hey ada", "ai assistant", "ada is an ai assistant."]:
+        direct_low = direct_clean.lower().rstrip(".!?,")
+        if direct_clean and len(direct_clean.split()) >= 2 and direct_low not in _FILLER_TAILS:
             app_logger.info(f"[WakeWord] Direct command dispatched immediately: '{direct_clean}'")
             if self.on_directive_ready:
                 self.on_directive_ready(direct_clean)
