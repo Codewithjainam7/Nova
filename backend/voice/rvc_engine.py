@@ -83,6 +83,17 @@ VOICE_SPECS: Dict[str, RVCVoiceSpec] = {
         rms_mix_rate=0.25,
         protect=0.42,
     ),
+    "doom": RVCVoiceSpec(
+        agent_id="doom",
+        display_name="DOOM (Doctor Doom)",
+        model_path=BASE_RVC_DIR / "doom" / "DoctorDoom" / "DoctorDoom.pth",
+        index_path=BASE_RVC_DIR / "doom" / "DoctorDoom" / "added_IVF1400_Flat_nprobe_1_DoctorDoom_v2.index",
+        base_tts_voice=os.getenv("DOOM_TTS_VOICE", "en-GB-RyanNeural"),
+        default_pitch=int(os.getenv("DOOM_RVC_PITCH", "-2")),
+        index_rate=0.48,
+        rms_mix_rate=0.25,
+        protect=0.42,
+    ),
 }
 
 
@@ -342,6 +353,8 @@ class RVCVoiceEngine:
             return "wesker"
         if key in ("dimitrescu", "dimistreu", "rvc-dimitrescu", "lady dimitrescu", "alcina dimitrescu", "alcina"):
             return "dimitrescu"
+        if key in ("doom", "rvc-doom", "dr doom", "dr. doom", "doctor doom", "victor von doom"):
+            return "doom"
         return None
 
     def get_base_tts_voice(self, agent_id: str) -> str:

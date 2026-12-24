@@ -28,6 +28,7 @@ _AGENT_PATTERNS = {
     "leon": r"(?:leon|लीयन|लियोन)",
     "wesker": r"(?:wesker|वेस्कर)",
     "dimitrescu": r"(?:(?:lady\s+)?dimitrescu|डिमीट्रेस्कू|दिमित्रेस्कु)",
+    "doom": r"(?:(?:doctor|dr\.?)\s+doom|doom|डॉक्टर\s+डूम|डूम)",
     "jarvis": r"(?:jarvis|j\.a\.r\.v\.i\.s\.?|जार्विस)",
     "arya": r"(?:arya|आर्या)",
 }
@@ -65,6 +66,7 @@ AGENT_WAKE_RESPONSES = {
     "leon": "Leon here. What's the mission?",
     "wesker": "Wesker speaking. Make it quick.",
     "dimitrescu": "Lady Dimitrescu at your service, darling.",
+    "doom": "Doom listens. Speak wisely.",
     "jarvis": "At your service, sir.",
     "arya": "Haan Boss, bolo!",
 }

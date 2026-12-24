@@ -11,6 +11,7 @@ const AGENT_AVATARS: Record<string, { label: string; src: string; ring: string }
   leon: { label: 'LEON', src: './agents/leon.jpg', ring: 'ring-sky-400/50' },
   wesker: { label: 'WESKER', src: './agents/wesker.jpg', ring: 'ring-emerald-400/50' },
   dimitrescu: { label: 'DIMITRESCU', src: './agents/dimitrescu.jpg', ring: 'ring-amber-400/50' },
+  doom: { label: 'DOOM', src: './agents/doom.jpg', ring: 'ring-lime-400/50' },
   jarvis: { label: 'J.A.R.V.I.S.', src: './agents/jarvis.jpg', ring: 'ring-cyan-400/50' },
   arya: { label: 'ARYA', src: './agents/arya.jpg', ring: 'ring-violet-400/50' },
 };
@@ -20,6 +21,7 @@ function detectSpeaker(content: string): { label: string; src: string; ring: str
   if (/\[WESKER\]/i.test(c)) return AGENT_AVATARS.wesker;
   if (/\[LEON\]/i.test(c)) return AGENT_AVATARS.leon;
   if (/\[DIMITRESCU\]/i.test(c)) return AGENT_AVATARS.dimitrescu;
+  if (/\[DOOM\]/i.test(c)) return AGENT_AVATARS.doom;
   if (/\[J\.?A\.?R\.?V\.?I\.?S\.?\]/i.test(c)) return AGENT_AVATARS.jarvis;
   if (/\[ARYA\]/i.test(c)) return AGENT_AVATARS.arya;
   return AGENT_AVATARS.ada;

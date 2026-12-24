@@ -23,11 +23,11 @@ from typing import Dict, Optional, Tuple
 from backend.core.logger import app_logger
 
 # Pure noun vocabulary only (no imperative verbs!) so Whisper never hallucinates fake commands on quiet audio
-_WHISPER_PROMPT = "Hey ADA, Hey Leon, Hey Wesker, Hey Dimitrescu, Hey JARVIS, Hey Arya, ADA, Leon, Wesker, Dimitrescu, JARVIS, Arya, Brave, Brave tab, Chrome, Google Forms, Google Docs, YouTube, WhatsApp Web, Notepad, Calculator, Skydive."
+_WHISPER_PROMPT = "Hey ADA, Hey Leon, Hey Wesker, Hey Dimitrescu, Hey Doom, Hey Doctor Doom, Hey JARVIS, Hey Arya, ADA, Leon, Wesker, Dimitrescu, Doom, JARVIS, Arya, Brave, Brave tab, Chrome, Google Forms, Google Docs, YouTube, WhatsApp Web, Notepad, Calculator, Skydive."
 
 _GEMINI_STT_PROMPT = (
     "Transcribe the user's spoken audio strictly verbatim into text (English, Hindi, or Hinglish). "
-    "The user has AI agents named ADA, Leon, Wesker, Dimitrescu, JARVIS, and Arya. "
+    "The user has AI agents named ADA, Leon, Wesker, Dimitrescu, Doom (Doctor Doom), JARVIS, and Arya. "
     "Only write an agent's name if the speaker actually says it; do NOT substitute agent names "
     "or phrases like 'Brave tab' into unrelated Hindi or English sentences. "
     "When the speaker clearly says 'Hey ADA', write 'Hey ADA' (not 'GTA' or 'Heera'). "

@@ -310,7 +310,7 @@ function buildTtsUrl(cleanText: string, normAgent: string): string {
 
 function splitSpeechChunks(text: string, normAgent: string): string[] {
   const clean = (text || '').replace(/\s+/g, ' ').trim();
-  const isRvc = normAgent === 'leon' || normAgent === 'wesker' || normAgent === 'dimitrescu';
+  const isRvc = normAgent === 'leon' || normAgent === 'wesker' || normAgent === 'dimitrescu' || normAgent === 'doom';
   // Larger natural chunks eliminate choppy mid-sentence pauses while keeping first-byte latency snappy
   const maxChars = isRvc ? 170 : 260;
   if (clean.length <= maxChars) return [clean];
@@ -490,7 +490,7 @@ export const speakResponse = (text: string, agent?: string) => {
   // Auto-detect leading [AGENT] speaker tag (e.g. "[LEON] ...", "[WESKER] ...", "[J.A.R.V.I.S.] ...")
   // so every squad member speaks in their own voice AND the bracket tag is never read aloud.
   let detectedAgent = '';
-  const tagMatch = cleanText.match(/^\[(ada|leon|wesker|dimitrescu|jarvis|j\.?a\.?r\.?v\.?i\.?s\.?|arya)\]\s*/i);
+  const tagMatch = cleanText.match(/^\[(ada|leon|wesker|dimitrescu|doom|jarvis|j\.?a\.?r\.?v\.?i\.?s\.?|arya)\]\s*/i);
   if (tagMatch) {
     const rawTag = tagMatch[1].toLowerCase().replace(/\./g, '');
     detectedAgent = rawTag === 'jarvis' ? 'jarvis' : rawTag;
