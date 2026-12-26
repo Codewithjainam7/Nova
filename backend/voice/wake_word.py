@@ -358,6 +358,13 @@ class WakeWordService:
         if not self.microphone:
             return
 
+        def _clear_listening():
+            if self.on_listening_state:
+                try:
+                    self.on_listening_state("idle")
+                except Exception:
+                    pass
+
         try:
             with self.microphone as source:
                 # Active listening window: up to 6.5s timeout, up to 12s speech
@@ -368,41 +375,45 @@ class WakeWordService:
                 )
 
             followup_text = self._transcribe_audio(followup_audio)
-            if followup_text:
-                # If the user switched to another agent (e.g. "Hey Wesker" -> "Hey Leon"), hand off cleanly!
-                follow_match = WAKE_REGEX.search(followup_text)
-                if follow_match:
-                    new_phrase = follow_match.group(0).strip()
-                    new_agent = detect_wake_agent(new_phrase)
-                    new_tail = followup_text[follow_match.end():].strip().lstrip(",.-: ")
-                    if new_agent != getattr(self, "last_wake_agent", "ada") or new_tail:
-                        self.last_wake_agent = new_agent
-                        self.wake_trigger_count += 1
-                        app_logger.info(f"[WakeWord] Switched wake agent during follow-up: '{new_phrase}' (agent={new_agent}) | Tail: '{new_tail}'")
-                        self._respond_and_listen_for_directive(new_phrase, direct_command=new_tail)
-                        return
+            if not followup_text:
+                _clear_listening()
+                return
 
-                # Clean any accidental repetition of wake phrase
-                clean_directive = WAKE_REGEX.sub('', followup_text).strip().strip(",.-: ")
-                if not clean_directive or clean_directive.lower() in ["hey ada", "ada", "hey", "hello", "hi"]:
-                    app_logger.info(f"[WakeWord] Follow-up ignored as pure wake repetition: '{followup_text}'")
+            # If the user switched to another agent (e.g. "Hey Wesker" -> "Hey Leon"), hand off cleanly!
+            follow_match = WAKE_REGEX.search(followup_text)
+            if follow_match:
+                new_phrase = follow_match.group(0).strip()
+                new_agent = detect_wake_agent(new_phrase)
+                new_tail = followup_text[follow_match.end():].strip().lstrip(",.-: ")
+                if new_agent != getattr(self, "last_wake_agent", "ada") or new_tail:
+                    self.last_wake_agent = new_agent
+                    self.wake_trigger_count += 1
+                    app_logger.info(f"[WakeWord] Switched wake agent during follow-up: '{new_phrase}' (agent={new_agent}) | Tail: '{new_tail}'")
+                    self._respond_and_listen_for_directive(new_phrase, direct_command=new_tail)
                     return
 
-                if len(clean_directive) > 2 and clean_directive.lower() not in HALLUCINATION_BLACK_LIST:
-                    app_logger.info(f"[WakeWord] Follow-up directive heard: '{clean_directive}'")
-                    if self.on_directive_ready:
-                        self.on_directive_ready(clean_directive)
+            # Clean any accidental repetition of wake phrase
+            clean_directive = WAKE_REGEX.sub('', followup_text).strip().strip(",.-: ")
+            if not clean_directive or clean_directive.lower() in ["hey ada", "ada", "hey", "hello", "hi"]:
+                app_logger.info(f"[WakeWord] Follow-up ignored as pure wake repetition: '{followup_text}'")
+                _clear_listening()
+                return
+
+            if len(clean_directive) > 2 and clean_directive.lower() not in HALLUCINATION_BLACK_LIST:
+                app_logger.info(f"[WakeWord] Follow-up directive heard: '{clean_directive}'")
+                if self.on_directive_ready:
+                    self.on_directive_ready(clean_directive)
                 else:
-                    app_logger.info(f"[WakeWord] Follow-up disregarded as non-directive: '{clean_directive}'")
+                    _clear_listening()
+            else:
+                app_logger.info(f"[WakeWord] Follow-up disregarded as non-directive: '{clean_directive}'")
+                _clear_listening()
         except sr.WaitTimeoutError:
             app_logger.info("[WakeWord] Follow-up timed out without speech.")
-            if self.on_listening_state:
-                try:
-                    self.on_listening_state("idle")
-                except Exception:
-                    pass
+            _clear_listening()
         except Exception as e:
             app_logger.debug(f"[WakeWord] Follow-up capture error: {e}")
+            _clear_listening()
 
     def start(self):
         """Starts the background wake word listener."""

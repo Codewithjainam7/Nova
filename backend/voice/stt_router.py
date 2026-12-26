@@ -38,7 +38,8 @@ _GEMINI_STT_PROMPT = (
 _STT_HALLUCINATIONS = {
     "", "empty", "none", "silence", "[silence]", "(silence)", "[music]", "(music)",
     "you", "thank you", "thanks", "thanks for watching", "thank you for watching",
-    "obrigado", "obrigada", "gracias", "merci", "danke", "arigato", "grazie",
+    "obrigado", "obrigada", "gracias", "gracias gracias", "merci", "danke", "arigato", "grazie",
+    "i need it", "i need it i need it",
     "please subscribe", "subscribe", "bye", "goodbye", "i'm going to go", "im going to go",
     "okay", "ok", "um", "uh", "hmm", "hm", "no no no", "no, no, no", "no, no, no, no",
     "subtitles by the amara.org community", "amara.org",
